@@ -249,3 +249,4 @@ except `Info.plist`, identical executable sha256, identical plist keys.
   armv7 slice (unpatched).
 - The browser engine requires a binary `Info.plist` and does not support ZIP64
   input.
+
