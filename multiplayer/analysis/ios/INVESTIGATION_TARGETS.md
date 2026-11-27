@@ -1,8 +1,40 @@
 # Investigation targets and missing dependencies
 
+## Stage 2 proposed dependency import
+
+**CONFIRMED (repository metadata).** GitHub's recursive Git tree for PPSSPP revision `454387f4a924164475cdc289d389fe8e4373039f` is complete (`truncated=false`). The former candidate `Core/HLE/AdhocTransport.cpp` does not exist at this revision. The direct implementation is `Core/HLE/AdhocTransportP2P.cpp`. The relay and simulation implementations are separate files. [Pinned PPSSPP tree](https://api.github.com/repos/hrydgard/ppsspp/git/trees/454387f4a924164475cdc289d389fe8e4373039f?recursive=1).
+
+**CONFIRMED (submodule metadata).** `ext/aemu_postoffice` is a gitlink to `Kethen/aemu_postoffice` revision `5605688fa5b5c8d44934b726a01e0a4cb938bb50`. Its source must be pinned independently. Both paths and blob IDs below were checked against complete tree metadata. The 18 listed files were subsequently imported after explicit approval; their local Git blob hashes match the pinned metadata. [Pinned gitlink metadata](https://api.github.com/repos/hrydgard/ppsspp/contents/ext/aemu_postoffice?ref=454387f4a924164475cdc289d389fe8e4373039f), [submodule tree](https://api.github.com/repos/Kethen/aemu_postoffice/git/trees/5605688fa5b5c8d44934b726a01e0a4cb938bb50?recursive=1).
+
+**INFERRED.** The smallest justified initial inspection set is 17 source/header files plus the submodule license, totaling 257,684 bytes according to tree metadata. Contents may reveal a further necessary dependency. This is a research source closure proposal, not a promise that these files form a buildable subset. The user approved and the initial import is complete. Preserve the submodule paths below under `multiplayer/references/ppsspp/ext/aemu_postoffice/`; PPSSPP paths remain under `multiplayer/references/ppsspp/`.
+
+| Repository and pinned path | Why inspect | Git blob SHA-1 |
+|---|---|---|
+| [Core/HLE/AdhocTransport.h](https://github.com/hrydgard/ppsspp/blob/454387f4a924164475cdc289d389fe8e4373039f/Core/HLE/AdhocTransport.h) | Transport interface and P2P class contract | `b0dff221ce315639832157c1c57f4676a7e63a02` |
+| [Core/HLE/AdhocTransportP2P.cpp](https://github.com/hrydgard/ppsspp/blob/454387f4a924164475cdc289d389fe8e4373039f/Core/HLE/AdhocTransportP2P.cpp) | Direct PDP/PTP sockets, framing, offsets, receive errors | `8a3de1676678188289caa786dd359e1f30f8259c` |
+| [Core/HLE/NetAdhocCommon.h](https://github.com/hrydgard/ppsspp/blob/454387f4a924164475cdc289d389fe8e4373039f/Core/HLE/NetAdhocCommon.h) | Shared transport globals and timing declarations | `263af722169fd24b90fe6947f52c131f2e848cad` |
+| [Core/HLE/NetAdhocCommon.cpp](https://github.com/hrydgard/ppsspp/blob/454387f4a924164475cdc289d389fe8e4373039f/Core/HLE/NetAdhocCommon.cpp) | Definitions and defaults shared by transport | `242735a3c6fe570f0b417bbaa48ad2a2993cc317` |
+| [Core/HLE/sceNet.cpp](https://github.com/hrydgard/ppsspp/blob/454387f4a924164475cdc289d389fe8e4373039f/Core/HLE/sceNet.cpp) | Base networking initialization, identity and offset setup | `3eccae007e0bfbee56d696edc8b06eaef92cf89a` |
+| [Core/HLE/sceNet.h](https://github.com/hrydgard/ppsspp/blob/454387f4a924164475cdc289d389fe8e4373039f/Core/HLE/sceNet.h) | Base network types and exported state | `12ad74485400c1e62f194e4e21cda49c67ab7811` |
+| [Core/HLE/ErrorCodes.h](https://github.com/hrydgard/ppsspp/blob/454387f4a924164475cdc289d389fe8e4373039f/Core/HLE/ErrorCodes.h) | Exact numeric PSP error values | `d4aa6021ae485714d93fbae6ee8f6375ee5f8bde` |
+| [Core/HLE/sceNetAdhocMatching.h](https://github.com/hrydgard/ppsspp/blob/454387f4a924164475cdc289d389fe8e4373039f/Core/HLE/sceNetAdhocMatching.h) | Matching event and callback declarations | `f5270ea8db8716c4f0c66d99239fa0f0760ff941` |
+| [Common/Net/SocketCompat.h](https://github.com/hrydgard/ppsspp/blob/454387f4a924164475cdc289d389fe8e4373039f/Common/Net/SocketCompat.h) | POSIX socket compatibility and error definitions | `a681495837eea45eef3fdcc08c31da2991dd9691` |
+| [ext/aemu_postoffice/adhocctl/client/adhocctl.c](https://github.com/Kethen/aemu_postoffice/blob/5605688fa5b5c8d44934b726a01e0a4cb938bb50/adhocctl/client/adhocctl.c) | Control session construction, framing, login state and errors | `ad3fb29883021c343e4af0e11a1e8be2aa1b3d4e` |
+| [ext/aemu_postoffice/adhocctl/client/adhocctl.h](https://github.com/Kethen/aemu_postoffice/blob/5605688fa5b5c8d44934b726a01e0a4cb938bb50/adhocctl/client/adhocctl.h) | Control session construction, framing, login state and errors | `4e25605795e300035303559932daf555ed212402` |
+| [ext/aemu_postoffice/adhocctl/client/adhocctl_mem.c](https://github.com/Kethen/aemu_postoffice/blob/5605688fa5b5c8d44934b726a01e0a4cb938bb50/adhocctl/client/adhocctl_mem.c) | Control receive-buffer allocation and ownership | `cac123159eab53f5e92f3e689b039efe847cdd94` |
+| [ext/aemu_postoffice/adhocctl/client/adhocctl_mem.h](https://github.com/Kethen/aemu_postoffice/blob/5605688fa5b5c8d44934b726a01e0a4cb938bb50/adhocctl/client/adhocctl_mem.h) | Control receive-buffer allocation and ownership | `3a6de806bd19387b062324aea3d54826473d9fb8` |
+| [ext/aemu_postoffice/adhocctl/packets_v1.h](https://github.com/Kethen/aemu_postoffice/blob/5605688fa5b5c8d44934b726a01e0a4cb938bb50/adhocctl/packets_v1.h) | Packed control wire structures | `8b4029439688e6dffa417539e0cfb6de70440d06` |
+| [ext/aemu_postoffice/adhocctl/pspstructs.h](https://github.com/Kethen/aemu_postoffice/blob/5605688fa5b5c8d44934b726a01e0a4cb938bb50/adhocctl/pspstructs.h) | Packed control wire structures | `a7a87c54d1ef2381a8587b40de16e4e58ff46409` |
+| [ext/aemu_postoffice/client/sock_impl.h](https://github.com/Kethen/aemu_postoffice/blob/5605688fa5b5c8d44934b726a01e0a4cb938bb50/client/sock_impl.h) | Control-client socket calls and POSIX behavior | `33e74732748bd42545974d076d9ffd01fef1a681` |
+| [ext/aemu_postoffice/client/sock_impl_linux.c](https://github.com/Kethen/aemu_postoffice/blob/5605688fa5b5c8d44934b726a01e0a4cb938bb50/client/sock_impl_linux.c) | Control-client socket calls and POSIX behavior | `c1071a2cba8d170b10e108109a98de3ac9f6c931` |
+| [ext/aemu_postoffice/LICENSE](https://github.com/Kethen/aemu_postoffice/blob/5605688fa5b5c8d44934b726a01e0a4cb938bb50/LICENSE) | Preserve submodule license terms | `94a9ed024d3859793618152ea559a168bbcbb5e2` |
+
+**INFERRED.** Defer RelayTransport, NetSimTransport, postoffice data-plane implementation, ENet implementation, relay servers, UPnP and the remote server list for the first local P2P pass. After approved imports, inspect any referenced allocation, time, synchronization, configuration or socket helpers needed to resolve behavior. Additional imports need their own explicit scope approval. UPSTREAM.md and THIRD_PARTY_NOTICES.md now record the approved imports and their per-file licensing.
+
+
 ## Missing source dependencies
 
-**CONFIRMED.** The following exact include paths are referenced but absent from the imported subset. They are prerequisites for closing the stated questions. No additional upstream files were downloaded.
+**CONFIRMED (Stage 1 coverage).** The following table records dependencies absent from the original seven-file subset. Stage 2 imported the approved subset above. Remaining relay/platform dependencies stay outside that subset.
 
 | Exact path | Why needed | Inspected call-site evidence |
 |---|---|---|
@@ -22,7 +54,7 @@
 | Core/HLE/sceNet.h | Underlying net initialization, virtual network globals | [sceNetAdhoc.cpp, include, lines 65-65](../../references/ppsspp/Core/HLE/sceNetAdhoc.cpp#L65-L65) ([pinned upstream](https://github.com/hrydgard/ppsspp/blob/454387f4a924164475cdc289d389fe8e4373039f/Core/HLE/sceNetAdhoc.cpp#L65-L65)) [sceNetAdhoc.cpp, NetAdhocPdpCreate, lines 2035-2043](../../references/ppsspp/Core/HLE/sceNetAdhoc.cpp#L2035-L2043) ([pinned upstream](https://github.com/hrydgard/ppsspp/blob/454387f4a924164475cdc289d389fe8e4373039f/Core/HLE/sceNetAdhoc.cpp#L2035-L2043)) |
 | Core/CoreTiming.h, Core/HLE/sceKernelThread.h, Core/HLE/HLEHelperThread.h, Core/MemMap.h | PSP scheduling, callback execution, guest pointer semantics | [proAdhoc.cpp, includes, lines 42-60](../../references/ppsspp/Core/HLE/proAdhoc.cpp#L42-L60) ([pinned upstream](https://github.com/hrydgard/ppsspp/blob/454387f4a924164475cdc289d389fe8e4373039f/Core/HLE/proAdhoc.cpp#L42-L60)) [sceNetAdhoc.cpp, WaitBlockingAdhocSocket, lines 1478-1501](../../references/ppsspp/Core/HLE/sceNetAdhoc.cpp#L1478-L1501) ([pinned upstream](https://github.com/hrydgard/ppsspp/blob/454387f4a924164475cdc289d389fe8e4373039f/Core/HLE/sceNetAdhoc.cpp#L1478-L1501)) |
 
-**UNKNOWN.** The headers may themselves reference implementation files or submodules. Their exact transitive implementation paths/revisions cannot be authenticated from the current import. Core/HLE/AdhocTransport.cpp is a likely companion path to request after checking the header/build graph, not an inspected dependency. Ext library source and submodule pins must be obtained from that build graph before treating the parent repository commit as a complete relay protocol pin.
+**CONFIRMED (Stage 2).** The direct backend and external control-client paths and revision are now resolved by the approved imports. Remaining relay/platform implementations are outside the local P2P scope. The Stage 2 metadata check above resolves the direct backend path to Core/HLE/AdhocTransportP2P.cpp; Core/HLE/AdhocTransport.cpp is absent at the pin. The submodule pin is recorded above; its deferred relay implementation still needs inspection before specifying relay interoperability.
 
 The emulator's server-list loader also needs the runtime asset requested as `adhoc-servers.json`. Its repository location and active remote contents are not established here. It determines Auto relay selection through data_mode. [sceNetAdhoc.cpp, ParseServerListEntriesJSON and LoadFallbackServerList, lines 186-254](../../references/ppsspp/Core/HLE/sceNetAdhoc.cpp#L186-L254) ([pinned upstream](https://github.com/hrydgard/ppsspp/blob/454387f4a924164475cdc289d389fe8e4373039f/Core/HLE/sceNetAdhoc.cpp#L186-L254))
 
@@ -39,3 +71,26 @@ Each item is **INFERRED** research work. None is an identified native function a
 7. Establish iOS socket permission and lifecycle requirements from the chosen APIs. Preserve the game UI thread boundary documented by the UIKit crash.
 
 Success criteria and sequencing are in the [roadmap](../../docs/ROADMAP.md).
+
+## Stage 2 prioritized native ARM64 procedure
+
+**INFERRED.** The approved sources expose two small further dependencies needed for exact return constants and socket protocol identifiers. The user separately approved and the import now includes `ext/aemu_postoffice/client/postoffice_client.h` (6,889 bytes, blob `bd828ba7f39258b6acaed43d08ed142df458ddc1`) and `Core/HLE/NetInetConstants.h` (path verified in the pinned PPSSPP tree). The two headers supply shared constants; relay implementation remains unnecessary for specifying the legacy direct path. ENet, logging and delay helpers remain secondary dependencies when those conditional implementations or exact scheduler behavior are investigated.
+
+**INFERRED.** This is a proposed read-only procedure for later native analysis. No native binary was instrumented during this stage, and no function address or recovered structure is asserted below. Record executable hash/UUID, load commands, ASLR slide and thread IDs with each observation.
+
+| Priority and target | Procedure and evidence to collect | What would support or challenge compatibility |
+|---|---|---|
+| 1. Imports and Objective-C references | Index imported socket, DNS, dispatch, GameKit and Lobi symbols/selectors; follow cross-references from native Online Guild entry | Establishes an actual native call chain. Imported framework names alone cannot identify game transport or prove an active service |
+| 2. Authentication and discovery | Trace native authentication completion and room-list requests; capture errors, request parameters, results and callback thread | Reveals mapping between native rooms and product/group/session identifiers. Server-dependent identifiers may require a replacement discovery layer |
+| 3. Socket creation | Follow reachable socket/create/connect/bind/setsockopt or framework transport calls; log address family, type, protocol, local endpoint and lifetime | Raw UDP/TCP could provide a usable bridge. Framework-managed connections require a higher integration point; their presence does not itself disprove gameplay compatibility |
+| 4. Send boundaries | Capture game-provided buffers immediately before transport packaging, with size, peer/session, channel, reliability flag and call stack | Repeated PSP-equivalent messages would support passthrough. Persistent header, endianness, field-width or authority differences indicate translation work |
+| 5. Receive boundaries | Follow network completion through decompression/decoding to game dispatch; correlate packet bytes with resulting game state | Establishes framing, parser ownership and queue ordering. Parsing divergence under the same event distinguishes message incompatibility from network failure |
+| 6. Serialization and structures | Trace reads/writes to candidate message buffers and length fields; validate offsets through multiple events and sessions | Stable field maps permit a translator hypothesis. Native pointer layouts or host-endian assumptions cannot be copied as wire definitions |
+| 7. Identity and peer tables | Trace local ID, remote IDs, addresses, host role and room membership changes; observe joins, leaves and reconnects | A reversible virtual-MAC mapping supports bridging. Unobserved identity transformations remain UNKNOWN |
+| 8. Session state machine | Record request/accept/reject/timeout/start/leave transitions and ownership of peer objects | Compatible ordering may allow a state adapter; extra mandatory service handshakes may be an integration blocker |
+| 9. Gameplay dispatch | Correlate lobby, quest start, player movement and departure with outgoing and incoming message types | Matching schemas and state effects support gameplay compatibility. Matching only packet lengths or successful room entry does not |
+| 10. Constants and routing | Treat ULUS10391, PSP port numbers, group bytes, Matching options and header values from a future PSP trace as search candidates | A repeated constant plus connected code references is evidence; isolated byte/string hits do not establish a native protocol |
+| 11. Threads and callbacks | Record callback queues, native object lifetimes, buffer release points and UI-thread transitions | Determines bridge executor and ownership requirements. The prior UIKit crash establishes a UI-thread problem, not a networking ABI |
+| 12. Cross-checks | Repeat across controlled sessions and compare to timestamped PSP traces; separate authentication, local permission, routing, application and server errors | Distinguishes transport success, message compatibility and game simulation compatibility. Unknown service availability remains separate |
+
+**UNKNOWN.** Actual native send/receive entry points, peer object layouts, gameplay message IDs and threading signatures require this evidence. No dependency import or control-protocol success can substitute for it. The starting historical native evidence remains the [Phase 15-A report](../../../docs/phases/research-phase15-online-guild-crash.md).

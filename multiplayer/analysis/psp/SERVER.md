@@ -15,7 +15,7 @@ sequenceDiagram
     participant S as Legacy TCP server
     C->>C: Resolve host, choose transport mode and virtual identity
     C->>L: create_adhocctl_v1_session_v4(...)
-    Note over L,S: Legacy packet contract known; library implementation absent
+    Note over L,S: Legacy TCP client now imported; no LOGIN ACK
     L->>S: TCP connection and LOGIN (1)
     S->>S: Validate, normalize product, allocate game association
     Note over S,C: No LOGIN acknowledgement in this server

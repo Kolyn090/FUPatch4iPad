@@ -12,9 +12,9 @@ flowchart TB
     GM --> PDP
     API --> PDP
     API --> PTP["PTP stream API"]
-    CTL --> EXT["External adhocctl session library: absent"]
+    CTL --> EXT["Imported external adhocctl session library"]
     EXT <--> SERVER["PRO server: product and group registry"]
-    PDP --> TRANS["Transport interface: absent"]
+    PDP --> TRANS["Imported transport interface"]
     PTP --> TRANS
     TRANS --> DIRECT["P2P backend"]
     TRANS --> RELAY["Postoffice backend and relay"]
@@ -27,7 +27,7 @@ flowchart TB
 |---|---|---|
 | PRO server | Validate login, normalize product, enumerate groups, notify peers and BSSID, expire clients, chat | MHFU rules, game payload translation, peer Matching acceptance |
 | PPSSPP HLE | Translate PSP calls, memory and errors, timers, peer lists, socket queues, Matching/GameMode, callbacks | Inventing game packet meanings |
-| Transport dependencies | Backends selected by HLE, actual session/socket operations | Their exact external formats require missing source |
+| Transport dependencies | Backends selected by HLE, actual session/socket operations | Direct formats resolved in Stage 2; relay implementation deferred |
 | Original PSP game | Supplies payloads, option bytes, peer decisions and API parameters | Full behavior cannot be derived from generic HLE alone |
 | Proposed native adapter | Reproduce selected peer/control contracts plus game ABI bridge | Native addresses, packet equivalence and active services remain unknown |
 
@@ -58,3 +58,7 @@ The file hashes below identify the imported bytes actually inspected. The pin an
 | sceNetAdhoc.h | `0b7d67cabf674c833a6a44492d9a4fb6268147411d570c94359331b3f601bd34` |
 | sceNetAdhoc.cpp | `961498f4c393fe7e36e6c29ea70b05ea17e02c85db724fd7ec3d38202fd105c1` |
 | sceNetAdhocMatching.cpp | `61b9e7ddaa18868e3f9ce3f30825d5258dab6c7c493194832cf519135dea6b13` |
+
+## Stage 2 source closure
+
+The original seven-file inventory above is retained as the Stage 1 checkpoint. Stage 2 adds 19 source/header files and one submodule license. [UPSTREAM.md](../../references/ppsspp/UPSTREAM.md#stage-2-legacy-p2p-dependency-import) records every imported path, source repository/revision and checked blob ID. This includes the actual direct backend AdhocTransportP2P.cpp, the external control client and POSIX socket backend, base networking setup and exact error constants. The complete local experiment specification is now bounded to the legacy direct LAN path. Relay and native game integration remain separate.

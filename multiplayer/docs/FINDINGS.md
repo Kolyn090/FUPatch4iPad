@@ -16,3 +16,15 @@
 No new network runtime verification occurred in this task. The strongest actionable result is the bounded [native interface specification](../analysis/ios/CLIENT_INTERFACE.md), paired with explicit missing outer transport protocol and game-ABI dependencies.
 
 See [protocol comparison](PROTOCOL_COMPARISON.md) for blockers and [roadmap](ROADMAP.md) for evidence-gated next steps.
+
+## Stage 2 additions
+
+**CONFIRMED.** The imported direct backend resolves the previous framing blocker: PDP is raw UDP data, PTP is a plain TCP stream, and MAC identity is supplied by the control peer registry's IPv4 mapping. The source receive port subtracts the receiver's local offset. Group-peer messages carry no per-peer offset field. The first controlled experiment therefore uses distinct LAN IPv4s and explicitly matching zero offsets. See the exact source ranges in [direct transport](../analysis/protocol/TRANSPORT.md#stage-2-authoritative-legacy-lan-p2p-specification).
+
+**CONFIRMED.** External control session construction completes after sending LOGIN. No positive login acknowledgement is awaited or implemented by the inspected legacy server. A later valid scan/group response establishes that the server processed a post-login operation. The send helper can spin after a partial write; a new client should preserve the bytes and ordering while handling backpressure on its executor. See [control lifecycle](../analysis/psp/CLIENT.md#stage-2-external-control-client-lifecycle).
+
+**UNKNOWN.** MHFU's actual PSP API subset and native message compatibility, GameKit error cause, relay/ENet outer formats, and platform-specific deployment constraints remain open. Metadata path/hash verification and source inspection are static evidence, not interoperability verification. The controlled experiment and native procedure are documented in [ROADMAP.md](ROADMAP.md) and [INVESTIGATION_TARGETS.md](../analysis/ios/INVESTIGATION_TARGETS.md).
+
+## Stage 2 review record
+
+Static validation checked all 20 approved imported files and the original seven files against their pinned Git blob IDs. The 25 declared mhnet functions each have a per-function contract row. Relative document links and source-range bounds passed checks, code fences and section uniqueness passed checks, and the documents contain ten Mermaid diagrams. Diagram rendering and network runtime tests were not performed. Source-derived expectations remain CONFIRMED or INFERRED; no new interoperability result is VERIFIED.
