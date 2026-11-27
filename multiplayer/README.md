@@ -26,6 +26,7 @@ This directory contains source-based analysis of the imported PPSSPP revision **
 | Lobby translation and all38 message rows | [Codec contract](analysis/protocol/LOBBY_TRANSLATION.md), [message matrix](analysis/protocol/LOBBY_MESSAGE_MATRIX.md) |
 | Proposed identity/room and participant policies | [Identity](analysis/protocol/IDENTITY_MAPPING.md), [rooms](analysis/protocol/ROOM_MAPPING.md), [participant ordering](analysis/protocol/PARTICIPANT_ORDERING.md), [gameplay comparison](analysis/protocol/GAMEPLAY_COMPATIBILITY.md) |
 | Standalone MHNet readiness and acceptance | [Architecture](docs/MHNET_ARCHITECTURE.md), [interface](docs/MHNET_INTERFACE.md), [transport](docs/TRANSPORT_ADAPTATION.md), [test specification](docs/TEST_SPECIFICATION.md), [implementation plan](docs/IMPLEMENTATION_PLAN.md) |
+| Implemented standalone foundation and offline tests | [MHNet build/API/coverage](mhnet/README.md) |
 | Findings, protocol differences, next steps | [Findings](docs/FINDINGS.md), [comparison](docs/PROTOCOL_COMPARISON.md), [roadmap](docs/ROADMAP.md) |
 
 ## Evidence conventions and limits
@@ -71,3 +72,9 @@ PSP resident callers use PDP and PTP, control lifecycle/scan/peer queries and MA
 The proposed alias is 12 lowercase MAC hex characters plus four NUL bytes, with an explicit membership registry. Native retains the same24 Q/A-prefixed descriptors as PSP beneath HR/code matchmaking; bit30 is not HR-versus-code. A future24-room selector may select backend groups directly with coherent native descriptor/task state, without mapping every original number to a PSP room. Game participant indices are supplied separately from GameKit's self0 roster; preserve their assignment. Four anonymous session-control bodies match, while actual quest/movement schemas remain UNKNOWN. Prefixes can be preserved across resized lobby records because receivers require newer sequence values, not exact byte-count strides.
 
 The 11 new reports specify modules, ownership/errors/lifecycle, pseudocode, synthetic hex fixtures and progressive offline/live/native acceptance gates. No MHNet code, binary hook, production/GUI change, dependency import or network experiment was made. All three executable hashes and earlier research remain preserved.
+
+## Stage 4A.1 outcome
+
+The [standalone MHNet foundation](mhnet/README.md) is implemented in C++17 with isolated CMake/CTest: fixed-width values, strict canonical unicast/broadcast alias conversion, bounded membership/generation registry and exact `ULUS10391` / Q/A room formatting. The installed macOS build passed without compiler warnings; all 3 dependency-free suites passed (13,639 synthetic checks). Generated output stays under ignored `multiplayer/local/build/mhnet/`.
+
+No lobby codec, control client, socket/PDP/PTP code, worker, native hook or GUI integration was added. No game code was launched/loaded and no networking interoperability is demonstrated. Production/upstream/dependencies are unchanged; no branch change, commit or push occurred. Later Stage 4A scope remains deferred.

@@ -104,3 +104,9 @@ Prioritize [deterministic Stage 4A tests](TEST_SPECIFICATION.md#deterministic-of
 The new targeted findings narrow subsequent work: descriptor/minidata field conversion and required roster authority, supplied game-index consistency, native task/descriptor/ABI/callback validation, and actual operation-to-message correlation. Use bounded captures/consumers for those gaps rather than another broad audit. Exact Q/A names/display numbering and HR labels can be resolved through the minimal [room experiment](../analysis/protocol/ROOM_MAPPING.md#minimum-remaining-runtime-experiment). A future PSP-style GUI may choose backend groups directly; no reversible HR/code-to-room conversion is mandatory.
 
 Overall readiness is **CONDITIONALLY READY for standalone Stage 4A**, with complete native hall/quest integration still gated. Stage 3D changed documentation only, preserved input hashes/prior research, and did not implement, launch, network-test, change branches, commit or push.
+
+## Stage 4A.1 foundation completed
+
+[MHNet foundation](../mhnet/README.md) supplies isolated C++17/CMake/CTest, pure canonical identity conversion, bounded single-owner membership/generation registry and exact Q/A group/product formatting. The macOS build passed without compiler warnings and all 3 offline suites passed with synthetic data. Build outputs remain ignored; source was independently authored from the documented contracts.
+
+This is partial progress within milestone 1, not completed lobby translation or interoperability. The next separately requested checkpoint may address the allowlisted lobby codec. No codec, PRO client, PDP/PTP, fake/live transport, worker, native hook, GUI or game launch was added. Schema/authority/lifecycle/runtime gates remain unchanged. No automatic continuation into the codec checkpoint is authorized here.

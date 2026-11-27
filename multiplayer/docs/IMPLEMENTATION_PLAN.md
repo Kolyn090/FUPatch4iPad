@@ -53,3 +53,11 @@ No language/framework or binary-patching strategy is mandated prematurely. Prese
 - **Runtime safety/semantics:** verify caller register/length side effects, expanded packet capacities, connection handle ownership, callback executor, generation/reset behavior and participant authority. Determine current platform/signing/local-network requirements during that separately scoped integration step.
 
 The known crash, current GameKit error and application-level compatibility are independent problems. Nothing here diagnoses remote-service shutdown, removes Lobi/account gates globally or claims interoperability.
+
+## Stage 4A.1 implemented checkpoint
+
+The [standalone foundation](../mhnet/README.md) now implements C++17 fixed-width values, canonical unicast/broadcast identity conversion, a single-owner membership/generation registry and explicit product/group formatting/parsing. It uses isolated CMake/CTest under `multiplayer/mhnet/`; outputs stay in ignored `multiplayer/local/build/mhnet/`. No tool/dependency or PPSSPP implementation was imported.
+
+The macOS toolchain configured/built successfully with zero compiler warnings. All 3 deterministic CTest suites passed (identity 12,689 / registry 264 / room 686 checks), using synthetic fixtures without game code. Bounds are four active peers including self and three retiring references; explicit release or leave/reset handles the retiring limit. Registry-local removal does not claim transport closure, queue cleanup or event delivery.
+
+Only this foundation checkpoint is complete. Lobby codec, control parser/client, fake/live transports, PDP/PTP, workers, native ABI/hooks, GUI and game synchronization remain deferred. The historical readiness assessment above is preserved; completing values/registry/room tests does not complete milestone 1's lobby codec or authorize automatic continuation.
