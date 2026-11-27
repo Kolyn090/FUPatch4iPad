@@ -12,3 +12,6 @@ ui/tsconfig.tsbuildinfo
 .venv/
 
 *.bat
+
+# Private multiplayer research assets
+/multiplayer/local/
