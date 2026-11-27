@@ -1,0 +1,55 @@
+# Stage 3D implementation readiness and bounded next steps
+
+**Overall readiness: CONDITIONALLY READY for a standalone Stage 4A prototype.** The offline contract is specific enough to implement without another broad static audit. It is **not ready for complete native/PSP Gathering Hall or quest integration**: descriptor/minidata conversion, roster authority and native runtime state contracts remain blocking gates. Stage 3D implements nothing and performs no live networking.
+
+## Evidence-backed minimum scope
+
+1. Pure deterministic MAC↔canonical peer alias conversion plus membership/generation registry, exact Q/A group formatter and explicit room selection. This does not require a reversible mapping from old HR/code groups to PSP rooms.
+2. Bounded bidirectional lobby header codec with an initial **17-row allowlist**:14 proved empty bodies and3 proved identity grammars. Preserve BE32 prefix, transaction/status, repeat/opaque/sentinel fields; canonicalize only the proved ignored PSP identity tail2.
+3. Pinned direct-LAN PRO control parser/state, PDP datagrams and PTP stream/handle management, with fake transport/clock tests before any socket experiment. Keep native slot semantics outside core.
+4. Common six-byte gameplay framing and four anonymous protocol-control bodies as synthetic fixtures; preserve game-supplied indices. Do not call unknown quest/movement bytes compatible.
+5. Session coordinator, symbolic errors and bounded diagnostics with explicit readiness layers. Platform-neutral GUI values/events only; no GUI implementation, native hook, production integration or optional Matching/GameMode subsystem.
+
+[Architecture](MHNET_ARCHITECTURE.md), [interface](MHNET_INTERFACE.md), [transport](TRANSPORT_ADAPTATION.md) and [acceptance tests](TEST_SPECIFICATION.md) supply operation/ownership/failure contracts. Existing repository tools and test infrastructure should be used; no new dependency is required by this specification.
+
+## Lobby coverage and unsupported messages
+
+The [38-row matrix](../analysis/protocol/LOBBY_MESSAGE_MATRIX.md) totals **14 HEADER_ONLY,3 HEADER_AND_BODY,3 SPECIAL_HANDLING,18 UNKNOWN**. Safe unchanged bodies are exactly the 14 empty-body rows 0/1/2/3/7/13/14/16/18/19/21/29/31/37. Identity-only rows 22/24/27 change body width/length as well as the header. Roster rows 20/23/32 require identity, descriptor/minidata and participant-state handling; they are not initial supported schemas.
+
+Unknown rows 4/5/6/8/9/10/11/12/15/17/25/26/28/30/33/34/35/36 remain rejected. Among them,0x6402/0x6404 descriptor exchange and variable minidata are material entry/discovery gates; scalar writer equality does not settle semantics. Ordinary constructors9/11/25/33 were not recovered; all 38 receiver addresses are documented. Do not expand support based only on a matching table or permissive original reader.
+
+## Questions answered and remaining blockers
+
+| Question | Current answer / consequence |
+|---|---|
+| Is a limited lobby translator sufficient for currently understood operations? | Sufficient for the specified17 isolated row grammars under supplied registry/session preconditions; **not established as sufficient for room entry, full participant synchronization or shared hall operation** |
+| Which bodies are safe unchanged? | Only the 14 empty bodies in the initial lobby allowlist. Three identity-bearing rows need body conversion. Matched scalar shapes remain unsupported until their session meaning is sufficient |
+| Which gameplay records support unchanged forwarding? | Anonymous inner controls `04 00 01 ff`, `05 00 02 ff XX`, `04 00 03 ff`, `04 00 04 ff`, with exact lengths and coherent participant/session state. No concrete quest or movement body is established as universally unchanged-safe |
+| What prevents full implementation? | Descriptor/minidata field schemas (including changed size offsets/strides), required roster/authority/index invariants, unsupported required messages, native ABI/lifecycle/status and remaining identity consumer coverage |
+| What can runtime evidence resolve? | Actual operation-to-message correlation, participant assignment/join/removal ordering, sequence reset, native callback threads/status/timing/capacities, room labels/family meanings and necessary descriptor fields; use bounded traces, then only targeted schema analysis |
+| Can Stage 4A begin without broad static analysis? | **Yes**, for offline allowlisted codec/identity/explicit room/control parser/fake transport/session tests, once implementation is requested. Live PPSSPP/native stages have separate prerequisites |
+
+Deterministic encoding and group syntax are READY as proposed standalone values. Known-schema codec and core transport/lifecycle are CONDITIONALLY READY subject to their explicit tests. Real native hall/gameplay integration remains BLOCKED by the named contracts, not by a need to audit the whole executable.
+
+## Implementation sequence and review boundaries
+
+| Boundary | Concrete reviewable result | Gate before proceeding |
+|---|---|---|
+| A. Offline values and codec | Pure identity/group functions, complete-row schemas, fixture/negative tests, capability report | No undocumented pass-through or invented parser semantics; all documented vectors and bounds pass |
+| B. Offline transport/session | Control parser, fake PDP/PTP, generation/ownership/error tests and diagnostic traces | Short-I/O, stale events, cancellation and cleanup pass; no game process or live service required |
+| C. Controlled local network | Explicitly configured standalone client plus server/PPSSPP test endpoint | Separate authorization; complete milestones3..5 with independent peer observations |
+| D. Required title schemas | Small paired captures/targeted consumers for descriptor/minidata and roster messages needed by selected hall flow | Define supported state transition/authority/index policy before enabling those rows; no blind struct copy |
+| E. Native integration design | Exact ABI bridge, compatible room descriptor/task state, safe input identity and complete caller coverage | Runtime verification of blockers below; a separate approved hook/build plan is needed |
+| F. Actual title interoperability | Shared hall, then bounded quest/gameplay scenarios | Milestones7/8; document scope and failures, never promote transport success to game success |
+
+No language/framework or binary-patching strategy is mandated prematurely. Preserve production patches and installation behavior when integration is later scoped; raw binaries/projects remain ignored. No commit/push or branch change is part of Stage 3D.
+
+## Native runtime entry prerequisites
+
+- **Lobi/UI:** preserve the validated Phase15-A workaround. The common research input still contains the original `addSubview:` call at 0x1003DF09C; it must not be launched as though already safe. Historical crash prevention did not restore multiplayer, and complete social/UI thread safety is not proven.
+- **Authentication:** native reset/start/poll0x100456A24/6980/69B4 is distinct from PRO login and matchmaking. Supply deliberate backend-availability/pending/failure semantics only after observing consumed game states; do not fake unconditional authentication success.
+- **Network facade coverage:** data, local aliases, roster, four slots and lifecycle/group/status services must form a coherent replacement. No synthetic alias may escape into an unreplaced GameKit string-target send or stale delegate callback.
+- **Game transitions:** native descriptor/count/family and lobby completion/error states remain necessary even if backend room selection is explicit. PRO BSSID is not a substitute for game-level participant synchronization.
+- **Runtime safety/semantics:** verify caller register/length side effects, expanded packet capacities, connection handle ownership, callback executor, generation/reset behavior and participant authority. Determine current platform/signing/local-network requirements during that separately scoped integration step.
+
+The known crash, current GameKit error and application-level compatibility are independent problems. Nothing here diagnoses remote-service shutdown, removes Lobi/account gates globally or claims interoperability.

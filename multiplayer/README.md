@@ -1,6 +1,6 @@
 # PPSSPP multiplayer research
 
-This directory contains source-based analysis of the imported PPSSPP revision **454387f4a924164475cdc289d389fe8e4373039f**, Stage 3A/B native ARM64 analysis and Stage 3C PSP MHFU executable comparison. The project is investigating native MHFU iOS/iPadOS interoperability. No networking adapter or interoperability demonstration exists here.
+This directory contains source-based analysis of the imported PPSSPP revision **454387f4a924164475cdc289d389fe8e4373039f**, Stage 3A/B native ARM64 analysis, Stage 3C PSP MHFU executable comparison and Stage 3D translation/implementation contracts. The project is investigating native MHFU iOS/iPadOS interoperability. No networking adapter or interoperability demonstration exists here.
 
 ## Read the analysis
 
@@ -23,11 +23,16 @@ This directory contains source-based analysis of the imported PPSSPP revision **
 | Native unknowns and prerequisites | [Boundary](analysis/ios/INTEGRATION_BOUNDARY.md), [investigation targets](analysis/ios/INVESTIGATION_TARGETS.md) |
 | Actual PSP game identity, imports and callers | [Binary](analysis/psp/BINARY_IDENTITY.md), [imports](analysis/psp/IMPORTS.md), [networking](analysis/psp/GAME_NETWORKING.md), [functions](analysis/psp/GAME_FUNCTIONS.md) |
 | PSP/native packet and session comparison | [Serialization](analysis/psp/SERIALIZATION.md), [identity/rooms](analysis/psp/IDENTITY_AND_ROOMS.md), [session](analysis/psp/SESSION.md), [function equivalents](analysis/psp/NATIVE_EQUIVALENTS.md), [compatibility matrix](docs/COMPATIBILITY_MATRIX.md) |
+| Lobby translation and all38 message rows | [Codec contract](analysis/protocol/LOBBY_TRANSLATION.md), [message matrix](analysis/protocol/LOBBY_MESSAGE_MATRIX.md) |
+| Proposed identity/room and participant policies | [Identity](analysis/protocol/IDENTITY_MAPPING.md), [rooms](analysis/protocol/ROOM_MAPPING.md), [participant ordering](analysis/protocol/PARTICIPANT_ORDERING.md), [gameplay comparison](analysis/protocol/GAMEPLAY_COMPATIBILITY.md) |
+| Standalone MHNet readiness and acceptance | [Architecture](docs/MHNET_ARCHITECTURE.md), [interface](docs/MHNET_INTERFACE.md), [transport](docs/TRANSPORT_ADAPTATION.md), [test specification](docs/TEST_SPECIFICATION.md), [implementation plan](docs/IMPLEMENTATION_PLAN.md) |
 | Findings, protocol differences, next steps | [Findings](docs/FINDINGS.md), [comparison](docs/PROTOCOL_COMPARISON.md), [roadmap](docs/ROADMAP.md) |
 
 ## Evidence conventions and limits
 
 **CONFIRMED** means implemented in inspected source or established by static binary evidence, with the evidence kind identified. **INFERRED** marks interpretation. **VERIFIED** requires independently observed runtime evidence. **UNKNOWN** marks insufficient evidence. No PPSSPP runtime tests or native/PSP interoperability tests were performed for this analysis. Source comments citing upstream tests do not make those tests VERIFIED here.
+
+**PROPOSED** marks newly designed MHNet behavior, separate from original game behavior and from evidence confidence. Stage3D readiness applies to a standalone allowlisted prototype, not complete title interoperability.
 
 Each source citation names its file, function or structure, and inclusive line range in the imported copy, plus a link to the declared pinned revision. Local line anchors depend on the viewer. The [source index](analysis/psp/ARCHITECTURE.md#source-index) records file hashes. The declared provenance comes from [UPSTREAM.md](references/ppsspp/UPSTREAM.md). Stage 2 checked the original seven local Git blob hashes against pinned upstream tree metadata and checked all 20 newly imported files against their pinned blob IDs.
 
@@ -58,3 +63,11 @@ The [integration matrix](analysis/ios/CLIENT_INTERFACE.md#stage-3b-native-integr
 **Application-level lobby translation is required.** Actual PSP constructors, sender and validator establish a **20-byte header / MAC[6]**, versus native **30-byte header / peer[16]**. Six-byte gameplay framing and all 38 compared lobby constructor rows across five fields match, but full gameplay bodies and embedded descriptor identities are not proven equivalent. [Comparison and limits](docs/COMPATIBILITY_MATRIX.md).
 
 PSP resident callers use PDP and PTP, control lifecycle/scan/peer queries and MAC identity. No Matching or GameMode import/direct call was recovered; missing overlays limit universal non-use claims. The connected ULUS10391 product setup supports the expected USA identity without independent disc metadata. Existing Ghidra 12.2 generic MIPS/EABI was used; Allegrex/VFPU support is incomplete. The MHP2Q0/MHP2A0 prefix-selector relationship to native numeric groups/bit30, player ordering/authority and actual callback scheduling remain unresolved. All three input hashes are unchanged; no implementation or runtime experiment was performed.
+
+## Stage 3D outcome
+
+**CONDITIONALLY READY for standalone Stage 4A implementation; complete native hall/gameplay integration remains gated.** All 38 lobby rows now have PSP/native receiver addresses and bounded schemas/unknowns: **14 HEADER_ONLY,3 HEADER_AND_BODY,3 SPECIAL_HANDLING,18 UNKNOWN**. An initial 17-row codec can cover empty and bounded identity bodies; descriptor/minidata and roster synchronization prevent a claim of sufficient full lobby support. Fixed PSP header identities are 6 bytes, but nested body containers are 8 bytes versus native 16. [Readiness and exact limits](docs/IMPLEMENTATION_PLAN.md).
+
+The proposed alias is 12 lowercase MAC hex characters plus four NUL bytes, with an explicit membership registry. Native retains the same24 Q/A-prefixed descriptors as PSP beneath HR/code matchmaking; bit30 is not HR-versus-code. A future24-room selector may select backend groups directly with coherent native descriptor/task state, without mapping every original number to a PSP room. Game participant indices are supplied separately from GameKit's self0 roster; preserve their assignment. Four anonymous session-control bodies match, while actual quest/movement schemas remain UNKNOWN. Prefixes can be preserved across resized lobby records because receivers require newer sequence values, not exact byte-count strides.
+
+The 11 new reports specify modules, ownership/errors/lifecycle, pseudocode, synthetic hex fixtures and progressive offline/live/native acceptance gates. No MHNet code, binary hook, production/GUI change, dependency import or network experiment was made. All three executable hashes and earlier research remain preserved.

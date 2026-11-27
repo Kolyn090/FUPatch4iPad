@@ -86,3 +86,34 @@ Static limitations include generic MIPS rather than full Allegrex/VFPU support, 
 Independent byte-level checks passed for all three supplied SHA-256 values, ELF segment mapping, 34 libraries/272 imports, 12 networking JAL destinations, lobby constructor/send/validator offsets and MAC width, gameplay header/port instructions, sample 0x6701 call chain, all 38 × 5 constructor-table fields, transaction-copy rows, broadcast/product/prefix literals, the connected Q/A prefix initialization copy and short-send error instruction. Targeted Ghidra listings supported control flow, delay slots and wrapper contracts; they are not original source or runtime tests.
 
 The existing native evidence checks also passed: seven direct facade/group calls, four length-pointer instructions, both error constants, all 32 matchmaking targets, three message IDs, direct callers for all 25 native candidates, four-slot metadata, broadcast sentinel and all 36 common replacement ranges. Historical crash BL destinations and addSubview selector remain unchanged. Documentation checks passed for relative links, anchors and code fences across all 16 changed/new Markdown reports (eight Mermaid blocks); Mermaid rendering itself was not exercised. `git diff --check` passed. Local proprietary assets and analysis outputs remain ignored/untracked. No networking experiment, dependency installation/import, executable or production change, commit or push occurred.
+
+## Stage 3D findings
+
+CONFIRMED means new bounded static evidence, PROPOSED means newly designed MHNet behavior; no new runtime result is VERIFIED.
+
+| Finding | Evidence / classification |
+|---|---|
+| All 38 receiver rows matched;34 ordinary constructor rows reached on each platform | [Matrix](../analysis/protocol/LOBBY_MESSAGE_MATRIX.md); producers9/11/25/33 remain unrecovered, not absent |
+| Lobby scope14 HEADER_ONLY /3 HEADER_AND_BODY /3 SPECIAL_HANDLING /18 UNKNOWN | Empty-body preservation is proved for 14; initial 17-schema codec is not sufficient proof of complete hall entry |
+| Nested PSP identity is 8, not fixed-header6; native 16 | PSP 0x088B0240 appends8;0x088B0318 decoder copies at most6. Native0x10000E854/0x10000E9A0 use16. Proposed zero tail2 synthesis is semantic canonicalization |
+| Opaque minidata objects differ | Size at PSP+0xA0/native+0xBA; upper participant stride 0xC8/0xEC. No safe blind blob copy established |
+| Sequence resizing does not require renumbering | PSP sltu0x088AD998 / native cmp+b.ls0x100218664/668 accept newer nonzero, not exact strides. Proposed prefix preservation; reconnect/wrap remains lifecycle gate |
+| Native retains same24 Q/A group descriptors | Native0x10022A1D0→0x10000F4AC and0x10022A2BC→0x10000ECB0; [room mapping](../analysis/protocol/ROOM_MAPPING.md) |
+| HR/code namespace is separate from descriptor index | Four keys 1e9..+3; decimal codes 1..999999999; modulo24 descriptor aliasing. Bit30 applies to both in alternate context, not HR-versus-code |
+| Native/PSP gameplay local index is supplied | Count/local/identity config at native 0x100007D44 / PSP 0x088A9914, supplied through differing upper session records; [participant invariants](../analysis/protocol/PARTICIPANT_ORDERING.md) |
+| Four anonymous control bodies match | [Gameplay comparison](../analysis/protocol/GAMEPLAY_COMPATIBILITY.md); actual quest/movement schemas remain UNKNOWN and a PSP route enters absent overlay0x09AB3640 |
+| Peer inactivity config differs20.0/60.0 | PSP/native code-unit values, not measured wall time; do not normalize blindly |
+| Reversible canonical alias plus registry | PROPOSED lowercase MAC hex12+zero4, reserved/broadcast/collision/generation rules in [identity contract](../analysis/protocol/IDENTITY_MAPPING.md) |
+| Explicit backend24selector can avoid legacy-code bijection | PROPOSED future strategy; native descriptor/task synchronization and literal mode/display meanings remain runtime gates. No GUI change |
+
+The [architecture](MHNET_ARCHITECTURE.md), [interface](MHNET_INTERFACE.md), [transport adaptation](TRANSPORT_ADAPTATION.md), [test specification](TEST_SPECIFICATION.md) and [implementation plan](IMPLEMENTATION_PLAN.md) define module ownership, failure behavior, deterministic fixtures and separate live/native milestones. Readiness is **CONDITIONALLY READY** for standalone Stage 4A; real hall/gameplay integration remains gated. Lobi crash prevention, GameKit authentication, data facades and game-state synchronization remain distinct problems.
+
+## Stage 3D verification record
+
+Before new analysis, the branch was `experimental/ppsspp-multiplayer`, HEAD `ea2e702`, with a clean working tree. All three previously recorded input SHA-256 values matched before analysis and again during final verification. Existing Ghidra projects and pinned references were reused; no tool, processor extension or source dependency was installed/imported. Generic MIPS/EABI and missing-overlay limits are preserved.
+
+Independent byte checks passed for all 38 paired receiver keys/kinds/pointers, all 34+34 ordinary-constructor call/index sets, missing-producer rows, PSP8/native16 body appender instructions, PSP6/native16 decoder caps, minidata offsets, room bucket immediates/count24/mask/branch/product/modulo evidence, participant-config stores and anonymous control-body stores/callback routing. Separate raw instruction checks confirmed the unsigned sequence comparison and branch. These are evidence consistency checks, not game execution or codec unit tests.
+
+Four synthetic record byte sequences (two bidirectional fixture pairs) passed documented size/body-length/identity/broadcast/padding consistency checks. All 11 required new reports exist; relative links/anchors/source-line bounds, Markdown tables/fences/whitespace passed across the 16 changed/new reports, containing five Mermaid blocks. Mermaid rendering was not exercised. Existing native regression evidence passed for all 36 common replacement ranges, four-slot metadata, seven selected calls, length/error instructions, all 32 matchmaking targets, three table IDs, all 25 reached candidates and historical crash-call/selector checks. `git diff --check` passed.
+
+Only research Markdown files are tracked changes: five existing reports updated and 11 new reports. Proprietary binaries and raw projects/scripts/listings remain ignored/untracked. No executable codec/MHNet, binary hook, GUI/production/dependency change, live network/game test, branch change, commit or push occurred. The Stage 4A acceptance suite is specified for future implementation, not reported as already passing.

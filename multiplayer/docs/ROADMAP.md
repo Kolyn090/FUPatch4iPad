@@ -94,3 +94,13 @@ Next work, subject to separate scope authorization:
 5. Only after schema/namespace contracts are sufficient, consider an isolated prototype; then validate lobby join/departure, player-index consistency, gameplay/quest synchronization, reconnect/cancel/error and host departure. Transport success and game simulation success remain separate gates.
 
 No new binary hook, MHNet code, dependency import, network experiment or production patch is authorized by this document. Broader device/release compatibility and current service health remain unknown.
+
+## Stage 3D outcome and Stage 4A gate
+
+The [implementation contract](IMPLEMENTATION_PLAN.md) now defines a standalone initial profile: canonical identity/member registry, explicit Q/A room selection,17 allowlisted lobby schemas, common gameplay framing/four anonymous control fixtures, pinned direct-P2P control/PDP/PTP semantics, session generations and bounded diagnostics. The remaining21 lobby rows are rejected, including essential unresolved descriptor/roster flows. This is enough to start offline implementation when requested; it is not evidence of complete hall compatibility.
+
+Prioritize [deterministic Stage 4A tests](TEST_SPECIFICATION.md#deterministic-offline-acceptance) before any live service or native process. Then follow the eight progressive milestones: offline codecs, offline transport/lifecycle, PRO registration, PPSSPP discovery, controlled application exchange, native integration, shared hall, bounded quest/gameplay. Each live/native stage has its own evidence prerequisites and requires separate scope authorization.
+
+The new targeted findings narrow subsequent work: descriptor/minidata field conversion and required roster authority, supplied game-index consistency, native task/descriptor/ABI/callback validation, and actual operation-to-message correlation. Use bounded captures/consumers for those gaps rather than another broad audit. Exact Q/A names/display numbering and HR labels can be resolved through the minimal [room experiment](../analysis/protocol/ROOM_MAPPING.md#minimum-remaining-runtime-experiment). A future PSP-style GUI may choose backend groups directly; no reversible HR/code-to-room conversion is mandatory.
+
+Overall readiness is **CONDITIONALLY READY for standalone Stage 4A**, with complete native hall/quest integration still gated. Stage 3D changed documentation only, preserved input hashes/prior research, and did not implement, launch, network-test, change branches, commit or push.

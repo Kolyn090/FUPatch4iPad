@@ -40,3 +40,23 @@ flowchart TD
 ```
 
 All adapter boxes are proposals, not implementation. Dashed edges are unresolved constraints. Next gates are [listed in the roadmap](ROADMAP.md#stage-3c-outcome-and-remaining-gates); none authorizes live networking or production changes.
+
+## Stage 3D refinements and readiness
+
+The Stage 3C table above is retained as bounded history. New static evidence and PROPOSED contracts refine the implementation decision without promoting any row to runtime VERIFIED.
+
+| Narrowed subsystem | Classification / confidence | Current contract / remaining gate |
+|---|---|---|
+| Empty lobby bodies | IDENTICAL / CONFIRMED for 14 rows | HEADER_ONLY bodies are exactly empty; header translation and game state still required |
+| Identity-only bodies 22/24/27 | DIFFERENT / CONFIRMED widths/decoders | PSP length-prefixed8-byte container versus native 16; convert MAC/alias, lengths and canonical ignored PSP tail2 |
+| Roster bodies 20/23/32 | DIFFERENT / CONFIRMED identity/strides; full conversion UNKNOWN | Explicit indices/authority plus opaque descriptor/minidata; not initially supported |
+| Other18 lobby rows | UNKNOWN semantic portability | Matched scalar stores or receiver grammar alone does not prove safe unchanged forwarding |
+| Lobby sequence prefix | IDENTICAL acceptance rule / CONFIRMED | Both accept strictly newer unsigned nonzero values, not exact strides; PROPOSED preserve original prefix despite resizing |
+| Canonical alias contract | ADAPTABLE / PROPOSED from CONFIRMED string+memcmp consumers | Lowercase12hex+zero4 plus membership registry; collision/lifetime/native consumer tests required |
+| Explicit24-room selection | ADAPTABLE / PROPOSED; descriptor construction CONFIRMED | Both retain MHP2Q0/A0+00..23; select backend group directly, keep native descriptor/task state coherent |
+| Original HR/code-to-PSP bijection | No reversible mapping established; not required by new selector | HR keys 1e9..+3 and numeric codes remain distinct GK groups even when local descriptors alias modulo24; bit30 applies to both selection types in recovered alternate context |
+| Game participant initialization | ADAPTABLE / CONFIRMED supplied count/local index/identity arrays | Preserve game assignment separately from platform roster; authority/late join/reconnect still UNKNOWN |
+| Four anonymous inner controls | IDENTICAL bounded bytes/state effects / CONFIRMED | Supported unchanged fixtures under coherent indices/state; not named quest/movement messages |
+| Complete hall/quest operation | UNKNOWN | Initial 17 lobby schemas and framing do not prove semantic completion or gameplay compatibility |
+
+[All 38 rows](../analysis/protocol/LOBBY_MESSAGE_MATRIX.md), [codec](../analysis/protocol/LOBBY_TRANSLATION.md), [rooms](../analysis/protocol/ROOM_MAPPING.md), [gameplay](../analysis/protocol/GAMEPLAY_COMPATIBILITY.md). Overall **CONDITIONALLY READY** for the [standalone implementation scope](IMPLEMENTATION_PLAN.md); complete native integration remains gated on the named unknowns and runtime tests. No broad unrelated static analysis is needed before offline Stage 4A work.

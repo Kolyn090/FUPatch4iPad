@@ -1,6 +1,6 @@
 # PPSSPP and native MHFU comparison
 
-The initial source/Stage 3A table is retained below as history. The current actual-title assessment is [Stage 3C](#stage-3c-actual-psp-title-comparison) and the [compatibility matrix](COMPATIBILITY_MATRIX.md).
+The initial source/Stage 3A table is retained below as history. The current actual-title assessment includes [Stage 3C](#stage-3c-actual-psp-title-comparison), [Stage 3D](#stage-3d-translation-contract) and the [compatibility matrix](COMPATIBILITY_MATRIX.md).
 
 | Layer | Pinned PPSSPP source evidence | Native MHFU evidence | Interoperability consequence |
 |---|---|---|---|
@@ -52,3 +52,15 @@ Earlier sections retain the evidence available at each stage. The actual ELF now
 **CONFIRMED incompatible lobby framing:** PSP header of 20 bytes carries destination MAC[6] at 10..15; native header of 30 bytes carries peer[16] at 10..25. Repeat/unassigned/sentinel fields and body shift by 10. Prefix BE32 sequencing is a separate shared mechanism; local builder metadata and native GameKit envelope are not PSP wire bytes. ID 0x6701 has the same BE16+u8 body but different whole-record lengths. IDs 0x6402/0x6404 copy descriptors/minidata whose embedded fields are not completely established. [Field-level evidence](../analysis/psp/SERIALIZATION.md).
 
 **Conclusion:** transport/lifecycle adaptation alone is insufficient; application-level lobby translation is required. A bounded translator appears plausible, but its sufficient scope is UNKNOWN. It must address identity, shifted boundaries, lengths, repeated-prefix sequence accounting, participant indices and embedded descriptors. Complete gameplay payload/quest authority, Q/A prefix selection versus numeric room mapping, PSP ordering/leader and callback timing remain open. No successful interoperability or current GameKit failure cause was established.
+
+## Stage 3D translation contract
+
+The [complete message matrix](../analysis/protocol/LOBBY_MESSAGE_MATRIX.md) separates14 empty bodies,3 bounded identity grammars,3 stateful roster messages and18 unresolved schemas/semantics. New evidence distinguishes fixed-header MAC6 from nested PSP identity containers8; native nested identities remain16. PSP identity decoders consume only six of those eight bytes in the proved rows. Descriptor/minidata bodies remain blocked, including changed PSP/native minidata size offsets+0xA0/+0xBA and participant strides 0xC8/0xEC.
+
+Receivers compare strictly newer nonzero BE32 prefix values (PSP 0x088AD998, native 0x100218664); they do not compare an exact length-based successor. The proposed codec preserves prefixes, transactions/status and repeat/opaque/sentinel bytes, while converting header/body identities and lengths. [Exact bidirectional rules and fixtures](../analysis/protocol/LOBBY_TRANSLATION.md). Unknown rows are rejected, not passed through by a generic ten-byte deletion.
+
+Native HR choices yield four keys 1e9..+3; valid codes preserve values1..999999999. Both paths can carry bit30 in the alternate Q/A context, so bit30 is not an HR/code discriminator. Both binaries retain24 same-format Q/A descriptors. Future explicit PSP group selection needs coherent native task/descriptor state, not a forced bijection with original GameKit numeric groups. [Room evidence](../analysis/protocol/ROOM_MAPPING.md).
+
+Four anonymous gameplay-control inner bodies match with bounded guarded effects; no actual quest/movement body is thereby established as compatible. Game indices come from supplied session descriptors, not necessarily platform roster0 or discovery order. [Gameplay limits](../analysis/protocol/GAMEPLAY_COMPATIBILITY.md), [participant constraints](../analysis/protocol/PARTICIPANT_ORDERING.md).
+
+The [implementation plan](IMPLEMENTATION_PLAN.md) is CONDITIONALLY READY for offline identity/allowlisted codec/direct-control/fake transport work. Descriptor/roster schemas, game authority, native lifecycle/ABI/thread/capacity and actual runtime operation traces remain prerequisites for full native/PSP hall integration. No runtime interoperability is claimed.
