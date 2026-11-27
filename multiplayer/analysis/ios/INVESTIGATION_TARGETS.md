@@ -94,3 +94,30 @@ Success criteria and sequencing are in the [roadmap](../../docs/ROADMAP.md).
 | 12. Cross-checks | Repeat across controlled sessions and compare to timestamped PSP traces; separate authentication, local permission, routing, application and server errors | Distinguishes transport success, message compatibility and game simulation compatibility. Unknown service availability remains separate |
 
 **UNKNOWN.** Actual native send/receive entry points, peer object layouts, gameplay message IDs and threading signatures require this evidence. No dependency import or control-protocol success can substitute for it. The starting historical native evidence remains the [Phase 15-A report](../../../docs/phases/research-phase15-online-guild-crash.md).
+
+## Stage 3A closure
+
+The preceding Stage 1/2 targets are preserved as history. Stage 3A **CONFIRMED** the [binary identity](BINARY_IDENTITY.md), direct [imports](IMPORTS.md), relevant [Objective-C metadata](OBJC_METADATA.md), and [send/receive boundary](NETWORKING.md). It independently verified the six supplied [Lobi/crash sites](LOBI.md). `GameCenterSupport` uses GKMatch rather than a recovered GKSession or direct POSIX socket transport. Native “UDP” and “TCP” are virtual message/connection abstractions. A four-byte envelope, 16-byte peer strings, four virtual connection slots, receive locking and bounded queues were recovered. The [function catalog](FUNCTIONS.md) and [graphs](CALL_GRAPH.md) identify exact VAs and selected callers.
+
+No executable, IPA, production patch, engine or imported source was modified. No dependency was added and no network service was contacted. Raw proprietary analysis stays ignored under `multiplayer/local/`. Decompilation is supporting evidence with the limitations recorded in the catalog; no whole-program xref completeness is claimed.
+
+## Stage 3B priorities after static discovery
+
+These are **INFERRED next investigations**, not work performed or runtime experiments authorized by Stage 3A.
+
+| Priority | Specific targets | Evidence needed / completion criterion |
+|---|---|---|
+| 1. Game-facing ABI and caller contract | `0x10035F154`, `0x10035F1A8`, `0x10035F2AC`, `0x10035F2E4`; callers around `0x100217BFC` and related wrapper callers | Resolve actual port/handle arguments, signed lengths, destination sentinel at `0x1005C7950`, status/length consumption and polling rules. Do not turn inferred C prototypes into hook signatures prematurely |
+| 2. Native serializer and consumer | Buffer producers before `0x10035F1A8` / `0x10035F2E4`; payload consumers after receive facades | Recover a bounded lobby/quest message schema with types, sizes, byte order and state effects. Compare against actual PSP MHFU API/payload evidence; equivalent syscall error values do not prove equivalent messages |
+| 3. Room/group and identity mapping | `0x100456C88` callers, `matchMaking:` `0x100452D1C`, `matchAdditional` `0x1004532C4`, roster update `0x100453824` | Derive numeric room-to-playerGroup and attribute-mask roles, 16-byte playerID truncation/uniqueness, host selection and local/remote roster ordering. Determine whether a stable virtual MAC/product/group mapping is possible |
+| 4. Virtual reliable protocol | `TcpOpen:` `0x100455DAC`, `TcpConnect:` `0x100455E00`, `receiveCon:` `0x1004540D4`, `TcpListen:` `0x100456070`, `TcpAccept:` `0x1004560C0`, close/send/recv | Complete type-2 request/response and signed slot states, port meaning, slot exhaustion/reuse, partial/truncated receive expectations, cancellation and disconnect rules. Compare to PSP title's actual PTP use before selecting a stream adapter |
+| 5. Matchmaking failure and state machine | `update` `0x100454684`, completion `0x100452FE4`, additional-player completion blocks, timeout/reachability methods | Recover bounded switch cases and error propagation. Later approved runtime diagnostics should record actual authentication state, NSError domain/code and transition order. No current failure cause or service-shutdown conclusion is established |
+| 6. Executors and Lobi coordination | Main-queue request block `0x100452F5C`, data/peer delegates, `0x100229870` callers and `0x1003DEFE0` | Establish actual callback/caller threads and ownership; determine whether social-group state gates game transitions. Preserve the known crash workaround; do not mistake chat UI for the recovered game transport |
+
+Keep Stage 3B scoped. Full SDK HTTP reversal, unrelated rendering/game logic, additional PPSSPP imports, adapter implementation and live sessions require separate scope decisions. The designed Stage 2 local experiment remains unimplemented. A controlled transport demonstration and native/PSP gameplay demonstration remain separate evidence gates.
+
+## Stage 3B recovery status
+
+The priority list above is retained as the Stage 3A proposal. Stage 3B subsequently recovered the [consumed ABI and neighboring facades](NATIVE_ABI.md), [two payload families and bounded lobby messages](SERIALIZATION.md), [sentinel/room/roster behavior](IDENTITY_AND_ROOMS.md), [virtual slot lifecycle](VIRTUAL_CONNECTIONS.md), and [32 matchmaking dispatch targets with branch/status evidence](STATE_MACHINE.md). Authentication polling is separate from the update loop; the inspected Lobi coordination site advances without waiting for social completion. Existing Stage 3A broad descriptions are refined by these reports rather than rewritten as new runtime results.
+
+Remaining evidence gates are actual PSP MHFU API/payload/session analysis; full lobby handler and quest-message semantics; product/group/MAC and host-authority mapping; indirect/alternate caller coverage; and separately authorized runtime confirmation of signatures, buffer boundaries, callback threads/order and failure codes. The [candidate surface](CLIENT_INTERFACE.md#smallest-complete-candidate-surface) includes all reached native service families but does not authorize hooks, backend implementation or live experiments. Service health and interoperability remain UNKNOWN.

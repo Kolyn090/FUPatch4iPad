@@ -2,15 +2,15 @@
 
 | Layer | Pinned PPSSPP source evidence | Native MHFU evidence | Interoperability consequence |
 |---|---|---|---|
-| Rendezvous | PRO product/group registry | GameKit and legacy Lobi referenced in existing research | Need a native room discovery and lifecycle bridge |
-| Identity | Virtual MAC, nickname, product | Game Center authentication state unconfirmed | Mapping requires native caller evidence |
-| Groups | Eight-byte name plus group BSSID | Native room identifiers/filters unknown | Cannot equate a server group and native room |
-| Peer matching | PDP-based options and role decisions | Native handshake unknown | Acceptance/options may require translation |
-| Data | Generic PDP/PTP/Matching/GameMode payload delivery | Native gameplay serialization unknown | Largest blocker to assuming compatibility |
-| Reachability | P2P vs postoffice relay, offsets | Native transport/permission policy unknown | Choosing server host alone is insufficient |
-| Threads | MIPS waits and queued callbacks | UIKit background-thread assertion observed | Recover native executor contracts before bridging |
+| Rendezvous | PRO product/group registry | GKMatchmaker request/completion paths recovered; Lobi social groups are a separate inspected path | Need a native room discovery and lifecycle bridge; no PRO scan equivalent recovered |
+| Identity | Virtual MAC, nickname, product | GKLocalPlayer playerID copied into char[16] roster entries; actual authentication unknown | String-to-MAC/nickname/product mapping requires caller evidence |
+| Groups | Eight-byte name plus group BSSID | Numeric playerGroup and playerAttributes 0xFFFF / 0xFFFF0000; actual room derivation unknown | These representations cannot be equated with PRO group/BSSID |
+| Peer matching | PDP-based options and role decisions | GKMatch membership plus virtual type-2 connection messages / four slots | Full native slot/role handshake and Matching option correspondence unknown |
+| Data | Direct PDP raw UDP; PTP plain TCP stream; opaque game bytes | GKMatch modes 1/0, native four-byte envelope, whole-record receive queues; gameplay serialization unknown | Framing/status/buffering differ before considering game payload compatibility |
+| Reachability | P2P vs postoffice relay, offsets | SystemConfiguration reachability and GameKit; no surveyed direct POSIX socket imports | Availability flags do not establish matchmaking service health or permissions |
+| Threads | MIPS waits and queued callbacks | Main-queue request dispatch, locked receive queues; historical UIKit background-thread assertion | Actual framework callback affinity and complete game executor contract unknown |
 
-PPSSPP columns are **CONFIRMED** from the citations in [architecture](../analysis/psp/ARCHITECTURE.md), [packets](../analysis/protocol/PACKETS.md), [transport](../analysis/protocol/TRANSPORT.md) and [matching](../analysis/psp/MATCHING.md). Native columns are **UNKNOWN** except the **VERIFIED** historical crash and room-selection observations in [Phase 15-A](../../docs/phases/research-phase15-online-guild-crash.md#device-observations-and-scope), lines 26–32. Consequences are **INFERRED** research requirements, not claims of already known native interfaces.
+PPSSPP columns are **CONFIRMED** from the citations in [architecture](../analysis/psp/ARCHITECTURE.md), [packets](../analysis/protocol/PACKETS.md), [transport](../analysis/protocol/TRANSPORT.md) and [matching](../analysis/psp/MATCHING.md). Stage 3A native static observations are **CONFIRMED** in [NETWORKING.md](../analysis/ios/NETWORKING.md), [GAMEKIT.md](../analysis/ios/GAMEKIT.md) and [IMPORTS.md](../analysis/ios/IMPORTS.md); explicitly unknown fields remain **UNKNOWN**. The **VERIFIED** historical crash and room-selection observations remain in [Phase 15-A](../../docs/phases/research-phase15-online-guild-crash.md#device-observations-and-scope). Consequences and proposed substitutions are **INFERRED** research requirements.
 
 MHFU regional product crosslinking permits the listed PSP editions to share this server's game namespace. It proves neither game payload equivalence across all releases nor native-client compatibility. The inspected code has no additional literal MHFU product/title special case in its generic client/Matching paths; external compatibility flags and transport code remain uninspected. [proAdhocServer.cpp, crosslinks, lines 187-189](../references/ppsspp/Core/HLE/proAdhocServer.cpp#L187-L189) ([pinned upstream](https://github.com/hrydgard/ppsspp/blob/454387f4a924164475cdc289d389fe8e4373039f/Core/HLE/proAdhocServer.cpp#L187-L189)) [sceNetAdhocMatching.cpp, compat flag in NetAdhocMatching_Start, lines 1712-1718](../references/ppsspp/Core/HLE/sceNetAdhocMatching.cpp#L1712-L1718) ([pinned upstream](https://github.com/hrydgard/ppsspp/blob/454387f4a924164475cdc289d389fe8e4373039f/Core/HLE/sceNetAdhocMatching.cpp#L1712-L1718))
 
@@ -21,3 +21,22 @@ No conclusion about permanent remote-service shutdown follows from a native comm
 **CONFIRMED.** Source closure for the legacy P2P data path now specifies direct UDP/TCP framing. The earlier missing-transport finding is resolved for that selected backend. Separate [relay questions](../analysis/protocol/TRANSPORT.md#relay-and-udp-alternatives) remain outside this pass. The network-format evidence is in [TRANSPORT.md](../analysis/protocol/TRANSPORT.md#stage-2-authoritative-legacy-lan-p2p-specification), with imported function/line references.
 
 **INFERRED.** Treat three outcomes independently: a parsed control scan/join establishes control compatibility; an independently observed peer nonce exchange establishes that tested transport path; native/PSP MHFU gameplay requires game-message and simulation evidence. The [local experiment plan](ROADMAP.md#stage-2-minimum-viable-local-experiment-design) defines these gates.
+
+## Stage 3A compatibility implications
+
+The native game facades already expose port-oriented buffers and PSP-style `0x80410709` handling, making them **INFERRED** adapter candidates. They do not establish the actual PSP API subset or message equivalence. Native send status is not a PTP byte count, short native receives discard the remainder, peer identity is a string, and the four-byte native header is not present in PPSSPP's direct data framing. The [per-interface mapping](../analysis/ios/CLIENT_INTERFACE.md#stage-3a-native-candidate-mapping) records each gap. Lobi chat-group names and GameKit matching terms supply no substitute for PRO product/group/MAC and Matching packet evidence. No native/PSP payload equivalence, runtime compatibility or service-failure cause was demonstrated.
+
+## Stage 3B native contract comparison
+
+| Topic | Newly recovered native fact | PPSSPP / PSP consequence |
+|---|---|---|
+| API subset | Both PDP and all seven PTP-shaped lifecycle/data operations have direct game-wrapper callers | Native reliable transport is required by observed callers; actual PSP MHFU traces are still needed to establish its title-specific subset |
+| ABI | 16-byte peers, two-byte port outputs, int32 length pointers, ignored timeout/flag controls | PSP has six-byte MACs; the proposed context/event API is not a drop-in ARM64 signature |
+| Broadcast / identity | Exact twelve-X-plus-four-zero sentinel; local GameKit roster index 0; minimum-name leader selection | Needs a validated alias/MAC registry; do not send this sentinel as a PRO MAC |
+| Rooms | Full uint32 group includes bit 30; local descriptor selection masks it | No recovered equivalence with PRO product[9], group[8] or BSSID |
+| Application framing | Port 20001 has six-byte framed gameplay records; port 10000 has BE32 sequencing and 30-byte lobby header, with three bounded IDs recovered | These are game/application bytes, separate from native GameKit's four-byte envelope. PSP MHFU comparison must test them rather than assume translation or passthrough |
+| Reliable handles | Four native slots; accept consumes/reuses listener slot; type-2 request/response carries port | PPSSPP PTP accepts into a distinct handle and has no such backend-added type-2 record |
+| Buffering | Native send success reports complete requested length; short receives discard record remainder; game maintains its own framed accumulation | Adapter must handle partial TCP I/O and preserve caller-visible status/length; frame boundaries cannot be guessed from read calls |
+| Session lifecycle | 32 matchProc dispatch entries, separate first-status/update/error values and authentication poll | Control registration, group membership, optional Matching and data readiness must remain distinct; no GameKit error cause or live service status is diagnosed |
+
+Native facts are CONFIRMED static evidence in [ABI](../analysis/ios/NATIVE_ABI.md), [serialization](../analysis/ios/SERIALIZATION.md), [identity/rooms](../analysis/ios/IDENTITY_AND_ROOMS.md), [virtual connections](../analysis/ios/VIRTUAL_CONNECTIONS.md) and [state machine](../analysis/ios/STATE_MACHINE.md). Correspondence and adapter requirements are INFERRED. The [updated interface matrix](../analysis/ios/CLIENT_INTERFACE.md#stage-3b-native-integration-contract) records each native candidate and proposed MHNet mapping. PSP title payloads, Matching options/roles, host authority, runtime queues/timing and actual native/PSP equivalence remain UNKNOWN.

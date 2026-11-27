@@ -101,6 +101,8 @@ void mhnet_destroy(mhnet *);
 
 These declarations are documentation only. GameMode and Discover are conditional services described in [API.md](../psp/API.md). Their need should be established before expanding this proposal.
 
+Stage 3A subsequently recovered native candidates. The [mapping below](#stage-3a-native-candidate-mapping) supplements this proposed API; none of these declarations is an implemented or approved native ABI.
+
 | Proposed functions | Responsibility, preconditions and outputs | State/error and execution contract | Necessity / PSP correspondence |
 |---|---|---|---|
 | create, destroy | Allocate executor state and callback destination; destroy releases all handles | create returns allocation error synchronously. destroy cancels operations, joins workers and prevents later callbacks; must not be called from its own callback | Infrastructure required for proposed design; NetAdhoc init/term |
@@ -198,3 +200,65 @@ Source codes remain in their original namespaces. Proposed native statuses shoul
 **UNKNOWN.** No evidence yet establishes that MHFU needs PTP, GameMode, Discover, chat or the full proposed Matching surface. Preserve these as conditional interfaces rather than deleting them. The immediate experiment can test control and PDP/Matching with a purpose-built PSP test program. Actual MHFU API traces decide which services belong in a future native bridge.
 
 **INFERRED.** Resolve the remaining design issues before implementing the C declarations: context configuration for retries/deadlines, fixed event payload structs with handle and byte count, error-number mapping, and explicit leave/cancel behavior. These are documented interface gaps, distinct from the now-confirmed direct wire format.
+
+## Stage 3A native candidate mapping
+
+Native behavior is **CONFIRMED static evidence** in [NETWORKING.md](NETWORKING.md), [GAMEKIT.md](GAMEKIT.md) and the [function catalog](FUNCTIONS.md). Every proposed MHNet substitution below remains **INFERRED**, and missing equivalence is **UNKNOWN**. No API was implemented, no calling convention was frozen and no gameplay compatibility was demonstrated.
+
+| Proposed functions / service | Recovered native candidate | Remaining gap or incompatibility |
+|---|---|---|
+| `mhnet_create`, `mhnet_destroy` | `GameCenterSupport +sharedManager` `0x100452514`; initialization/reset `0x100452AC8` | Singleton ObjC lifetime differs from proposed context ownership; destruction, callback drain and complete teardown unknown |
+| `mhnet_login` / identity | `authenticatePlayer` `0x1004528A4`, `localPlayerDidChange:` `0x100452C5C` | Game Center authentication is not PRO LOGIN; char[16] playerID is not MAC[6]/nickname[128]; native product[9] mapping absent |
+| `mhnet_scan` / discovery | No equivalent recovered | GameKit request matching does not expose a confirmed PRO group-list/scan contract; Lobi social groups cannot substitute |
+| `mhnet_join` / group membership | Numeric group setter wrapper `0x100456C88`; `matchMaking:` `0x100452D1C`; completion `0x100452FE4` | Need caller-derived room-to-group mapping, group[8], BSSID and membership/event ordering; playerAttributes masks are not Matching options |
+| `mhnet_leave`, `mhnet_cancel` | `matchEnd` `0x100455CC4`, `matchCancel` `0x100455D38`, `disconnect` `0x1004536E4` | Distinct state-machine actions; preserve cancellation, late-callback and peer-departure behavior; no single equivalent proven |
+| `mhnet_peers` | Roster bridge `0x1004570DC` → `getMatchPlayers:` `0x100455AD0` | Four 16-byte player strings plus count; map identity/routing separately; host/authority semantics incomplete |
+| `mhnet_pdp_open`, `mhnet_close` | `UdpOpen` `0x100455860`, `UdpClose:` `0x1004558AC`; virtual TCP close `0x100456018` | UDP open is a refcount/queue gate, not a port-bound OS socket; handle/port/lifetime translation required |
+| `mhnet_pdp_send` | Facade `0x10035F1A8` → wrapper `0x100456D44` → GameKit send helpers | Native type-0 four-byte envelope versus raw PPSSPP PDP; destination string versus MAC; status result versus async completion; opaque game bytes still unproven |
+| `mhnet_pdp_recv` | Facade `0x10035F154` → `0x100456E44` → `receiveUDP:` `0x100453F34` | Native removes a short-copied packet; proposed API preserves it on undersized buffer. Match ABI/error policy deliberately; 0x80410709 correspondence alone proves no payload equivalence |
+| `mhnet_ptp_open`, `connect`, `listen`, `accept` | Wrappers `0x100456EA8`, `0x100456F38`, `0x100456F7C`, `0x100456FC0`; ObjC virtual slot operations | Four-slot native type-2 handshake over GameKit mode 0 versus TCP connect/accept; exact slot states/ports and PSP title's actual PTP use need comparison |
+| `mhnet_ptp_send`, `recv` | `0x10045701C` → `TcpSend:` `0x100456228`; `0x100457078` → `TcpRecv:` `0x100456374` | Native type-1 messages, boolean error result and whole-record dequeue differ from partial stream byte counts; buffering/framing policy needed |
+| `mhnet_ptp_flush` | No confirmed flush equivalent | `receiveFlushTCP` empties a receive queue, not a demonstrated outgoing stream flush; the tiny wrapper at `0x1004570D4` returns 0, with caller meaning unresolved |
+| `mhnet_matching_create`, `start`, `select`, `cancel`, `send`, `stop` | Native match request/state flags, peer callback `0x100453824`, game facades | No recovered equivalent of PPSSPP HELLO/JOIN/ACCEPT option records or event ABI; GameKit Matching names alone are insufficient |
+| Session callbacks | Match completion, GKMatchDelegate and locked queues | Need complete event ordering, actual executors, object/buffer lifetimes and error translation before replacing framework behavior |
+
+**INFERRED preferred investigation boundary:** start with the existing game-facing facades around `0x10035F154`–`0x10035F2E4`, retaining the game's serializer above them and translating identity/state/transport below them if evidence permits. They already expose buffer lengths, ports and PSP-style error values. Do not inject the native four-byte GameKit envelope into PPSSPP's raw PDP stream, or equate the numeric GameKit group with PRO group[8]. Only comparing actual native and PSP payload schemas can settle whether translation is possible.
+
+## Stage 3B native integration contract
+
+Stage 3B resolves consumed argument lanes, reached native API families and bounded payload formats in [NATIVE_ABI.md](NATIVE_ABI.md), [SERIALIZATION.md](SERIALIZATION.md), [IDENTITY_AND_ROOMS.md](IDENTITY_AND_ROOMS.md), [VIRTUAL_CONNECTIONS.md](VIRTUAL_CONNECTIONS.md) and [STATE_MACHINE.md](STATE_MACHINE.md). Original C type spellings and ignored-argument types are not recovered. The conceptual declarations above remain proposals, not verified hook signatures.
+
+In the matrix, **native effects and listed direct callers are CONFIRMED statically**; PSP correspondence and future MHNet substitution are **INFERRED**. Unresolved title-specific/runtime equivalence is **UNKNOWN**. Each native pointer is 64-bit, each length pointer addresses int32, peer records are 16 bytes and ports ultimately use ushort. The ABI report supplies precise ignored lanes, status bits and supporting instructions.
+
+| Native VA / consumed interface | Existing effect / observed use | PSP API correspondence → proposed MHNet service | Required adaptation / outstanding evidence |
+|---|---|---|---|
+| `0x10035F0C8`, `0x10035F100`: `(peer16Out)` | Copy native roster entry 0; direct game callers for both aliases | Local MAC retrieval analogue → registry/local identity, not a new login packet | Return a stable game alias; preserve 16-byte output and local slot order; collision/namespace rules unknown |
+| `0x10035F138`: arguments ignored, int count result | UDP refcount/open; caller `0x100217BA0` | PdpCreate → `mhnet_pdp_open` | Native ignores local port/capacity; backend must route observed 10000/20001 channels, own endpoints and translate handles |
+| `0x10035F13C`: `(handle32)` | UDP close/refcount, status 0; caller `0x100217CCC` | PdpDelete → `mhnet_close` | Preserve open ownership and final queue cleanup; no stale callbacks after teardown |
+| `0x10035F154`: `(ignoredId,peer16Out,port16Out,buf,len32InOut,ignored,ignored)` | Datagram polling, zero→WOULD_BLOCK; caller `0x100217BFC` | PdpRecv → `mhnet_pdp_recv` | Translate peer/port and status, decide native discard versus proposed retain-on-short-buffer policy; runtime capacities/errors untested |
+| `0x10035F1A8`: `(ignoredId,peer16,port16,buf,len32,ignored,ignored)` | Sentinel-based broadcast or target, result 0/-1; caller `0x100217C84` | PdpSend → `mhnet_pdp_send` | Copy input before async return; full-length success reporting; preserve application sequencing/framing, remove only GameKit envelope; remote delivery not guaranteed |
+| `0x10035F218`: `(ignoredLocalPeer,ignoredLocalPort,peer16,port16,...)` | Allocate virtual slot; caller `0x1002174D4` | PtpOpen → `mhnet_ptp_open` | Map slot to backend handle, validate actual local/remote ports; native ignores retry/buffer controls that PSP uses |
+| `0x10035F224`: `(slot32,ignored,ignored)` | Connect poll with pending/error/success mapping; caller `0x100217610` | PtpConnect → `mhnet_ptp_connect` | Preserve pending polling convention; avoid duplicate connect; native type-2 exchange has no proven PSP counterpart |
+| `0x10035F250`: `(ignoredLocalPeer,port16,...)` | Allocate listener slot; caller `0x100217754` | PtpListen → `mhnet_ptp_listen` | Preserve 0-based slots and native ignored backlog semantics; do not expose backend descriptor as game handle |
+| `0x10035F258`: `(slot32,peer16Out,port16Out,ignored,ignored)` | Accept reuses listener slot; caller `0x10021789C` | PtpAccept → `mhnet_ptp_accept` | PSP returns a separate accepted handle; maintain native slot contract while managing a backend listener/connection distinctly |
+| `0x10035F294`: `(slot32,ignored)` | Close and status 0; caller `0x100217B04` invalidates game handle | PtpClose → `mhnet_close` | Cancel pending I/O and translate queue/slot lifetime; native sends no FIN record |
+| `0x10035F2AC`: `(slot32,buf,len32InOut,ignored,ignored)` | Poll copies, writes count even on internal -1; caller `0x1002179D8` | PtpRecv → `mhnet_ptp_recv` | Preserve error/length side effects; game already accumulates six-byte-framed records, backend must safely handle partial TCP input |
+| `0x10035F2E4`: `(slot32,buf,len32Ptr,ignored,ignored)` | Full success/error without modifying length; caller `0x100217A7C` | PtpSend → `mhnet_ptp_send` | Buffer partial writes before claiming full native success; translate failure to native status rather than byte count |
+| `0x100456980`, `0x1004569B4`: `()` start/poll authentication | Native initial task calls at `0x100217E54` / `0x100217EF0`; poll 0/-1/1 | No one-to-one adhoc syscall → `mhnet_create`, `mhnet_login` plus explicit availability policy | A Game Center authentication result is not PRO login success; define pending/error/ready behavior and authorization policy, not unconditional fake success |
+| `0x100456A24`: `()` reset | Called at `0x100217E50`; resets native state/queues/slots | Net/adhoc initialization analogue → context reset / close / leave | Drain ownership and reset roster safely; old callback generations must not repopulate state |
+| `0x100456C88`: `(group32)` | Full numeric value including bit 30; caller `0x10022A398` | No direct group-string equivalent → `mhnet_join` configuration | Derive product/group namespace from PSP MHFU evidence; do not just stringify/hash an integer |
+| `0x100456A58`, `0x100456ACC`: `()` begin/restart | First flag/state setup; task/hall callers `0x10000F3E8`, `0x10022A39C`, `0x10000F2EC` | adhocctl group lifecycle / possibly title-specific Matching → `mhnet_join`, conditional Matching services | Publish readiness only after required group/peer transitions; role/option mapping unknown |
+| `0x100456B28`, `0x100456B5C`: `()` first-status/update | Hall task and game loop poll separate results | ctl/Matching state/events analogue → serialized state pump and callback bridge | Preserve distinct first flag, update/error and pending states; timing and event order need runtime validation |
+| `0x1004570DC`: `(roster68Out)` | Locked 68-byte snapshot; direct lobby/game/UI callers | Peer list analogue → `mhnet_peers` | Four native aliases + count, local at 0; maintain membership, minimum-name leader policy and player-ID translation; game host authority unknown |
+| `0x100456B90`, `0x100456BC4`: `()` end / `(forceFlag)` cancel | End called at `0x100218148`; cancellation callers include `0x10023C588`, `0x100351D74`, `0x100352054` | adhocctl Disconnect / matching stop analogue → `mhnet_leave`, `mhnet_cancel`, close | Respect delayed teardown/status/restart, distinguish cancellation from peer departure and prevent stale success |
+| `0x100456C50`: `()` online-state query | Called at `0x100218130` | Lifecycle query analogue → adapter state query | Keep separate from socket/data success; existing native flag is not proof of a healthy service |
+
+### Smallest complete candidate surface
+
+**INFERRED preferred boundary:** the **11 PDP/PTP facades**, the **two local-identity aliases**, the **roster snapshot wrapper**, and the **11 lifecycle/group/status wrappers** listed above: **25 concrete entry addresses**, with aliases sharing implementations where appropriate. All have direct native game/task callers; no member of this proposed set is justified solely by an unused method name. This is a candidate behavioral coverage set, not a claim that 25 binary patches are necessary or sufficient. Tail calls, alternate paths and deployment constraints still need review before any hook plan.
+
+Replacing only the four send/receive facades leaves slot creation, peer strings, room matching and game-facing readiness dependent on GameKit. Replacing only individual GameCenterSupport methods exposes Objective-C properties, delegates, lock ownership and callback lifetime throughout the integration. The C boundary gives clearer buffer/status contracts and allows the existing game serializer/parser to remain above it, but still requires the companion lifecycle/identity services.
+
+The native caller evidence requires **both datagram and reliable-connection services**; PTP is no longer merely an unused native-method possibility. It does not establish PSP MHFU's actual API trace or prove that PPSSPP Matching, GameMode, Discover, relay or chat must be implemented. No standalone native flush contract or PSP Matching option/event ABI has been recovered. Those remain conditional, and unobserved optional APIs should not expand the minimum proposal.
+
+The main remaining gates are title-specific PSP payload/session comparison, validated room/product/MAC mapping, a deliberate native-versus-stream buffering policy, full callback/error sequencing and runtime confirmation of these consumed signatures. The native four-byte envelope and type-2 control records are not assumed to be PSP application data.

@@ -2,6 +2,8 @@
 
 All steps below are **INFERRED** proposed work. This documentation task implements none of them.
 
+This original roadmap and the Stage 2 experiment design are retained as history. Stage 2 completed the selected direct-P2P source closure; Stage 3A subsequently completed focused static native discovery. Updated status and remaining gates follow in [Stage 3A outcome and next gate](#stage-3a-outcome-and-next-gate).
+
 1. Complete the pinned source closure with approval. Start with AdhocTransport.h, the external adhocctl/postoffice headers and their implementation/build dependencies. Establish relay wire format, actual peer socket framing, port mapping and revision provenance. [Dependency list](../analysis/ios/INVESTIGATION_TARGETS.md#missing-source-dependencies).
 2. Record a reproducible two-PPSSPP MHFU baseline on a controlled network. Save build/configuration, game product/revision/language, server implementation and selected transport. Correlate API events and byte captures from login through room/quest/departure.
 3. Observe the native game independently. Establish Game Center authentication and capture actual error details and game-facing buffer/callback boundaries. Preserve source timing and object lifetimes. [Native targets](../analysis/ios/INVESTIGATION_TARGETS.md#native-and-psp-tracing-targets).
@@ -64,3 +66,17 @@ sequenceDiagram
 Control compatibility passes only with completed scan/join and correct peer notification/departure. Peer transport compatibility passes only with bidirectional independently observed data and correct source addressing, plus loss/duplicate/size handling appropriate to the selected service. Gameplay compatibility requires a later native/PSP MHFU session with correct game semantics. It cannot pass through this generic test program.
 
 Failures must remain localized: transport refusal/permission/bind or unknown-source drops; login rejection; product/group mismatch; malformed/partial framing; timing/cancel race; data callback/ownership mismatch; or application protocol disagreement. An empty scan can be valid, UDP loss is not proof of format mismatch, and a TCP connection is not proof of gameplay compatibility. Test fragmentation, EOF mid-record, duplicate operation, short receive buffer, missing peer, cancellation and retry with fresh generation. No results in this section are VERIFIED.
+
+## Stage 3A outcome and next gate
+
+**CONFIRMED static progress.** The hash-matched common baseline exposes game-facing port/buffer/error facades, a GameCenterSupport layer over GKMatch, a four-byte native envelope and separate Lobi UI/social integration. See the [native function catalog](../analysis/ios/FUNCTIONS.md), [data paths](../analysis/ios/NETWORKING.md) and [GameKit lifecycle](../analysis/ios/GAMEKIT.md). All six supplied historical crash sites were independently checked. The binary stayed unchanged and local; no dependency, adapter or live experiment was added.
+
+**INFERRED next gate: Stage 3B.** Resolve the actual caller ABI and opaque game-message schemas first, then numeric room/group/player mapping and virtual connection states. Complete only the matchmaking state-machine cases and callback ownership needed for those boundaries. Exact priorities and VAs are in [INVESTIGATION_TARGETS.md](../analysis/ios/INVESTIGATION_TARGETS.md#stage-3b-priorities-after-static-discovery).
+
+Before implementation, compare native payload/state evidence with actual PSP MHFU behavior and specify differences in framing, identity, partial reads, queue/drop behavior and completion statuses. Later runtime work would need separate authorization and reproducible authentication/error/thread diagnostics. The existing Stage 2 local control/transport experiment remains a design; no control, peer-data or gameplay compatibility gate has passed. Native/PSP gameplay equivalence and the cause of the production communication error remain UNKNOWN.
+
+## Stage 3B outcome and remaining gates
+
+Focused native static recovery is documented in the [ABI](../analysis/ios/NATIVE_ABI.md), [serialization](../analysis/ios/SERIALIZATION.md), [identity/rooms](../analysis/ios/IDENTITY_AND_ROOMS.md), [connections](../analysis/ios/VIRTUAL_CONNECTIONS.md) and [state-machine](../analysis/ios/STATE_MACHINE.md) reports. The [integration matrix](../analysis/ios/CLIENT_INTERFACE.md#stage-3b-native-integration-contract) defines a conditional native coverage set without implementing it.
+
+Next evidence should compare actual PSP MHFU ports, framing, lobby identifiers/options, peer roles and payload bodies against these native structures. Complete only the additional native handlers/quest schema needed for that comparison. Separately authorized runtime work must confirm caller contracts, identity lengths, error/status progression and callback ownership before selecting hooks or promoting a signature to VERIFIED. The existing transport experiment design remains unexecuted, and neither service availability nor gameplay compatibility is established.

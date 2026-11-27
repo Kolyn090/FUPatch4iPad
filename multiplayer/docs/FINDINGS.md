@@ -28,3 +28,37 @@ See [protocol comparison](PROTOCOL_COMPARISON.md) for blockers and [roadmap](ROA
 ## Stage 2 review record
 
 Static validation checked all 20 approved imported files and the original seven files against their pinned Git blob IDs. The 25 declared mhnet functions each have a per-function contract row. Relative document links and source-range bounds passed checks, code fences and section uniqueness passed checks, and the documents contain ten Mermaid diagrams. Diagram rendering and network runtime tests were not performed. Source-derived expectations remain CONFIRMED or INFERRED; no new interoperability result is VERIFIED.
+
+## Stage 3A native findings
+
+The earlier native-boundary UNKNOWN statements describe Stage 1/2 coverage. The following static findings now supplement them; gameplay compatibility and runtime failure causes remain unresolved.
+
+| Finding | Classification | Evidence |
+|---|---|---|
+| Requested native SHA-256 matches; ARM64 UUID matches earlier crash image; cryptid 0 | CONFIRMED static | [Binary identity](../analysis/ios/BINARY_IDENTITY.md) |
+| This is the common patched baseline; all 36 common replacement ranges match; Phase 15-A NOP absent | CONFIRMED static | Manifest result hash and byte comparisons in [identity](../analysis/ios/BINARY_IDENTITY.md#patch-provenance) |
+| GameKit, SystemConfiguration and Foundation are linked; no exact surveyed POSIX socket import, direct CFNetwork or MultipeerConnectivity load command | CONFIRMED static inventory, not runtime absence | [Imports](../analysis/ios/IMPORTS.md) |
+| GameCenterSupport owns GKMatch lifecycle and game-data send/receive; Lobi has a separate social/account/chat/UI role in inspected paths | CONFIRMED scoped static paths | [GameKit](../analysis/ios/GAMEKIT.md), [Lobi](../analysis/ios/LOBI.md) |
+| Native datagram/reliable facades share a four-byte type/port envelope and bounded locked receive queues; short receives remove the complete record | CONFIRMED static | [Networking](../analysis/ios/NETWORKING.md) |
+| Native game-facing receive facades use 0x80410709, also named WOULD_BLOCK by PPSSPP; this suggests a useful port-oriented facade boundary | CONFIRMED value; INFERRED integration choice | [Networking](../analysis/ios/NETWORKING.md#incoming-datagrams), [candidate mapping](../analysis/ios/CLIENT_INTERFACE.md#stage-3a-native-candidate-mapping) |
+| Six supplied Lobi/crash-related VAs checked against this exact image | CONFIRMED static, prior runtime result preserved | [Site table](../analysis/ios/LOBI.md#independent-check-of-previous-addresses) |
+| Native numeric group/playerAttributes and 16-byte player strings map to PRO product/group/MAC | UNKNOWN | [Boundary](../analysis/ios/INTEGRATION_BOUNDARY.md#stage-3a-recovered-boundary) |
+| Native game payloads and session authority can interoperate with PSP MHFU | UNKNOWN | Serializer and gameplay dispatcher not recovered; no session attempted |
+
+Existing Ghidra 12.2 headless decompilation supplemented metadata and instruction analysis. Whole-program auto-analysis was stopped; exact function extents, non-returning stub annotation and decompiler/tail-call/switch limitations are recorded in [FUNCTIONS.md](../analysis/ios/FUNCTIONS.md#analysis-coverage-and-limitations). Proprietary raw output is local and ignored. No new runtime result is VERIFIED; the [Stage 3B list](../analysis/ios/INVESTIGATION_TARGETS.md#stage-3b-priorities-after-static-discovery) defines the remaining bounded work.
+
+## Stage 3A review record
+
+Focused headless export completed for 193 selected function entries (including metadata accessors and boundary helpers), with no per-function export error. Cross-checks passed for the input hash, all 36 common replacement ranges, the two supplied direct branch destinations and the actual `addSubview:` selector-reference pointer. All six supplied crash-related sites were separately inspected. Relative file links, Markdown heading anchors, source-line bounds and balanced code fences passed for the 15 new/updated research documents; they contain nine Mermaid blocks. Diagram rendering and runtime/network tests were not performed. `git diff --check` passed, and no local research asset is tracked. The pre-existing `.gitignore` edit was preserved.
+
+## Stage 3B additions
+
+**CONFIRMED static recovery:** both native PDP and PTP-shaped functions have direct game callers; lengths use int32 pointers, peers are 16 bytes, and several PSP-shaped controls are ignored. [NATIVE_ABI.md](../analysis/ios/NATIVE_ABI.md) records the consumed signatures and caller-visible errors/side effects. The twelve-X broadcast sentinel, numeric group's retained bit 30, local roster slot and minimum-name leader rule are in [IDENTITY_AND_ROOMS.md](../analysis/ios/IDENTITY_AND_ROOMS.md).
+
+[SERIALIZATION.md](../analysis/ios/SERIALIZATION.md) recovers a six-byte gameplay frame on port 20001 and a separate port-10000 lobby format with BE32 sequencing, a 30-byte header, explicit endian writers and bounded IDs 0x6402, 0x6404 and 0x6701. These structural IDs are not assigned unsupported quest/gameplay meanings. [VIRTUAL_CONNECTIONS.md](../analysis/ios/VIRTUAL_CONNECTIONS.md) records slot reuse, listener consumption, type-2 handshake and queue semantics. [STATE_MACHINE.md](../analysis/ios/STATE_MACHINE.md) identifies all 32 switch targets and scoped transitions/statuses, separate authentication and Lobi coordination.
+
+**INFERRED:** the higher C boundary plus companion identity/lifecycle services is preferable to isolated Objective-C replacements. The [25-address candidate matrix](../analysis/ios/CLIENT_INTERFACE.md#stage-3b-native-integration-contract) is behavioral coverage, not a binary patch count or proven sufficient adapter. **UNKNOWN:** title-specific PSP payload equivalence, full handler/quest schemas, stable namespace/authority mapping and live callback/error sequencing. No interoperability or current service failure diagnosis follows. No new runtime result is VERIFIED.
+
+## Stage 3B review record
+
+The existing Ghidra project was reused in read-only processing; focused exports covered 124 distinct selected entries across five passes, with no per-function export error. The assertion and stack-check failure stubs were annotated non-returning in the analysis session to prevent false decompiler fall-through; no executable bytes were changed. Independent byte checks passed for the unchanged input hash, all 36 common patch ranges, sentinel bytes, four-slot metadata, seven selected direct calls, four length-pointer instructions, both facade error constants, all 32 state-table targets, three message-table identifiers and direct caller evidence for all 25 candidates. Document links/anchors/source-line bounds/fences and `git diff --check` passed. The combined Stage 3A/3B working tree has 20 research documents containing 13 Mermaid blocks; rendering and runtime/network tests were not performed. Local raw assets remain ignored and untracked.

@@ -1,6 +1,6 @@
 # PPSSPP multiplayer research
 
-This directory contains source-based analysis of the imported PPSSPP revision **454387f4a924164475cdc289d389fe8e4373039f**. The project is investigating native MHFU iOS/iPadOS interoperability. No networking adapter or interoperability demonstration exists here.
+This directory contains source-based analysis of the imported PPSSPP revision **454387f4a924164475cdc289d389fe8e4373039f** and Stage 3A static analysis of the local native ARM64 executable. The project is investigating native MHFU iOS/iPadOS interoperability. No networking adapter or interoperability demonstration exists here.
 
 ## Read the analysis
 
@@ -15,12 +15,17 @@ This directory contains source-based analysis of the imported PPSSPP revision **
 | Groups and peer discovery | [Discovery](analysis/protocol/DISCOVERY.md) |
 | Session and data flow | [Session](analysis/protocol/SESSION.md), [transport](analysis/protocol/TRANSPORT.md) |
 | Proposed native interface | [Client specification](analysis/ios/CLIENT_INTERFACE.md) |
+| Native binary and tools | [Identity](analysis/ios/BINARY_IDENTITY.md), [imports](analysis/ios/IMPORTS.md) |
+| Native architecture and evidence | [Networking](analysis/ios/NETWORKING.md), [Objective-C metadata](analysis/ios/OBJC_METADATA.md), [functions](analysis/ios/FUNCTIONS.md), [call graphs](analysis/ios/CALL_GRAPH.md) |
+| GameKit versus social/chat UI | [GameKit](analysis/ios/GAMEKIT.md), [Lobi and crash verification](analysis/ios/LOBI.md) |
+| Native ABI and actual payload boundaries | [ABI](analysis/ios/NATIVE_ABI.md), [serialization](analysis/ios/SERIALIZATION.md) |
+| Native room/peer and session contracts | [Identity/rooms](analysis/ios/IDENTITY_AND_ROOMS.md), [virtual connections](analysis/ios/VIRTUAL_CONNECTIONS.md), [matchmaking state machine](analysis/ios/STATE_MACHINE.md) |
 | Native unknowns and prerequisites | [Boundary](analysis/ios/INTEGRATION_BOUNDARY.md), [investigation targets](analysis/ios/INVESTIGATION_TARGETS.md) |
 | Findings, protocol differences, next steps | [Findings](docs/FINDINGS.md), [comparison](docs/PROTOCOL_COMPARISON.md), [roadmap](docs/ROADMAP.md) |
 
 ## Evidence conventions and limits
 
-**CONFIRMED** means implemented in the inspected source. **INFERRED** marks interpretation. **VERIFIED** requires independently observed runtime evidence. **UNKNOWN** marks insufficient evidence. No PPSSPP runtime tests or native/PSP interoperability tests were performed for this analysis. Source comments citing upstream tests do not make those tests VERIFIED here.
+**CONFIRMED** means implemented in inspected source or established by static native binary evidence, with the evidence kind identified. **INFERRED** marks interpretation. **VERIFIED** requires independently observed runtime evidence. **UNKNOWN** marks insufficient evidence. No PPSSPP runtime tests or native/PSP interoperability tests were performed for this analysis. Source comments citing upstream tests do not make those tests VERIFIED here.
 
 Each source citation names its file, function or structure, and inclusive line range in the imported copy, plus a link to the declared pinned revision. Local line anchors depend on the viewer. The [source index](analysis/psp/ARCHITECTURE.md#source-index) records file hashes. The declared provenance comes from [UPSTREAM.md](references/ppsspp/UPSTREAM.md). Stage 2 checked the original seven local Git blob hashes against pinned upstream tree metadata and checked all 20 newly imported files against their pinned blob IDs.
 
@@ -31,3 +36,17 @@ Stage 2 imported the approved direct P2P and control-client dependencies. The le
 ## Stage 2 outcome
 
 The current priority is legacy P2P on a controlled local Wi-Fi network. [TRANSPORT.md](analysis/protocol/TRANSPORT.md#stage-2-authoritative-legacy-lan-p2p-specification) records raw UDP PDP and plain TCP PTP framing, port mapping and error semantics. [CLIENT.md](analysis/psp/CLIENT.md#stage-2-external-control-client-lifecycle) records external session construction and parsing. [CLIENT_INTERFACE.md](analysis/ios/CLIENT_INTERFACE.md#stage-2-per-interface-lan-contract) classifies every proposed function and its remaining design questions. The [local experiment](docs/ROADMAP.md#stage-2-minimum-viable-local-experiment-design) is designed and unimplemented. No network runtime result is claimed.
+
+## Stage 3A outcome
+
+The local executable matches SHA-256 `25ff0f7ea91f58b2e1531080d9a9c55e9363f7a66031b1da89abf193826f92b4`. It is the common patched baseline, with all 36 common replacement ranges present, rather than the later iPad production executable. Binary/raw extraction/decompilation/project files remain ignored and untracked under `multiplayer/local/`.
+
+**CONFIRMED static findings:** `GameCenterSupport` implements port-oriented datagram and reliable-message facades over `GKMatch`; native packets have a four-byte type/port envelope and locked receive queues. Game-facing facades include PSP-style `0x80410709` error handling. Lobi provides a separate account/social-group/chat/UI path; the six supplied historical crash-related addresses were independently checked. Existing Phase 15-A device findings and executable hashes are preserved.
+
+Native player-string/MAC mapping, complete matchmaking transitions and native/PSP gameplay serialization remain **UNKNOWN**. The [candidate interface mapping](analysis/ios/CLIENT_INTERFACE.md#stage-3a-native-candidate-mapping) is hypothetical. [Stage 3B targets](analysis/ios/INVESTIGATION_TARGETS.md#stage-3b-priorities-after-static-discovery) prioritize caller ABI, payload schemas, numeric room/group derivation and virtual connection semantics. No native code, IPA, production patch or dependency was changed; no live session was attempted.
+
+## Stage 3B outcome
+
+Static recovery now records consumed ARM64 argument lanes, direct game callers for both datagram and reliable services, exact broadcast sentinel and room/group behavior, the four-slot connection lifecycle and all 32 matchmaking dispatch targets. Payload analysis identifies six-byte gameplay framing on port 20001 and a separate sequenced lobby/control format on port 10000, including a 30-byte header and three bounded message IDs. This establishes framing and candidate interfaces, not full gameplay semantics or PSP compatibility.
+
+The [integration matrix](analysis/ios/CLIENT_INTERFACE.md#stage-3b-native-integration-contract) proposes a C-level coverage set of 25 entry addresses across data, identity, roster and lifecycle services; it is not a hook implementation or runtime-verified ABI. Native/PSP title-specific payload comparison, namespace/authority mapping and runtime sequencing remain blockers. All executable hashes, production patches and earlier research are preserved. New raw analysis stays local and ignored; no networking experiment, dependency import, commit or push occurred.
