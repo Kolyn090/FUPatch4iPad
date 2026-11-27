@@ -1,0 +1,78 @@
+#pragma once
+
+#include "mhnet/registry.hpp"
+
+#include <optional>
+
+namespace mhnet {
+
+using LobbyBytes = std::vector<std::uint8_t>;
+struct LobbyInput {
+    const std::uint8_t* data{};
+    std::size_t size{};
+};
+
+enum class LobbyDirection : std::uint8_t { psp_to_native, native_to_psp };
+inline constexpr std::size_t kMaxLobbyBodyBytes = 768;
+inline constexpr std::size_t kMaxLobbyDatagramBytes = 8192;
+inline constexpr std::size_t kMaxLobbyStreams = 2 * kMaxPeers;
+
+// Caller-attested removal context, not an inferred original message meaning.
+struct LobbyRetiringPermit {
+    std::uint16_t key{};
+    std::uint8_t identity_slot{};
+    MacAddress mac{};
+};
+
+struct LobbyContext {
+    LobbyDirection direction{LobbyDirection::psp_to_native};
+    MembershipGeneration generation{};
+    MacAddress source{}; // Resolved external transport identity, checked against registry.
+    bool allow_local_source{}; // Explicit outbound/synthetic opt-in; default remote-only.
+    std::array<LobbyRetiringPermit, 2> retiring_permits{};
+    std::size_t retiring_permit_count{};
+};
+
+struct LobbyResult {
+    Status status{Status::ok};
+    std::size_t offset{};
+    std::size_t records{}; // Zero on failure, including transactional multi-record failures.
+};
+
+// Complete input only. On failure out is unchanged; registry is never mutated.
+LobbyResult translate_lobby_record(const PeerRegistry& registry, const LobbyContext& context,
+                                   LobbyInput input, LobbyBytes& out) noexcept;
+LobbyResult translate_lobby_datagram(const PeerRegistry& registry, const LobbyContext& context,
+                                     LobbyInput input, LobbyBytes& out) noexcept;
+
+// Synthetic record fragments only: no UDP sequence parsing or real TCP protocol.
+// Registry must outlive this synchronous, single-owner object. Errors poison only
+// the affected key until reset. Previously successful feed outputs cannot be recalled.
+class SyntheticLobbyRecordStream {
+public:
+    explicit SyntheticLobbyRecordStream(const PeerRegistry& registry,
+                                        std::size_t stream_limit = kMaxLobbyStreams) noexcept;
+    LobbyResult feed(const LobbyContext& context, LobbyInput fragment, LobbyBytes& out) noexcept;
+    LobbyResult finish(const LobbyContext& context, LobbyBytes& out) noexcept;
+    void reset() noexcept;
+    void reset(const LobbyContext& context) noexcept;
+    std::size_t stream_count() const noexcept;
+    std::size_t buffered_bytes() const noexcept;
+
+private:
+    struct Stream {
+        LobbyContext context{};
+        LobbyBytes pending{};
+        bool failed{};
+        bool finished{};
+    };
+    Stream* find(const LobbyContext& context) noexcept;
+    void discard_obsolete() noexcept;
+    LobbyResult fail(const LobbyContext& context, Status status, std::size_t offset) noexcept;
+
+    const PeerRegistry& registry_;
+    const std::size_t stream_limit_;
+    std::array<std::optional<Stream>, kMaxLobbyStreams> streams_{};
+};
+
+} // namespace mhnet

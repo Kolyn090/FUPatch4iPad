@@ -61,3 +61,13 @@ The [standalone foundation](../mhnet/README.md) now implements C++17 fixed-width
 The macOS toolchain configured/built successfully with zero compiler warnings. All 3 deterministic CTest suites passed (identity 12,689 / registry 264 / room 686 checks), using synthetic fixtures without game code. Bounds are four active peers including self and three retiring references; explicit release or leave/reset handles the retiring limit. Registry-local removal does not claim transport closure, queue cleanup or event delivery.
 
 Only this foundation checkpoint is complete. Lobby codec, control parser/client, fake/live transports, PDP/PTP, workers, native ABI/hooks, GUI and game synchronization remain deferred. The historical readiness assessment above is preserved; completing values/registry/room tests does not complete milestone 1's lobby codec or authorize automatic continuation.
+
+## Stage 4A.2 implemented checkpoint
+
+The [standalone codec](../mhnet/README.md#stage-4a2-codec-interface-and-implemented-policy) implements exactly 17 approved lobby grammars bidirectionally:14 empty bodies and identity rows 22/24/27. All 21 other rows reject. Complete record/datagram operations preserve sequence/header fields, validate exact widths/lengths/counts and canonicalize PSP auxiliary bytes. Output is staged, body/payload limits are 768/8,192 bytes, and the registry is read-only.
+
+The bounded synthetic fragment harness isolates source/direction/generation and specifies error/EOF/reset behavior. Default source is remote; local sources require opt-in. Retiring references require exact caller-attested key/slot/MAC permits because full source-self/removal semantics are unresolved. No permit broadens active routing or the allowlist. These are explicit adapter policies, not original title behavior.
+
+All 4 suites passed normally and under installed ASan+UBSan: foundation 13,639 plus codec 6,379 checks (20,018 total), zero compiler warnings or sanitizer findings. Golden row 22 matches 34/52 bytes; row 28 stays structural-only and rejects in production. Allocation failure, malformed/unsupported combinations, maximum expansion and fragmentation tests pass. Existing foundation behavior is unchanged; codec status values were appended.
+
+This completes the scoped codec checkpoint, not all wider milestone 1 work or game compatibility. PRO control, transport/lifecycle, gameplay forwarding, descriptor/minidata reconstruction, native hooks and GUI remain deferred. Full-hall schemas and native/session/authority runtime gates remain unresolved. Do not continue automatically into PRO implementation.

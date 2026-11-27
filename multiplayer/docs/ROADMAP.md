@@ -110,3 +110,9 @@ Overall readiness is **CONDITIONALLY READY for standalone Stage 4A**, with compl
 [MHNet foundation](../mhnet/README.md) supplies isolated C++17/CMake/CTest, pure canonical identity conversion, bounded single-owner membership/generation registry and exact Q/A group/product formatting. The macOS build passed without compiler warnings and all 3 offline suites passed with synthetic data. Build outputs remain ignored; source was independently authored from the documented contracts.
 
 This is partial progress within milestone 1, not completed lobby translation or interoperability. The next separately requested checkpoint may address the allowlisted lobby codec. No codec, PRO client, PDP/PTP, fake/live transport, worker, native hook, GUI or game launch was added. Schema/authority/lifecycle/runtime gates remain unchanged. No automatic continuation into the codec checkpoint is authorized here.
+
+## Stage 4A.2 allowlisted codec completed
+
+The [C++17 codec](../mhnet/README.md#stage-4a2-codec-interface-and-implemented-policy) implements 17 approved grammars, transactional datagrams and bounded synthetic record fragments. Membership, active routing, explicit retiring-reference permits, exact lengths, sequence preservation and limits are tested offline. All 4 suites pass normal and ASan+UBSan builds, with zero compiler warnings or sanitizer findings. No game/network execution was needed.
+
+Unsupported 21 rows, especially descriptor/minidata and stateful roster messages, remain rejected. These tests establish specified standalone behavior, not a complete hall protocol. The next separately scoped work may address PRO control parsing/session behavior; no control client, sockets, PDP/PTP, generic gameplay path, worker, native hook or GUI exists here. Schema/authority/native runtime gates remain. Stop at this checkpoint.

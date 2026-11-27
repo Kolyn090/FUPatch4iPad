@@ -37,6 +37,12 @@ enum class Status : std::uint8_t {
     retiring_identity,
     generation_exhausted,
     resource_exhausted,
+    // Appended codec outcomes; existing foundation values retain their ordinals.
+    malformed_record,
+    unsupported_schema,
+    missing_membership,
+    truncated,
+    too_large,
 };
 
 inline constexpr ProductIdentifier kInitialProduct{'U', 'L', 'U', 'S', '1', '0', '3', '9', '1'};
