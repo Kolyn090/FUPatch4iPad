@@ -62,3 +62,27 @@ Focused headless export completed for 193 selected function entries (including m
 ## Stage 3B review record
 
 The existing Ghidra project was reused in read-only processing; focused exports covered 124 distinct selected entries across five passes, with no per-function export error. The assertion and stack-check failure stubs were annotated non-returning in the analysis session to prevent false decompiler fall-through; no executable bytes were changed. Independent byte checks passed for the unchanged input hash, all 36 common patch ranges, sentinel bytes, four-slot metadata, seven selected direct calls, four length-pointer instructions, both facade error constants, all 32 state-table targets, three message-table identifiers and direct caller evidence for all 25 candidates. Document links/anchors/source-line bounds/fences and `git diff --check` passed. The combined Stage 3A/3B working tree has 20 research documents containing 13 Mermaid blocks; rendering and runtime/network tests were not performed. Local raw assets remain ignored and untracked.
+
+## Stage 3C PSP findings
+
+These findings supplement the historical Stages 1–3B unknowns above; they are static, with no new runtime VERIFIED result.
+
+| Finding | Confidence | Evidence / limit |
+|---|---|---|
+| Inputs match all three supplied SHA-256 values; PSP networking product setup uses ULUS10391 | CONFIRMED | [Identity](../analysis/psp/BINARY_IDENTITY.md); independent PARAM.SFO/disc identity absent |
+| PSP imports 34 libraries/272 functions; resident game callers use PDP, PTP, ctl, Net and WLAN | CONFIRMED | [Import NIDs and call sites](../analysis/psp/IMPORTS.md), [API arguments/results](../analysis/psp/GAME_NETWORKING.md) |
+| Matching/GameMode are not observed resident requirements | CONFIRMED bounded absence | No import/direct caller; absent overlays and indirect paths limit completeness |
+| Six-byte gameplay framing and bounded parser behavior match native | CONFIRMED | [Serialization](../analysis/psp/SERIALIZATION.md); full command bodies UNKNOWN |
+| PSP lobby 20/MAC[6] differs from native 30/peer[16] | CONFIRMED | Constructor, send and receive validation independently establish layouts |
+| All 38 lobby constructor rows match across five fields; sample 0x6701 scalar body matches | CONFIRMED | Table equality does not establish copied descriptor/minidata schemas |
+| Transport/lifecycle-only integration cannot preserve lobby protocol | CONFIRMED consequence | Application-level identity/header/body-boundary translation required; sufficient complete codec UNKNOWN |
+| A bounded bridge remains plausible | INFERRED | [Compatibility matrix](COMPATIBILITY_MATRIX.md), no runtime interoperability |
+| Native numeric-group/bit30 relation to PSP MHP2Q0/MHP2A0 groups, player ordering/authority and callback executor | UNKNOWN | [Rooms](../analysis/psp/IDENTITY_AND_ROOMS.md), [session](../analysis/psp/SESSION.md) |
+
+Static limitations include generic MIPS rather than full Allegrex/VFPU support, stripped/partially available resident code, and decompiler prototype/tail-call limitations. No proprietary asset, imported dependency or production implementation was changed. The earlier generic Matching experiment is preserved as a service test proposal; Stage 3C does not establish Matching as required by MHFU.
+
+## Stage 3C verification record
+
+Independent byte-level checks passed for all three supplied SHA-256 values, ELF segment mapping, 34 libraries/272 imports, 12 networking JAL destinations, lobby constructor/send/validator offsets and MAC width, gameplay header/port instructions, sample 0x6701 call chain, all 38 × 5 constructor-table fields, transaction-copy rows, broadcast/product/prefix literals, the connected Q/A prefix initialization copy and short-send error instruction. Targeted Ghidra listings supported control flow, delay slots and wrapper contracts; they are not original source or runtime tests.
+
+The existing native evidence checks also passed: seven direct facade/group calls, four length-pointer instructions, both error constants, all 32 matchmaking targets, three message IDs, direct callers for all 25 native candidates, four-slot metadata, broadcast sentinel and all 36 common replacement ranges. Historical crash BL destinations and addSubview selector remain unchanged. Documentation checks passed for relative links, anchors and code fences across all 16 changed/new Markdown reports (eight Mermaid blocks); Mermaid rendering itself was not exercised. `git diff --check` passed. Local proprietary assets and analysis outputs remain ignored/untracked. No networking experiment, dependency installation/import, executable or production change, commit or push occurred.

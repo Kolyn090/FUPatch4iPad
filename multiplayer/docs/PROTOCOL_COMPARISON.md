@@ -1,5 +1,7 @@
 # PPSSPP and native MHFU comparison
 
+The initial source/Stage 3A table is retained below as history. The current actual-title assessment is [Stage 3C](#stage-3c-actual-psp-title-comparison) and the [compatibility matrix](COMPATIBILITY_MATRIX.md).
+
 | Layer | Pinned PPSSPP source evidence | Native MHFU evidence | Interoperability consequence |
 |---|---|---|---|
 | Rendezvous | PRO product/group registry | GKMatchmaker request/completion paths recovered; Lobi social groups are a separate inspected path | Need a native room discovery and lifecycle bridge; no PRO scan equivalent recovered |
@@ -40,3 +42,13 @@ The native game facades already expose port-oriented buffers and PSP-style `0x80
 | Session lifecycle | 32 matchProc dispatch entries, separate first-status/update/error values and authentication poll | Control registration, group membership, optional Matching and data readiness must remain distinct; no GameKit error cause or live service status is diagnosed |
 
 Native facts are CONFIRMED static evidence in [ABI](../analysis/ios/NATIVE_ABI.md), [serialization](../analysis/ios/SERIALIZATION.md), [identity/rooms](../analysis/ios/IDENTITY_AND_ROOMS.md), [virtual connections](../analysis/ios/VIRTUAL_CONNECTIONS.md) and [state machine](../analysis/ios/STATE_MACHINE.md). Correspondence and adapter requirements are INFERRED. The [updated interface matrix](../analysis/ios/CLIENT_INTERFACE.md#stage-3b-native-integration-contract) records each native candidate and proposed MHNet mapping. PSP title payloads, Matching options/roles, host authority, runtime queues/timing and actual native/PSP equivalence remain UNKNOWN.
+
+## Stage 3C actual PSP title comparison
+
+Earlier sections retain the evidence available at each stage. The actual ELF now establishes the PSP subset and bounded protocol structures; the [compatibility matrix](COMPATIBILITY_MATRIX.md) is the current subsystem assessment. [PSP function equivalents](../analysis/psp/NATIVE_EQUIVALENTS.md) pair behavior, arguments and differences with the native implementation.
+
+**CONFIRMED:** gameplay header of 6 bytes and complete/incomplete parser cases match; all 38 lobby table rows across five fields match. Ports 10000/20001 and indexed reliable ports 20000+participant index are connected to game send/connection paths. PSP uses actual PDP/PTP/ctl and MAC services; Matching/GameMode were not recovered as imports/direct callers in resident scope.
+
+**CONFIRMED incompatible lobby framing:** PSP header of 20 bytes carries destination MAC[6] at 10..15; native header of 30 bytes carries peer[16] at 10..25. Repeat/unassigned/sentinel fields and body shift by 10. Prefix BE32 sequencing is a separate shared mechanism; local builder metadata and native GameKit envelope are not PSP wire bytes. ID 0x6701 has the same BE16+u8 body but different whole-record lengths. IDs 0x6402/0x6404 copy descriptors/minidata whose embedded fields are not completely established. [Field-level evidence](../analysis/psp/SERIALIZATION.md).
+
+**Conclusion:** transport/lifecycle adaptation alone is insufficient; application-level lobby translation is required. A bounded translator appears plausible, but its sufficient scope is UNKNOWN. It must address identity, shifted boundaries, lengths, repeated-prefix sequence accounting, participant indices and embedded descriptors. Complete gameplay payload/quest authority, Q/A prefix selection versus numeric room mapping, PSP ordering/leader and callback timing remain open. No successful interoperability or current GameKit failure cause was established.

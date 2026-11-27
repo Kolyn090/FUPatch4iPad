@@ -80,3 +80,17 @@ Before implementation, compare native payload/state evidence with actual PSP MHF
 Focused native static recovery is documented in the [ABI](../analysis/ios/NATIVE_ABI.md), [serialization](../analysis/ios/SERIALIZATION.md), [identity/rooms](../analysis/ios/IDENTITY_AND_ROOMS.md), [connections](../analysis/ios/VIRTUAL_CONNECTIONS.md) and [state-machine](../analysis/ios/STATE_MACHINE.md) reports. The [integration matrix](../analysis/ios/CLIENT_INTERFACE.md#stage-3b-native-integration-contract) defines a conditional native coverage set without implementing it.
 
 Next evidence should compare actual PSP MHFU ports, framing, lobby identifiers/options, peer roles and payload bodies against these native structures. Complete only the additional native handlers/quest schema needed for that comparison. Separately authorized runtime work must confirm caller contracts, identity lengths, error/status progression and callback ownership before selecting hooks or promoting a signature to VERIFIED. The existing transport experiment design remains unexecuted, and neither service availability nor gameplay compatibility is established.
+
+## Stage 3C outcome and remaining gates
+
+Completed static PSP identity/import recovery and bounded native/PSP function, serialization, identity and lifecycle comparison. [Current matrix](COMPATIBILITY_MATRIX.md). The 20-byte PSP versus 30-byte native lobby format establishes a required application codec; shared gameplay framing does not prove complete gameplay compatibility. These are static conclusions, not an implemented adapter or passed runtime gate.
+
+Next work, subject to separate scope authorization:
+
+1. Resolve the native-room relationship to PSP MHP2Q0/MHP2A0 prefix selection and higher-level descriptor selection, using only necessary resident/overlay evidence. Derive native numeric-room/bit30 mapping rather than choose a guessed string/hash/modulo conversion.
+2. Compare identity-bearing descriptor/minidata fields in 0x6402/0x6404, their consumers, participant ordering and host authority. Complete only the necessary bounded gameplay message/quest comparisons; decide whether a limited translator suffices or broader reconstruction is needed.
+3. Specify native slot/backend handle ownership, exact callback/error/readiness/cancellation transitions, partial send/receive buffering, PTP pressure/status and sequence accounting when record lengths change. Use the observed PDP/PTP/ctl subset; Matching/GameMode/Discover remain conditional, not mandatory by default.
+4. With separate runtime authorization, execute the retained local control/transport experiment and independently trace actual MHFU PSP/native API boundaries, payloads, errors and callback threads. Matching service tests are optional diagnostics, not a prerequisite inferred from this title. Record reproducible versions/configurations and independent bidirectional observations.
+5. Only after schema/namespace contracts are sufficient, consider an isolated prototype; then validate lobby join/departure, player-index consistency, gameplay/quest synchronization, reconnect/cancel/error and host departure. Transport success and game simulation success remain separate gates.
+
+No new binary hook, MHNet code, dependency import, network experiment or production patch is authorized by this document. Broader device/release compatibility and current service health remain unknown.

@@ -1,6 +1,6 @@
 # PPSSPP multiplayer research
 
-This directory contains source-based analysis of the imported PPSSPP revision **454387f4a924164475cdc289d389fe8e4373039f** and Stage 3A static analysis of the local native ARM64 executable. The project is investigating native MHFU iOS/iPadOS interoperability. No networking adapter or interoperability demonstration exists here.
+This directory contains source-based analysis of the imported PPSSPP revision **454387f4a924164475cdc289d389fe8e4373039f**, Stage 3A/B native ARM64 analysis and Stage 3C PSP MHFU executable comparison. The project is investigating native MHFU iOS/iPadOS interoperability. No networking adapter or interoperability demonstration exists here.
 
 ## Read the analysis
 
@@ -21,11 +21,13 @@ This directory contains source-based analysis of the imported PPSSPP revision **
 | Native ABI and actual payload boundaries | [ABI](analysis/ios/NATIVE_ABI.md), [serialization](analysis/ios/SERIALIZATION.md) |
 | Native room/peer and session contracts | [Identity/rooms](analysis/ios/IDENTITY_AND_ROOMS.md), [virtual connections](analysis/ios/VIRTUAL_CONNECTIONS.md), [matchmaking state machine](analysis/ios/STATE_MACHINE.md) |
 | Native unknowns and prerequisites | [Boundary](analysis/ios/INTEGRATION_BOUNDARY.md), [investigation targets](analysis/ios/INVESTIGATION_TARGETS.md) |
+| Actual PSP game identity, imports and callers | [Binary](analysis/psp/BINARY_IDENTITY.md), [imports](analysis/psp/IMPORTS.md), [networking](analysis/psp/GAME_NETWORKING.md), [functions](analysis/psp/GAME_FUNCTIONS.md) |
+| PSP/native packet and session comparison | [Serialization](analysis/psp/SERIALIZATION.md), [identity/rooms](analysis/psp/IDENTITY_AND_ROOMS.md), [session](analysis/psp/SESSION.md), [function equivalents](analysis/psp/NATIVE_EQUIVALENTS.md), [compatibility matrix](docs/COMPATIBILITY_MATRIX.md) |
 | Findings, protocol differences, next steps | [Findings](docs/FINDINGS.md), [comparison](docs/PROTOCOL_COMPARISON.md), [roadmap](docs/ROADMAP.md) |
 
 ## Evidence conventions and limits
 
-**CONFIRMED** means implemented in inspected source or established by static native binary evidence, with the evidence kind identified. **INFERRED** marks interpretation. **VERIFIED** requires independently observed runtime evidence. **UNKNOWN** marks insufficient evidence. No PPSSPP runtime tests or native/PSP interoperability tests were performed for this analysis. Source comments citing upstream tests do not make those tests VERIFIED here.
+**CONFIRMED** means implemented in inspected source or established by static binary evidence, with the evidence kind identified. **INFERRED** marks interpretation. **VERIFIED** requires independently observed runtime evidence. **UNKNOWN** marks insufficient evidence. No PPSSPP runtime tests or native/PSP interoperability tests were performed for this analysis. Source comments citing upstream tests do not make those tests VERIFIED here.
 
 Each source citation names its file, function or structure, and inclusive line range in the imported copy, plus a link to the declared pinned revision. Local line anchors depend on the viewer. The [source index](analysis/psp/ARCHITECTURE.md#source-index) records file hashes. The declared provenance comes from [UPSTREAM.md](references/ppsspp/UPSTREAM.md). Stage 2 checked the original seven local Git blob hashes against pinned upstream tree metadata and checked all 20 newly imported files against their pinned blob IDs.
 
@@ -50,3 +52,9 @@ Native player-string/MAC mapping, complete matchmaking transitions and native/PS
 Static recovery now records consumed ARM64 argument lanes, direct game callers for both datagram and reliable services, exact broadcast sentinel and room/group behavior, the four-slot connection lifecycle and all 32 matchmaking dispatch targets. Payload analysis identifies six-byte gameplay framing on port 20001 and a separate sequenced lobby/control format on port 10000, including a 30-byte header and three bounded message IDs. This establishes framing and candidate interfaces, not full gameplay semantics or PSP compatibility.
 
 The [integration matrix](analysis/ios/CLIENT_INTERFACE.md#stage-3b-native-integration-contract) proposes a C-level coverage set of 25 entry addresses across data, identity, roster and lifecycle services; it is not a hook implementation or runtime-verified ABI. Native/PSP title-specific payload comparison, namespace/authority mapping and runtime sequencing remain blockers. All executable hashes, production patches and earlier research are preserved. New raw analysis stays local and ignored; no networking experiment, dependency import, commit or push occurred.
+
+## Stage 3C outcome
+
+**Application-level lobby translation is required.** Actual PSP constructors, sender and validator establish a **20-byte header / MAC[6]**, versus native **30-byte header / peer[16]**. Six-byte gameplay framing and all 38 compared lobby constructor rows across five fields match, but full gameplay bodies and embedded descriptor identities are not proven equivalent. [Comparison and limits](docs/COMPATIBILITY_MATRIX.md).
+
+PSP resident callers use PDP and PTP, control lifecycle/scan/peer queries and MAC identity. No Matching or GameMode import/direct call was recovered; missing overlays limit universal non-use claims. The connected ULUS10391 product setup supports the expected USA identity without independent disc metadata. Existing Ghidra 12.2 generic MIPS/EABI was used; Allegrex/VFPU support is incomplete. The MHP2Q0/MHP2A0 prefix-selector relationship to native numeric groups/bit30, player ordering/authority and actual callback scheduling remain unresolved. All three input hashes are unchanged; no implementation or runtime experiment was performed.
