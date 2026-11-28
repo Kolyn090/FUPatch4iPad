@@ -12,6 +12,8 @@ The user-reported all13 manual macOS CTests passing and the prior sandbox normal
 
 Stage 4B.3 requires explicit authorization and identification of the owned peer/product/group/identity configuration with independent peer/server observations, as defined by the [next experiment gate](STAGE4B_PRO_EXPERIMENT.md#next-experiment-gate). Destination remains exactly127.0.0.1; explicit source choices and the fail-closed data plane are unchanged. Native/title integration, PDP/PTP, shared hall and gameplay remain unverified and outside this completion. No Stage 4B.3 work has begun.
 
+The [existing probe](../mhnet/tools/pro_probe.cpp#L153-L158) already prints the initial active roster (MAC/IPv4/name/local flag) and [later SessionMembershipChange lines](../mhnet/tools/pro_probe.cpp#L246) (MAC/state only). Current success criteria do not require a specific remote peer, and later event output lacks complete updated peer details. The Stage 4B.3 gate therefore requires an identified expected remote peer, independent PPSSPP-side observations and **verified server isolation before execution**. HistoricalMHP2Q023 is only a candidate: reconfirm its presence and expected-peer/group association before selecting it; it was a scan observation, not the selectedMHP2Q000 group or a shared-peer result. These are manual acceptance prerequisites, not implemented new probe assertions.
+
 ## Historical Stage 4A.6 assessment
 
 The assessment below records the completed offline checkpoint before Stage 4B.1; statements that the owner is unimplemented apply to that historical checkpoint. Its430,193 checks, scope and research limits are preserved. The current status above supersedes its implementation-only control gate.

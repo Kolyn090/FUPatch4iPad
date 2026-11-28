@@ -187,6 +187,20 @@ Completion covers verified TCP/local source, LOGIN progression, valid scan compl
 
 ## Next experiment gate
 
-**Stage 4B.3 CONDITIONALLY READY — shared-group peer discovery only, subject to separate explicit authorization.** Identify the owned participating peer and build/configuration, use matching product/group with distinct MACs and unambiguous observed IPv4 identities, retain existing endpoint/data-plane restrictions and server isolation, and collect independent client/peer/server observations. Verify participant discovery and membership notifications in the same group before making broader claims. Actual shared-group peer discovery is unverified; this update starts no experiment, implements no networking and adds no data-plane/native/GUI scope.
+**Stage 4B.3 CONDITIONALLY READY — shared-group peer discovery only, subject to separate explicit authorization.** The completed Stage 4B.2 experiment does not establish discovery of an actual expected remote peer.
 
-No commit or push occurred. Stop after this documentation completion.
+### Existing probe output and acceptance gap
+
+Source review confirms that [the initial active roster](../mhnet/tools/pro_probe.cpp#L153-L158) already prints peer MAC, IPv4, nickname and local flag after backend join. [SessionMembershipChange output](../mhnet/tools/pro_probe.cpp#L246) already reports subsequent membership changes, but prints only MAC and active/removed state, not a complete updated peer/roster description with IPv4/name/local details. No new implementation is required to document those existing outputs, and no instrumentation is added in this audit.
+
+The current [join success criteria](../mhnet/tools/pro_probe.cpp#L153-L156) require backend membership/BSSID, **not a particular remote peer**. Therefore exit0, BSSID, an active local entry or a completed scan cannot by themselves pass a Stage 4B.3 shared-peer experiment. A late change line alone also does not supply every updated peer detail.
+
+### Required preconditions and manual evidence
+
+- Obtain explicit authorization for the shared-group experiment and identify the owned expected remote peer, its PPSSPP build/configuration, MAC and observed IPv4, product and selected group; retain distinct identities and existing endpoint/data-plane restrictions.
+- Obtain independent **PPSSPP-side peer/group observations**, with corresponding server evidence where available, to corroborate the expected remote peer and MHNet membership. Probe output alone is insufficient, especially where late event lines omit updated details.
+- **Verify server isolation before execution.** The recorded IPv4 TCP `*:27312` listener is wildcard-bound; client loopback restriction is not evidence that the server is isolated. Confirm the owned test environment and intended participants before any separately authorized run.
+- Treat **MHP2Q023 as a candidate only**. Reconfirm its current presence and association with the identified owned peer/product/group before an experiment selects it. The historical scan observation does not prove that the group still exists, is owned or contains the expected peer; the completed Stage 4B.2 run joinedMHP2Q000.
+- Define manual success around the **identified expected remote peer** in the same group and corroborated membership/discovery observations. Record whether each observation came from the initial full active roster, a later MAC/state event or independent PPSSPP-side evidence; do not claim missing updated details from the current event output.
+
+Actual shared-peer discovery is unverified. No Stage 4B.3 experiment, networking, implementation/test change, data-plane/native/GUI scope, dependency installation, commit or push occurs in this documentation audit. Historical measurements, test counts and the unresolved immediate-reconnect rejection mechanism remain unchanged.

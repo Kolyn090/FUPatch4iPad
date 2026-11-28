@@ -27,7 +27,7 @@ This directory contains source-based analysis of the imported PPSSPP revision **
 | Proposed identity/room and participant policies | [Identity](analysis/protocol/IDENTITY_MAPPING.md), [rooms](analysis/protocol/ROOM_MAPPING.md), [participant ordering](analysis/protocol/PARTICIPANT_ORDERING.md), [gameplay comparison](analysis/protocol/GAMEPLAY_COMPATIBILITY.md) |
 | Standalone MHNet readiness and acceptance | [Architecture](docs/MHNET_ARCHITECTURE.md), [interface](docs/MHNET_INTERFACE.md), [transport](docs/TRANSPORT_ADAPTATION.md), [test specification](docs/TEST_SPECIFICATION.md), [implementation plan](docs/IMPLEMENTATION_PLAN.md) |
 | Implemented offline session, codecs, virtual-network integration and tests | [MHNet build/API/coverage](mhnet/README.md) |
-| Standalone PRO diagnostic client and owned-server manual experiment | [Stage 4B.2 preparation](docs/STAGE4B_PRO_EXPERIMENT.md) |
+| Standalone PRO diagnostic client and owned-server manual experiment | [Stage 4B.2 completed control-plane validation](docs/STAGE4B_PRO_EXPERIMENT.md#completed-control-plane-validation) |
 | TCP owner interface, loopback restriction and validation gate | [Stage 4B.1 control I/O](docs/STAGE4B_CONTROL_IO.md) |
 | Controlled local-network readiness and missing real-I/O work | [Stage 4B readiness](docs/STAGE4B_READINESS.md) |
 | Findings, protocol differences, next steps | [Findings](docs/FINDINGS.md), [comparison](docs/PROTOCOL_COMPARISON.md), [roadmap](docs/ROADMAP.md) |

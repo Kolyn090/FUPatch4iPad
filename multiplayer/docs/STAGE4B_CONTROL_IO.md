@@ -1,5 +1,14 @@
 # Stage 4B.1 — bounded TCP control owner
 
+## Current checkpoint — superseding project status
+
+**Stage 4B.2 is COMPLETE within its restricted PRO control-plane scope**, including the externally verified delayed same-process reconnection using the tested1000ms policy. See the [completed Stage 4B.2 validation](STAGE4B_PRO_EXPERIMENT.md#completed-control-plane-validation) for exact experimental evidence and limits. **Stage 4B.3 is CONDITIONALLY READY** only for a separately authorized shared-group peer discovery experiment under the [current prerequisites](STAGE4B_PRO_EXPERIMENT.md#next-experiment-gate).
+
+This document preserves historical Stage 4B.1 evidence, original authorization gates and time-specific Stage 4B.2 readiness statements below. Statements there that registration was unverified or Stage 4B.2 was conditional describe those checkpoints; they do not override the later completed control-plane validation. Historical authorization gates are preserved as history and do not authorize Stage 4B.3. Native integration, actual shared-peer discovery, real PDP/PTP, Gathering Hall and gameplay remain unverified.
+
+## Historical Stage 4B.1 completion status and authorization gate
+
+
 **Stage 4B.1 COMPLETE; Stage 4B.2 CONDITIONALLY READY.** The user reports successful normal-build macOS validation outside the sandbox: the scripted and real-loopback suites pass, and all20 repeated loopback executions pass. [Completed manual validation](#completed-manual-macos-loopback-validation) records the exact evidence and distinguishes it from sandbox sanitizer runs that skipped real loopback. The [failure follow-up](#loopback-failure-follow-up) and initial checkpoint results remain historical records. No real PRO registration, PPSSPP interoperability, native authentication or game synchronization is established. Stage 4B.2 requires explicit authorization and identification of an owned local PRO server.
 
 The initial offline baseline is committed at `9d7ec89` on `experimental/ppsspp-multiplayer`: clean tree, ten passing suites, **430,193 checks**. Historical Stage 4A results and research remain intact.
