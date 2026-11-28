@@ -26,7 +26,7 @@ This directory contains source-based analysis of the imported PPSSPP revision **
 | Lobby translation and all38 message rows | [Codec contract](analysis/protocol/LOBBY_TRANSLATION.md), [message matrix](analysis/protocol/LOBBY_MESSAGE_MATRIX.md) |
 | Proposed identity/room and participant policies | [Identity](analysis/protocol/IDENTITY_MAPPING.md), [rooms](analysis/protocol/ROOM_MAPPING.md), [participant ordering](analysis/protocol/PARTICIPANT_ORDERING.md), [gameplay comparison](analysis/protocol/GAMEPLAY_COMPATIBILITY.md) |
 | Standalone MHNet readiness and acceptance | [Architecture](docs/MHNET_ARCHITECTURE.md), [interface](docs/MHNET_INTERFACE.md), [transport](docs/TRANSPORT_ADAPTATION.md), [test specification](docs/TEST_SPECIFICATION.md), [implementation plan](docs/IMPLEMENTATION_PLAN.md) |
-| Implemented standalone foundation, lobby codec and offline tests | [MHNet build/API/coverage](mhnet/README.md) |
+| Implemented standalone foundation, lobby codec, offline PRO control and tests | [MHNet build/API/coverage](mhnet/README.md) |
 | Findings, protocol differences, next steps | [Findings](docs/FINDINGS.md), [comparison](docs/PROTOCOL_COMPARISON.md), [roadmap](docs/ROADMAP.md) |
 
 ## Evidence conventions and limits
@@ -86,3 +86,11 @@ The [standalone lobby codec](mhnet/README.md#stage-4a2-codec-interface-and-imple
 All 4 CTest suites pass:20,018 checks, including 6,379 new codec checks. Installed ASan+UBSan also passes 4/4, with zero compiler warnings or sanitizer findings. Golden row 22 payload sizes are 34/52; row 28 stays structural-only and unsupported. Generated output remains ignored.
 
 This is limited standalone codec correctness, not native/PSP interoperability. No PRO client, live sockets, PDP/PTP, gameplay forwarding, native hook, production/GUI/dependency change, binary loading/modification, branch change, commit or push occurred. Stage 4A.2 stops before PRO control implementation.
+
+## Stage 4A.3 outcome
+
+The [standalone PRO control interface](mhnet/README.md#stage-4a3-pro-wire-interface) now implements C2S PING/LOGIN/CONNECT/DISCONNECT/SCAN/CHAT serialization, all six S2C record types, bounded incremental parsing and simulated control lifecycle with explicit write/time seams. Wire sizes/order were checked against the pinned local PPSSPP/aemu references. Partial writes retain suffixes, scans publish on completion, and locally tagged membership events pass to the existing registry through a test-only consumer. Cancellation/leave/failure requires a fresh control connection; tags do not identify delayed records on the same stream.
+
+All **6 CTest suites / 25,062 synthetic checks** pass normally and under installed ASan+UBSan with zero compiler warnings or sanitizer findings; four existing suites remain unchanged. Parser/queue/event/scan limits, strict outbound text, deadlines and close/reset behavior are explicit proposed MHNet policies. See the [implemented checkpoint](docs/IMPLEMENTATION_PLAN.md#stage-4a3-offline-pro-control-implemented-checkpoint) for bounds and remaining gates.
+
+No live networking occurred. A fully written LOGIN is not a server ACK; scan responsiveness and backend BSSID membership are not native authentication or hall readiness. Actual PRO registration/PPSSPP interoperability, sockets, PDP/PTP, full coordination and native/gameplay integration remain deferred. No proprietary binary loading/modification, production/GUI/dependency change, branch change, commit or push occurred. Stop after Stage 4A.3.

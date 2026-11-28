@@ -43,6 +43,13 @@ enum class Status : std::uint8_t {
     missing_membership,
     truncated,
     too_large,
+    // Appended offline PRO control outcomes; no PSP/native numeric mapping.
+    unsupported_opcode,
+    stale_operation,
+    timeout,
+    transport_failure,
+    cancelled,
+    would_block,
 };
 
 inline constexpr ProductIdentifier kInitialProduct{'U', 'L', 'U', 'S', '1', '0', '3', '9', '1'};

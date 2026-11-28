@@ -1,7 +1,8 @@
 cmake_minimum_required(VERSION 3.16)
 project(mhnet VERSION 0.1.0 LANGUAGES CXX)
 
-add_library(mhnet STATIC src/identity.cpp src/registry.cpp src/room.cpp src/lobby_codec.cpp)
+add_library(mhnet STATIC src/identity.cpp src/registry.cpp src/room.cpp src/lobby_codec.cpp
+    src/pro_protocol.cpp src/pro_control.cpp)
 target_include_directories(mhnet PUBLIC include)
 target_compile_features(mhnet PUBLIC cxx_std_17)
 set_target_properties(mhnet PROPERTIES CXX_EXTENSIONS OFF)
@@ -17,7 +18,7 @@ mhnet_warnings(mhnet)
 
 include(CTest)
 if(BUILD_TESTING)
-    foreach(suite identity registry room lobby_codec)
+    foreach(suite identity registry room lobby_codec pro_protocol pro_control)
         add_executable(mhnet_${suite}_tests tests/${suite}_tests.cpp)
         target_link_libraries(mhnet_${suite}_tests PRIVATE mhnet)
         set_target_properties(mhnet_${suite}_tests PROPERTIES CXX_EXTENSIONS OFF)
