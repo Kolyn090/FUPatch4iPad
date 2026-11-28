@@ -50,6 +50,13 @@ enum class Status : std::uint8_t {
     transport_failure,
     cancelled,
     would_block,
+    // Appended simulated transport outcomes, not platform numeric statuses.
+    pending,
+    too_small,
+    refused,
+    disconnected,
+    unsupported_profile,
+    empty_datagram,
 };
 
 inline constexpr ProductIdentifier kInitialProduct{'U', 'L', 'U', 'S', '1', '0', '3', '9', '1'};

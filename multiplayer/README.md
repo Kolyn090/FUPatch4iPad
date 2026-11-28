@@ -26,7 +26,7 @@ This directory contains source-based analysis of the imported PPSSPP revision **
 | Lobby translation and all38 message rows | [Codec contract](analysis/protocol/LOBBY_TRANSLATION.md), [message matrix](analysis/protocol/LOBBY_MESSAGE_MATRIX.md) |
 | Proposed identity/room and participant policies | [Identity](analysis/protocol/IDENTITY_MAPPING.md), [rooms](analysis/protocol/ROOM_MAPPING.md), [participant ordering](analysis/protocol/PARTICIPANT_ORDERING.md), [gameplay comparison](analysis/protocol/GAMEPLAY_COMPATIBILITY.md) |
 | Standalone MHNet readiness and acceptance | [Architecture](docs/MHNET_ARCHITECTURE.md), [interface](docs/MHNET_INTERFACE.md), [transport](docs/TRANSPORT_ADAPTATION.md), [test specification](docs/TEST_SPECIFICATION.md), [implementation plan](docs/IMPLEMENTATION_PLAN.md) |
-| Implemented standalone foundation, lobby codec, offline PRO control and tests | [MHNet build/API/coverage](mhnet/README.md) |
+| Implemented standalone codecs, offline PRO control, simulated PDP/PTP and tests | [MHNet build/API/coverage](mhnet/README.md) |
 | Findings, protocol differences, next steps | [Findings](docs/FINDINGS.md), [comparison](docs/PROTOCOL_COMPARISON.md), [roadmap](docs/ROADMAP.md) |
 
 ## Evidence conventions and limits
@@ -94,3 +94,11 @@ The [standalone PRO control interface](mhnet/README.md#stage-4a3-pro-wire-interf
 All **6 CTest suites / 25,062 synthetic checks** pass normally and under installed ASan+UBSan with zero compiler warnings or sanitizer findings; four existing suites remain unchanged. Parser/queue/event/scan limits, strict outbound text, deadlines and close/reset behavior are explicit proposed MHNet policies. See the [implemented checkpoint](docs/IMPLEMENTATION_PLAN.md#stage-4a3-offline-pro-control-implemented-checkpoint) for bounds and remaining gates.
 
 No live networking occurred. A fully written LOGIN is not a server ACK; scan responsiveness and backend BSSID membership are not native authentication or hall readiness. Actual PRO registration/PPSSPP interoperability, sockets, PDP/PTP, full coordination and native/gameplay integration remain deferred. No proprietary binary loading/modification, production/GUI/dependency change, branch change, commit or push occurred. Stop after Stage 4A.3.
+
+## Stage 4A.4 outcome
+
+The [simulated transport APIs](mhnet/README.md#stage-4a4-simulated-transport-interface) implement PDP endpoint ownership, active-member unicast, atomic broadcast fan-out and bounded datagram receive, plus independent PTP listener/accepted handles, fake connect/accept progression, ordered partial writes and buffered stream receive. Game participant indices explicitly select reliable ports; discovery order never assigns them. Registry synchronization, operation credits and monotonic tokens protect cleanup and reuse. The gameplay framer is diagnostic only; the four-slot native ownership model stays test-only.
+
+All **8 CTest suites / 28,982 synthetic checks** pass normally and under ASan+UBSan, with **zero compiler warnings or sanitizer findings**. Six earlier suites are unchanged. Tests verify exactly-once resource closure, queue limits, allocation/admission failures, partial I/O, stale generations, cancellation/timeouts, EOF and complete reset. Current limits, policies and deferred owner responsibilities are in the [implemented checkpoint](docs/IMPLEMENTATION_PLAN.md#stage-4a4-simulated-transport-implemented-checkpoint).
+
+**No live networking occurred.** No real sockets, PRO server, PPSSPP/native game execution, proprietary artifact/production/GUI change, new dependency, branch change, commit or push occurred. Session coordination remains Stage 4A.5; live interoperability, missing title schemas and native readiness/ABI/authority verification remain separate gates. Stop after Stage 4A.4.

@@ -1,8 +1,8 @@
-# MHNet standalone foundation, lobby codec and PRO control — Stage 4A.3
+# MHNet standalone codecs and simulated networking — Stage 4A.4
 
-Implemented: dependency-free C++17 values, pure peer identity conversion, a single-owner registry, explicit rooms, a bidirectional 17-schema lobby codec, and offline PRO control serialization/parsing and lifecycle simulation. CMake builds one static library and six dependency-free CTest executables. This is separate from the Python patcher and TypeScript GUI; no repository-wide build system or package dependency was added.
+Implemented: dependency-free C++17 values, pure peer identity conversion, a single-owner registry, explicit rooms, a bidirectional 17-schema lobby codec, offline PRO control, simulated PDP/PTP transports and a separate gameplay diagnostic framer. CMake builds one static library and eight dependency-free CTest executables. This is separate from the Python patcher and TypeScript GUI; no repository-wide build system or package dependency was added.
 
-The [Stage 3D contracts](../docs/IMPLEMENTATION_PLAN.md) remain the baseline. PDP/PTP, live control I/O, sockets, workers, callbacks, native hooks, GUI integration and game execution are **not implemented**. Neither library nor tests load proprietary binaries. No PPSSPP implementation was copied, and licensing/notices are unchanged. Offline correctness does not establish actual registration, PPSSPP interoperability or Gathering Hall readiness.
+The [Stage 3D contracts](../docs/IMPLEMENTATION_PLAN.md) remain the baseline. Live control/data I/O, sockets, workers, callbacks, session coordination, native hooks, GUI integration and game execution are **not implemented**. Neither library nor tests load proprietary binaries. No PPSSPP implementation was copied, and licensing/notices are unchanged. Offline correctness does not establish actual registration, PPSSPP interoperability or Gathering Hall readiness.
 
 ## Structure and build
 
@@ -17,14 +17,22 @@ multiplayer/mhnet/
 │   ├── room.hpp
 │   ├── lobby_codec.hpp
 │   ├── pro_protocol.hpp
-│   └── pro_control.hpp
+│   ├── pro_control.hpp
+│   ├── transport_types.hpp
+│   ├── pdp_transport.hpp
+│   ├── ptp_transport.hpp
+│   └── gameplay_framer.hpp
 ├── src/
 │   ├── identity.cpp
 │   ├── registry.cpp
 │   ├── room.cpp
 │   ├── lobby_codec.cpp
 │   ├── pro_protocol.cpp
-│   └── pro_control.cpp
+│   ├── pro_control.cpp
+│   ├── transport_types.cpp
+│   ├── pdp_transport.cpp
+│   ├── ptp_transport.cpp
+│   └── gameplay_framer.cpp
 └── tests/
     ├── test_support.hpp
     ├── identity_tests.cpp
@@ -32,7 +40,12 @@ multiplayer/mhnet/
     ├── room_tests.cpp
     ├── lobby_codec_tests.cpp
     ├── pro_protocol_tests.cpp
-    └── pro_control_tests.cpp
+    ├── pro_control_tests.cpp
+    ├── fake_transport.hpp
+    ├── allocation_failure.hpp
+    ├── native_slot_model.hpp
+    ├── pdp_transport_tests.cpp
+    └── ptp_transport_tests.cpp
 ```
 
 Run from the repository root using existing tools:
@@ -237,3 +250,89 @@ The two new suites cover golden packed fields, all 48 CONNECT selections, direct
 **VERIFIED:** all **6/6 suites and 25,062 checks pass**: unchanged foundation/codec 20,018, PRO protocol **4,213**, PRO control **831**. The installed ASan+UBSan build also passes **6/6** with zero compiler warnings or sanitizer findings. Both build directories remain ignored. New control/protocol allocation-failure branches are reviewed but do not have dedicated fault injection; existing codec fault-injection tests remain unchanged.
 
 No live networking, server registration, PPSSPP process, proprietary binary loading or native/GUI/production modification occurred. There are no specification scope deviations; strict text/limit/deadline/close-on-cancel choices above are explicit MHNet policies. PDP/PTP, actual socket I/O, live PRO registration, the full coordinator, native authentication/hooks and missing game schemas remain deferred. Stop after Stage 4A.3.
+
+## Stage 4A.4 simulated transport interface
+
+**CONFIRMED source/static contract:** [direct P2P](../analysis/protocol/TRANSPORT.md#stage-2-authoritative-legacy-lan-p2p-specification), [adaptation](../docs/TRANSPORT_ADAPTATION.md), [native slots](../analysis/ios/VIRTUAL_CONNECTIONS.md), [gameplay framing](../analysis/protocol/GAMEPLAY_COMPATIBILITY.md), and [participant ordering](../analysis/protocol/PARTICIPANT_ORDERING.md). Targeted local checks reused pinned `AdhocTransportP2P.cpp` and the prior serialization evidence; no dependency/reference was imported or GPL implementation copied. Original timing and actual interoperability remain unverified. All limits, tokens and admission/cleanup choices below are **implemented PROPOSED MHNet policies**.
+
+`transport_types.hpp/.cpp` adds owned `TransportBytes`, borrowed `TransportInput`, symbolic outcomes, generation/incarnation handles, operation/write-position tokens, explicit IPv4/port values, profile validation, unique IPv4 resolution and `reliable_port(gameIndex)`. `Status` appends only `pending`, `too_small`, `refused`, `disconnected`, `unsupported_profile`, `empty_datagram`; all previous values and six previous suites are unchanged. There is no platform numeric status mapping.
+
+`SimulatedTransportIo` is a small synchronous, non-reentrant backend request seam: `create`, `bind`, `listen`, `request_connect`, `request_accept`, `accept`, `close`. The owner reports connect/accept/send results and incoming bytes through PDP/PTP methods. Nothing opens an OS socket. Backend IDs are nonzero opaque values, unique while live; create/accept transfer ownership only on success. A scope guard closes a newly created resource if bind/listen/admission fails. Marking a resource unusable precedes the non-failing close call. Backend and registry lifetimes must exceed the transport objects; destructors reset owned resources. Single-owner calls require no background worker, locks, callbacks or sleeps.
+
+Handles/tokens are scoped to **their transport instance**; do not exchange them between instances or PDP/PTP. Monotonic incarnations and operation IDs never rewind on reset and reject wrap. Membership generation is checked against the sole `PeerRegistry`. `synchronize()` removes old-generation resources and removed-peer queues/connections; ordinary operations also synchronize before I/O/admission. The future owner must call it promptly on registry changes and finish transport cleanup before releasing a retiring identity for same-generation reuse. Transient registry snapshots are not a second authoritative roster.
+
+### PDP endpoints and datagrams
+
+`PdpTransport` exposes `acquire/release`, `send`, `pending_send/report_send`, `incoming/receive`, `cancel`, `transport_failed`, `synchronize`, `advance_time`, `reset`, `stats` and `drain_outcomes`. Logical ports are **10000 and 20001** only. Unique public owner handles share one underlying endpoint per port/current generation, up to 16 owners total. Releasing one owner retains the shared resource; final release invalidates all endpoint ownership, cancels pending sends and purges its receive queue before closing exactly once. Internal reset is idempotent; stale public owners reject. Endpoint failure also closes the resource and preserves its diagnostic error on pending outcomes.
+
+Unicast resolves active MAC→IPv4 using membership; unknown/retiring peers reject. Broadcast FF6 snapshots active remote targets, excludes self and stages identical payload copies for every target before publishing any operation. No subnet broadcast, inner destination inspection, extra wire header or automatic retry exists. New members do not expand an admitted fan-out; removal cancels that target rather than rerouting it. Each target has its own terminal outcome; success is only simulated local write completion. A different target's failure cannot resend an already completed target. Explicit local-MAC send queues to an already acquired destination port without backend I/O or broadcast self echo.
+
+Incoming datagrams provide source IPv4/logical port and destination port. Unique active IPv4 resolution supplies source MAC; unknown/ambiguous addresses, external self spoofing, wrong/closed endpoint, stale generation, invalid port, truncation and oversize reject without publishing partial metadata/payload. Raw zero-byte backend datagrams are distinct from no data. `receive` returns `empty_datagram` without consuming them by default; the owner may explicitly set `allow_empty_backend=true` to consume an empty backend record with `backend_empty=true`, deciding separately whether any game message is valid. Transport never invents a zero-byte game message.
+
+Receive returns one complete owned datagram in FIFO order with both logical ports. Empty queue→`would_block`; insufficient capacity→`too_small` and required size without consuming or modifying output. No UDP fragments are retained or combined. The test-only native short-copy/drop example consumes a full core datagram then truncates its copy; this behavior is not built into ordinary core receive or a deployed ABI shim.
+
+| PDP logical bound | Default | Hard ceiling / accounting |
+|---|---:|---|
+| Payload | 8,192 bytes | Fixed, including zero backend payloads |
+| Endpoint count / owner handles | 2 / 16 | Fixed two ports / configurable 1..16 owners |
+| Per-endpoint queued bytes / records | 32,768 / 16 | 32,768 / 32; combined sends and receives |
+| Aggregate queued bytes / records | 65,536 / 32 | Same ceilings across both endpoints |
+| Terminal credits | 64 | Configurable 1..64; completed outcomes + pending targets reserve credits |
+
+Admission checks full fan-out byte/count budgets before allocation and publication. Exhaustion never evicts prior datagrams. Owned vectors may reserve allocator capacity beyond logical byte counts; all data and table sizes remain bounded. A datagram write is all-or-error; a short positive reported count rejects rather than becoming a UDP fragment. Would-block retains the complete datagram; zero-byte success is explicit progress of exactly zero bytes for a zero-byte send. Per-operation cancellation/deadline affects only that pending target.
+
+### PTP handles, streams and accepted ownership
+
+`PtpTransport` exposes `open/listen`, `connect/accept`, `complete_connect/complete_accept`, `operation_status`, `send`, `pending_write/report_write`, `incoming/receive`, `eof`, `transport_failed`, `cancel/close`, `synchronize/advance_time/reset`, `view/stats`, `drain_outcomes`. `open` explicitly allocates/binds before a separately requested connect; this is a proposed core API, not a literal PSP syscall or final native hook. Both local and remote reliable ports are explicit **20000 + supplied game index 0..3**. The index is never inferred from discovery order, handle number or arrival order. UDP/TCP namespaces are separate.
+
+States are allocated→connecting→connected, listening→separate accepted connected handle, and draining EOF. Connect/listen creation is bounded. Repeated connect/accept calls return the same pending token without duplicate backend requests/resources. No elapsed timer can establish a connection; actual simulated completion is required. The synchronous request seam may report an immediate error: the operation is admitted (`pending` return) but its terminal outcome is already available, so query/drain rather than assuming it remains pending. Refusal, timeout, cancellation and transport failure are distinct.
+
+Accept reserves a table slot before asking the seam to transfer a distinct accepted resource. A full table emits capacity failure without transfer. Unknown/mismatched IPv4/MAC/expected remote port after transfer closes that accepted resource and leaves the listener usable. A successful accepted handle owns its resource independently: closing either handle does not close the other. Wildcard listeners still require an active uniquely resolved remote and the explicit permitted port. Accepted handle/peer/port publish together in the output and outcome; failure leaves output unchanged.
+
+```mermaid
+flowchart LR
+    L["Core listener handle"] --> O["Pending accept operation"]
+    O --> A["Separate accepted handle and resource"]
+    L --> R["Listener remains usable"]
+    A --> Q["Owned send queue and receive stream"]
+    M["Test-only native slot"] -.-> L
+    M -.-> A
+```
+
+Send copies a complete nonempty request or rejects it unchanged. Full owned request sizes count against the **0x2000-byte per-connection outbound budget**, even after a prefix has been written. `pending_write` returns only the oldest request's owned unsent suffix. Receipts include generation, handle incarnation, operation and offset; excess counts, reordered/replayed receipts and old lifetimes reject. Actual progress advances that offset; would-block/no progress neither spins nor drops bytes. The next request is exposed only after the current one completes. Local admission and full fake write completion are not remote delivery or application ACKs. A cancellation or fatal/timeout write closes the stream and terminates all its pending requests rather than replaying a partial prefix on a replacement connection.
+
+Receive appends owned bytes in order, retains unread suffixes and serves bounded partial caller reads; TCP feed boundaries never become message boundaries. Empty open stream→`would_block`. Positive capacity is required; input of zero bytes is a no-op, **not EOF**. Explicit EOF closes the backend resource, cancels pending sends, and retains received bytes to drain; after drain receive returns `disconnected`. No framing completeness is assumed by raw PTP. Fatal failure, peer removal, close and membership reset purge receive storage. EOF/failure handles remain bounded inert entries until explicit close/reset; only EOF preserves queued receive data.
+
+| PTP logical bound | Default | Hard ceiling |
+|---|---:|---|
+| Handle table (includes listeners/accepted/inert EOF) | 8 | 16 |
+| Full outbound bytes per connection | 8,192 | 8,192, configurable downward |
+| Receive bytes per connection | 8,192 | 32,768 |
+| Queued writes per connection / globally | 16 / 64 | 16 / 64 |
+| Terminal credits | 128 | Completed + pending connect/accept/send operations share configurable 1..128 credits |
+
+Fixed tables bound pending operations and outcomes. Maximum logical receive storage is 16×32,768 bytes; outbound is additionally bounded by 16×8,192 and 64 request slots. No hidden unbounded diagnostic history is retained in production code. Failed output-copy/drain allocation preserves bytes/outcomes for retry. As with PRO control, if receipt processing returns `resource_exhausted` during registry snapshot staging, retry that **receipt without writing the bytes again**, or reset.
+
+### Time, reset and event ownership
+
+All time enters via nondecreasing uint64 `advance_time`; no wall clock or sleep exists. PDP writes and PTP connect/accept/writes default to **5,000 ms** deadlines, configurable positive values. Deadlines begin at request creation/enqueue, and partial writes do not extend them. Difference comparisons avoid timestamp addition overflow. Accept timeout/cancel leaves the listener; connect timeout/cancel releases its resource. No automatic reconnect/retry occurs. These are proposed client deadlines, separate from native game inactivity code-unit values **20/60** and unmeasured OS behavior.
+
+Each admission reserves a fixed terminal slot: completed count + pending operation count cannot exceed the configured limit. Cleanup/outcome emission requires no allocation and emits at most one result per admitted operation. Diagnostic transport errors are retained separately from symbolic statuses. `drain_outcomes` copies transactionally then clears; reset preserves already completed outcomes with old tags until drained. If credits are exhausted, new admission fails rather than discarding old outcomes. Explicit reset/close remain available without registry allocation; objects do not implicitly close backend IDs owned by other modules.
+
+### Gameplay diagnostic and native compatibility test model
+
+`GameplayDiagnosticFramer` is separate from PTP. One instance is bound to a `(membership generation, connection incarnation, source MAC)` key; other keys reject without mixing bytes. A fixed 255-byte scratch buffer retains at most **254** incomplete bytes; feeds/outputs are capped at **8,192 bytes / 64 records**, configurable downward. Byte0 gives total length 6..255. Flag **0x10** at byte1 requires the full **four-byte vector** after the six-byte header, hence total≥10 independent of current participant count. Header fields and fixture bytes are unchanged; inner schemas, game indices, sequence/epoch authority and quest semantics are not validated or rewritten.
+
+Split/coalesced records stage transactionally. Malformed length, limit or allocation failure publishes nothing from that feed and poisons the diagnostic instance until reset; prior successful output cannot be recalled. EOF with an incomplete suffix returns `truncated`, never padding. Header-only length6 is exposed as a diagnostic record, while the original game's negative skip return remains historical parser behavior; this is not an ABI emulation or gameplay forwarding policy. Four anonymous control fixtures are used only for synthetic byte-preservation tests.
+
+`tests/native_slot_model.hpp` is **test-only**: four slots 0..3 with independent slot incarnations and membership tags, mapping to core backend handles. Accept success replaces/closes the listener while retaining the original native slot and publishing canonical peer16/port outputs together. Failure retains its listener. Slot reuse rejects old completions; reset closes mapped resources. No native hook signatures, numeric status mapping, game code loading or final native structure layout is implemented. Core PTP continues to preserve separate listener/accepted ownership.
+
+### Stage 4A.4 verification and boundary
+
+The new PDP/PTP suites cover resource reference counts and exactly-once closure; valid/unknown/retiring/ambiguous routing; one/two/three-peer fan-out, atomic budgets and membership snapshot stability; logical ports, zero/truncated/short-buffer datagrams; connect/accept polling, failure/timeout/cancellation, accepted ownership, stale lifetimes, ordered short writes and receive/EOF behavior. Framer tests cover every split of representative 6..255-byte records, optional vectors, byte-at-a-time/combined input, bounds, EOF and key isolation. Native model tests cover four-slot capacity, same-slot accept, failure retention, replacement and stale reuse.
+
+Simple one-shot allocation countdowns are isolated to the two new test executables: PDP fan-out staging/draining, PTP send/receive staging, registry snapshots and diagnostic framing fail transactionally. Fake create/bind/listen/accept failures test guard cleanup. Other allocation sites are reviewed rather than exhaustively fault-injected; uint64-lifetime exhaustion and every allocator implementation's reserve capacity are not exercised as runtime scenarios. There is no custom allocator framework or new dependency.
+
+**VERIFIED:** normal and installed ASan+UBSan builds pass **8/8 suites and 28,982 checks**: prior six suites **25,062** unchanged, PDP **758**, PTP/framer/native model **3,162**. Both builds have **zero compiler warnings and zero sanitizer findings**. Fake-resource histories verify every created/accepted resource closes once, no duplicates and zero residual live resources after reset/destruction. Tests also exercise the 64-write global ceiling, 65,536-byte PDP aggregate ceiling, reserved completion capacity and allocation failures without partial fan-out publication. Other platforms were not built; these are simulated results, not timing or delivery measurements.
+
+No live networking, PRO server, PPSSPP/native game process, proprietary binary/IPA/ISO loading or modification, production patch/GUI change, dependency/tool installation, branch change, commit or push occurred. Additional shared value/seam and framer files keep ownership and diagnostics separate; there are no scope deviations. Stage 4A.5 coordinator orchestration, live networking, native ABI/authentication/status verification, unsupported lobby descriptor/minidata/roster schemas and game authority remain deferred. Do not infer native/PPSSPP interoperability from simulated transport. Stop after Stage 4A.4.
