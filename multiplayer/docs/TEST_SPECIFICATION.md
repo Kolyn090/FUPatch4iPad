@@ -1,5 +1,9 @@
 # Stage 3D specification for Stage 4A and later tests
 
+**Current checkpoint:** [Stage 4B.4.3 offline lobby schema research](STAGE4B_LOBBY_SCHEMAS.md) is complete for the three observed keys (0x6101, 0x6402, 0x6003); no schema was activated. [Stage 4B.4.2 actual receive-only capture](STAGE4B_PDP_EXPERIMENT.md#completed-stage-4b42-manual-capture) is externally VERIFIED: 16 complete current-member PSP lobby datagrams, 1880 bytes, zero rejections, confirmed TCP/UDP closure. Stage 4B.4.1 receive diagnostics passed the user's manual macOS run (15/15 CTest entries, real TCP and UDP loopback included). [Stage 4B.3](STAGE4B_PEER_EXPERIMENT.md#completed-external-stage-4b32-validation) control-plane discovery and departure remain VERIFIED. No outbound PDP, real PTP, translation delivery, native integration or gameplay is established. Earlier gates/results below describe their historical checkpoints.
+
+**Historical Stage 4B.3.1 checkpoint: diagnostic implementation and offline verification complete.** Stage 4B.2 actual control-plane validation remains complete; Stage 4B.3.2 shared-peer execution is CONDITIONALLY READY only with separate authorization, independently reconfirmed peer/group and verified isolation. No live shared-peer experiment has run. See the [peer experiment guide](STAGE4B_PEER_EXPERIMENT.md); earlier checkpoint statements and counts below are historical.
+
 The Stage 3D specification below records **PROPOSED future work at that research checkpoint**; implemented offline coverage is recorded in later checkpoint sections. Stage 3D validated research bytes/documentation only; it did not implement a codec or execute a network experiment. The standalone prototype must not modify, launch or load code from the native game. Synthetic fixtures contain no proprietary asset. Reuse the repository's ordinary test approach and standard socket/clock seams; no elaborate framework or dependency is required by this plan.
 
 ## Deterministic offline acceptance
@@ -138,4 +142,60 @@ See [final manual validation](STAGE4B_PRO_EXPERIMENT.md#completed-control-plane-
 
 ## Stage 4B.3 shared-peer acceptance prerequisites — not executed
 
-Current `pro_probe.cpp` prints the initial active roster (MAC/IPv4/name/local) and subsequent SessionMembershipChange MAC/state lines, but does not require a specific remote peer for successful completion. Later event lines do not print complete updated peer details. Stage 4B.3 acceptance must therefore separately identify the expected owned remote peer and matching product/group/identity configuration, corroborate it with independent PPSSPP-side observations, and verify server isolation before execution. Treat historicalMHP2Q023 as a candidate and reconfirm its current presence and expected-peer association before using it; scan discovery is not shared-peer discovery. Use the [canonical experiment gate](STAGE4B_PRO_EXPERIMENT.md#next-experiment-gate) for provenance and manual success criteria. No implementation/test changes, test reruns or Stage 4B.3 networking are part of this audit; all historical counts and experimental/root-cause limitations remain preserved.
+At the Stage 4B.2 documentation audit, `pro_probe.cpp` printed the initial active roster (MAC/IPv4/name/local) and subsequent SessionMembershipChange MAC/state lines, but did not require a specific remote peer for successful completion. At that checkpoint, later event lines did not print complete updated peer details. Stage 4B.3.1 below supersedes those diagnostic limitations. Stage 4B.3 acceptance must therefore separately identify the expected owned remote peer and matching product/group/identity configuration, corroborate it with independent PPSSPP-side observations, and verify server isolation before execution. Treat historicalMHP2Q023 as a candidate and reconfirm its current presence and expected-peer association before using it; scan discovery is not shared-peer discovery. Use the [canonical experiment gate](STAGE4B_PRO_EXPERIMENT.md#next-experiment-gate) for provenance and manual success criteria. No implementation/test changes, test reruns or Stage 4B.3 networking are part of this audit; all historical counts and experimental/root-cause limitations remain preserved.
+
+## Stage 4B.3.1 shared-peer diagnostic coverage
+
+**Full-regression checkpoint — VERIFIED offline:** all12 runnable suites passed in both normal and installed ASan+UBSan builds: **451,070 reported checks**, including **706 probe checks** (270 more than the historical436). All13 CTests remain registered; real loopback was separately **SKIPPED** in both builds because binding127.0.0.1 was denied. Its fixture closed its one opened descriptor. No compiler warnings or sanitizer findings were reported.
+
+**Final probe refinement — VERIFIED offline:** the subsequent probe-only review preserves a successful verification status when departure fails, reports departure-attempt state, and routes post-join snapshot/confirmation failures through best-effort departure. One additional scripted scenario covers successful verification followed by departure failure, which still requires a nonzero overall result. The final probe suite passes **714 checks** normally and under ASan+UBSan, with zero warnings/findings. Only this affected suite was rerun after the refinement; the other11 suites, their source dependencies and their tests are unchanged from the full pass above. No final full-suite rerun or real-socket sanitizer success is claimed. No actual PRO connection or shared-group experiment was run. Prior manual macOS/PPSSPP results and historical counts remain unchanged.
+
+| Targeted area | Executed deterministic evidence |
+|---|---|
+| Configuration | Grouped opt-in arguments; canonical expected IPv4; valid unicast MAC; malformed/local identity, incomplete flags, source restrictions and zero observation reject before sockets; socket-free dry-run |
+| Existing group | Missing/ambiguous current scan blocks CONNECT; exact duplicate scan rows deduplicate; scan/join BSSID mismatch fails and departs |
+| Peer acceptance | Expected peer before/after BSSID; both identity fields in the same nonlocal entry; wrong MAC, wrong IPv4 and split-record matches reject; missing peer reaches bounded deadline |
+| Observation | Complete initial/updated/final roster output; quotes/backslashes escaped, nonprintable nickname rejected by existing registry; duplicate peers; removal after discovery; combined addition/removal in one socket step retains transient history without shared success |
+| Lifetime | Pure copied-state predicate rejects local/retiring/wrong-generation/inactive/stale connection/incarnation states; EOF invalidates current membership; second-cycle verification cannot inherit first-cycle success |
+| Failure ownership | Cancellation both awaiting and after discovery; transport EOF; successful bounded departure after verification failure; departure send failure preserves primary verification timeout, or retains successful verification while overall departure fails; all admitted terminal outcomes and descriptor cleanup |
+| Legacy/data plane | Existing exact default/two-cycle control-wire assertions retained; shared-mode wire contains only the same LOGIN/SCAN/CONNECT/DISCONNECT records for a short observation; existing heartbeat/reconnect/source tests retained; ControlSocket still owns fail-closed data I/O |
+
+New stale-state tests exercise the tool's read-only predicate with copied state and real owner generation invalidation via scripted EOF/fresh cycles. Existing Session tests retain stale-tag filtering coverage; no impossible wire-generation fields or new core injection seam were invented. The fixture uses scripted syscall I/O only, not an installed server or reciprocal PPSSPP observation.
+
+At the full-regression checkpoint the probe accounted for **68 opened /68 close calls /0 live /0 duplicate closes**. The final targeted probe suite accounts for **69 /69 /0 /0** in each configuration. Existing control-owner full-suite accounting remains **55 /55 /0 /0**; the denied real-loopback fixture remains **1 opened /1 closed /0 live**, without a new loopback attempt. These are separate fixture totals, not actual PRO runtime descriptors.
+
+The [manual Stage 4B.3.2 guide](STAGE4B_PEER_EXPERIMENT.md) requires separate authorization, current expected peer/group verification, independent PPSSPP-side observations and verified server isolation. Matching MHNet's roster alone is not reciprocal discovery or game compatibility. Real socket sanitizers, actual shared-peer discovery, PDP/PTP and native/gameplay remain unverified.
+
+## Stage 4B.3 externally verified closure
+
+The user reports final manual macOS regression success: all13 pre-PDP CTests, including actual TCP loopback, passed in0.99 seconds. The [actual shared-group run](STAGE4B_PEER_EXPERIMENT.md#completed-external-stage-4b32-validation) independently establishes reciprocal control discovery, game-facing peer enumeration, voluntary departure and cleanup. No unexpected remote disconnect, arbitrary reconnect, character visibility or game-data delivery is inferred. MHNet monotonic and PPSSPP log clocks remain separate; prior sanitizer skips and exact historical counts are preserved.
+
+## Stage 4B.4.1 receive-only PDP coverage
+
+**VERIFIED offline:** full normal and installed ASan+UBSan runs each pass **13 suites /451,266 reported checks**. All15 CTests remain registered. Both actual socket fixtures skip independently: TCP bind permission denied; UDP127.0.0.2 bind denied with errno1. Each denied receiver/fixture accounts for one opened and one confirmed closed descriptor; the UDP sender was never opened. No live PPSSPP/PRO connection or actual game traffic was attempted. No compiler warnings or sanitizer findings were reported.
+
+The new scripted receive suite passes **91 checks** and the expanded probe suite **811 checks**, retaining all prior regressions. Tests use independent payload construction and the established syscall seam; no dependency/framework was added.
+
+| Newly exercised behavior | Evidence |
+|---|---|
+| Configuration/gating | Explicit opt-in, confirmed offset0,127.0.0.2 source, shared mode and one cycle; unsupported offsets/invalid limits reject before sockets; socket-free dry-run; legacy run makes no UDP syscall |
+| Bind/ownership | UDP opens before CONNECT; exclusive bind/configuration/effective-endpoint failures close once; source mismatch rejects without fallback; ambiguous close fails without retry |
+| Reception/context | Individual datagram boundaries and exact hex; source endpoint preservation; shared resolver with nonlocal/current generation checks; unknown, removed, local and stale sources reject |
+| Membership boundary | Pre-membership capture never accepts; queued data crossing join is conservatively rejected until empty; EOF/control failure, generation/control-incarnation invalidation and cancellation close the receiver |
+| Bounds | Packet and raw-byte budgets, byte-clipped prefix, OS-truncation unknown-length flag, complete oversized raw capture without acceptance, observation-time closure |
+| Inspection | Existing allowlisted PSP/native header and boundary checks; multiple records; invalid direction, truncated header/body, unsupported schema, body cap and sentinel errors; raw bytes remain independent of inspection |
+| Probe integration | Accepted packet success; no accepted packet fails and departs; bind failure sends no CONNECT; control failure/cancel/UDP read failure cleanup, departure after a closed UDP error and explicit ambiguous-close failure; no UDP send interface or native/game delivery |
+
+Probe scripted **TCP** accounting:77 opened /77 close calls /0 live /0 duplicate closes. Its seven UDP-enabled scripted scenarios each open and close one UDP resource: six confirm closure; one intentionally reports ambiguous closure and incomplete cleanup while still completing TCP departure; receiver tests separately verify exact-once closure, including one deliberately ambiguous-close failure rather than false confirmation. Existing control-owner scripted accounting remains55/55/0/0. Fixture counters describe simulated ownership, not actual PRO runtime descriptors.
+
+The separately registered `mhnet.pdp_capture_loopback` sends only independently constructed synthetic fixture bytes between owned loopback endpoints, using an ephemeral same port on127.0.0.1 and127.0.0.2 with no reuse option. It is not a PPSSPP/game experiment. The current environment's denied bind means real recvmsg flags, same-port alias coexistence and actual UDP delivery remain unverified here. Manual fixture validation can use:
+
+```sh
+ctest --test-dir multiplayer/local/build/mhnet -R 'pdp_capture|control_socket' -V
+```
+
+The [Stage 4B.4.2 capture guide](STAGE4B_PDP_EXPERIMENT.md) separately requires explicit authorization, reconfirmed isolation/peers, verified installed direct mode and effective port/offset mapping. Captured datagrams, member resolution, structural inspection and decoded application semantics are distinct acceptance layers. Header framing does not validate complete bodies, prove delivery to either game or permit translation.
+
+## Stage 4B.4.1 manual macOS validation and Stage 4B.4.2 actual capture
+
+**VERIFIED, user-reported:** 15/15 CTest entries passed in 1.12 seconds on a normal macOS build, including the actual TCP and UDP loopback entries that the sandbox runs skipped at EPERM. **VERIFIED externally, logs re-verified offline:** Stage 4B.4.2 received 16 complete accepted datagrams (1880 bytes, zero rejected/incomplete/truncated/oversized) with confirmed UDP and TCP closure. Evidence is in [the PDP guide](STAGE4B_PDP_EXPERIMENT.md#completed-stage-4b42-manual-capture) and [the 4B.4.3 report](STAGE4B_LOBBY_SCHEMAS.md#packet-corpus-integrity). Stage 4B.4.3 changed no executable code, so the regression suites were not re-run. Corpus validation used the ignored `multiplayer/local/stage4b43/verify_corpus.py`, which checks bytes, hashes, order, timestamps, endpoints, inspector outcomes and duplicates.

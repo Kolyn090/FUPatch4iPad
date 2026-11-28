@@ -96,7 +96,7 @@ CONFIRMED means new bounded static evidence, PROPOSED means newly designed MHNet
 | All 38 receiver rows matched;34 ordinary constructor rows reached on each platform | [Matrix](../analysis/protocol/LOBBY_MESSAGE_MATRIX.md); producers9/11/25/33 remain unrecovered, not absent |
 | Lobby scope14 HEADER_ONLY /3 HEADER_AND_BODY /3 SPECIAL_HANDLING /18 UNKNOWN | Empty-body preservation is proved for 14; initial 17-schema codec is not sufficient proof of complete hall entry |
 | Nested PSP identity is 8, not fixed-header6; native 16 | PSP 0x088B0240 appends8;0x088B0318 decoder copies at most6. Native0x10000E854/0x10000E9A0 use16. Proposed zero tail2 synthesis is semantic canonicalization |
-| Opaque minidata objects differ | Size at PSP+0xA0/native+0xBA; upper participant stride 0xC8/0xEC. No safe blind blob copy established |
+| Opaque minidata objects differ | Size at PSP+0xA0/native+0xBA; upper participant stride 0xC8/0xEC. No safe blind blob copy established. *Stage 4B.4.3 correction: 0xEC is the native gameplay-session entry stride; the native lobby/minidata participant stride is 0x130 ([report](STAGE4B_LOBBY_SCHEMAS.md#remaining-unknowns)).* |
 | Sequence resizing does not require renumbering | PSP sltu0x088AD998 / native cmp+b.ls0x100218664/668 accept newer nonzero, not exact strides. Proposed prefix preservation; reconnect/wrap remains lifecycle gate |
 | Native retains same24 Q/A group descriptors | Native0x10022A1D0→0x10000F4AC and0x10022A2BC→0x10000ECB0; [room mapping](../analysis/protocol/ROOM_MAPPING.md) |
 | HR/code namespace is separate from descriptor index | Four keys 1e9..+3; decimal codes 1..999999999; modulo24 descriptor aliasing. Bit30 applies to both in alternate context, not HR-versus-code |
@@ -117,3 +117,16 @@ Independent byte checks passed for all 38 paired receiver keys/kinds/pointers, a
 Four synthetic record byte sequences (two bidirectional fixture pairs) passed documented size/body-length/identity/broadcast/padding consistency checks. All 11 required new reports exist; relative links/anchors/source-line bounds, Markdown tables/fences/whitespace passed across the 16 changed/new reports, containing five Mermaid blocks. Mermaid rendering was not exercised. Existing native regression evidence passed for all 36 common replacement ranges, four-slot metadata, seven selected calls, length/error instructions, all 32 matchmaking targets, three table IDs, all 25 reached candidates and historical crash-call/selector checks. `git diff --check` passed.
 
 Only research Markdown files are tracked changes: five existing reports updated and 11 new reports. Proprietary binaries and raw projects/scripts/listings remain ignored/untracked. No executable codec/MHNet, binary hook, GUI/production/dependency change, live network/game test, branch change, commit or push occurred. The Stage 4A acceptance suite is specified for future implementation, not reported as already passing.
+
+## Stage 4B.4 runtime and schema findings
+
+| Finding | Classification | Evidence |
+|---|---|---|
+| Real PSP lobby datagrams reach a standalone receiver over direct P2P, offset 0 | VERIFIED (user-executed capture, logs re-verified) | [PDP capture](STAGE4B_PDP_EXPERIMENT.md#completed-stage-4b42-manual-capture) |
+| Runtime datagram = BE32 prefix + one 20-byte-header record; header fields match matrix rows 2/8/10 | VERIFIED | [Framing](STAGE4B_LOBBY_SCHEMAS.md#runtime-framing-findings) |
+| Sequence prefix advances by record length + 4; one transaction counter shared across keys | INFERRED from 16 packets | Same |
+| Repeat byte equals transmit count (6101 ×5, 6003 ×2); 0x6402 is unsequenced | VERIFIED runtime, CONFIRMED static send paths | Same |
+| Native `sendMiniData` limits game minidata to 0x82 bytes; containers are PSP 0xA0 vs native 0xBA | CONFIRMED static | [0x6101](STAGE4B_LOBBY_SCHEMAS.md#0x6101-row-8--participant-minidata-broadcast) |
+| 0x6402 X block: type LE32 + MAC6/pad (12 B) vs peer16 (20 B); most types have equal payload size, types 0/2/16 differ, 19–22 native-only | CONFIRMED static (native jump table vs PSP switch) | [0x6402](STAGE4B_LOBBY_SCHEMAS.md#0x6402-row-10--descriptor-plus-game-message-block) |
+| Observed 0x6402 traffic is X type 10, an identical 16-byte slot on both builds | VERIFIED PSP runtime + CONFIRMED static | Same |
+| 0x6402 type 10 is a conditional implementation candidate; 0x6101 is not ready | Assessment | [Readiness](STAGE4B_LOBBY_SCHEMAS.md#translation-readiness) |

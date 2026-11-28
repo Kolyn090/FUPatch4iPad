@@ -136,3 +136,7 @@ Every enabled row needs exact body-length checks and complete-record boundaries 
 Analysis used existing projects in read-only processing and targeted exports of the 34 constructors, shared lookup/helpers and38 receivers on each architecture. Shared epilogues/tail calls can make decompiler bodies span callback code; only connected constructor/reader operations are used above. Generic MIPS/EABI, missing PSP overlays and absent runtime captures remain limitations. Raw listings and scripts are ignored locally; no implementation or binary change was made.
 
 Independent raw-byte checks passed for all 38 receiver keys/kinds/pointers, all 34 PSP and34 native ordinary-constructor call/index sets, the four unrecovered producer rows, PSP 8/native 16 identity appender instructions, PSP 6/native 16 decoder caps, minidata A0/BA size-field offsets, the 14/3/3/18 classification totals and Markdown address-table column structure. These checks inspect original bytes; they are not a codec implementation or runtime result.
+
+## Stage 4B.4.3 runtime addendum
+
+Actual PPSSPP traffic confirmed rows **2 (0x6003)**, **8 (0x6101)** and **10 (0x6402)** at runtime. Their family, kind, repeat byte, broadcast destination and body grammar (∅, B, D+X) match the tables above. Row classifications are unchanged: row 2 stays HEADER_ONLY and supported; rows 8 and 10 stay UNKNOWN and unsupported. The evidence-backed field correspondence and blockers are in [STAGE4B_LOBBY_SCHEMAS.md](../../docs/STAGE4B_LOBBY_SCHEMAS.md).

@@ -1,5 +1,9 @@
 # Stage 3D proposed MHNet interface
 
+**Current checkpoint:** [Stage 4B.4.3 offline lobby schema research](STAGE4B_LOBBY_SCHEMAS.md) is complete for the three observed keys (0x6101, 0x6402, 0x6003); no schema was activated. [Stage 4B.4.2 actual receive-only capture](STAGE4B_PDP_EXPERIMENT.md#completed-stage-4b42-manual-capture) is externally VERIFIED: 16 complete current-member PSP lobby datagrams, 1880 bytes, zero rejections, confirmed TCP/UDP closure. Stage 4B.4.1 receive diagnostics passed the user's manual macOS run (15/15 CTest entries, real TCP and UDP loopback included). [Stage 4B.3](STAGE4B_PEER_EXPERIMENT.md#completed-external-stage-4b32-validation) control-plane discovery and departure remain VERIFIED. No outbound PDP, real PTP, translation delivery, native integration or gameplay is established. Earlier gates/results below describe their historical checkpoints.
+
+**Historical Stage 4B.3.1 implementation note:** The Stage 3D proposed native/GUI surface below remains a design contract. Stage 4B.3.1 extends only the [standalone diagnostic CLI](STAGE4B_PEER_EXPERIMENT.md#probe-options-and-acceptance-rules), using existing copied Session/ControlSocket state. It adds no native ABI, GUI or production-core API.
+
 This document is a **PROPOSED declarative contract**, not implementation code, original game signatures or a numeric ABI. It narrows the historical [client proposal](../analysis/ios/CLIENT_INTERFACE.md) to confirmed resident PSP requirements. [Transport rules](TRANSPORT_ADAPTATION.md), [identity](../analysis/protocol/IDENTITY_MAPPING.md), [rooms](../analysis/protocol/ROOM_MAPPING.md) and [codec schemas](../analysis/protocol/LOBBY_MESSAGE_MATRIX.md) define its semantics.
 
 ## Values and common rules
@@ -57,3 +61,15 @@ Replacing only send/receive leaves GameKit authentication, group membership and 
 | diagnostics | Bounded events, failure layer, optional local capture export controlled by platform |
 
 The future PSP-inspired GUI is a consumer of these values/events. Core depends on no GameKit, Lobi, UIKit, GUI toolkit or current patcher engine. Server configuration and room selection can be tested with a mock UI. This stage changes no GUI or production code.
+
+## Stage 4B.3.1 diagnostic CLI additions
+
+The tool-only [Options and CycleResult](../mhnet/tools/pro_probe.hpp) add grouped `--require-existing-group`, `--expect-peer-mac` and `--expect-peer-ip` policy. Supply all three with positive observation time; omission retains legacy behavior. The read-only `expected_peer_active` predicate requires both fields in one active nonlocal current-generation entry and matching owner connection/incarnation. No nickname/BSSID-only or split-record match qualifies. Result fields distinguish requested verification, observed-once, active at final observation, transient removal, shared predicate, verification status, departure attempt/status and existing cleanup/terminal results. Activity is the recorded pre-departure observation, not post-close membership.
+
+All arguments are checked before sockets, including direct Options callers. Existing server/source restrictions, validated group formatter, timeout/observation/cleanup bounds, cycles and reconnect policy are retained. Full identity diagnostics are escaped and bounded by the existing registry/wire limits. [Exact semantics and manual gate](STAGE4B_PEER_EXPERIMENT.md#probe-options-and-acceptance-rules). This extends no public native/GUI ABI or production networking interface.
+
+## Stage 4B.4.1 receive-only diagnostic options
+
+The tool adds `--pdp-receive`, mandatory `--pdp-port-offset 0`, and packet/byte/capture-time limits. It requires existing shared-peer verification, explicit source127.0.0.2, one cycle and capture time no greater than observation time. All settings validate before socket creation; omission opens no UDP socket. CycleResult adds copied UDP endpoint/lifetime, packet/acceptance and descriptor accounting. See [exact ranges, output and proposed command](STAGE4B_PDP_EXPERIMENT.md#opt-in-limits-and-output).
+
+The pure `inspect_lobby_datagram_layout` API reports existing allowlisted header/length/sentinel and complete-record boundaries only. It has no registry, translation output or forwarding permission; unknown schema/body semantics remain unknown. No native ABI, GUI, ControlSocket or Session API change is made.

@@ -1,311 +1,89 @@
-# FUPatch4iPad — Project Handoff
+# FUPatch4iPad / MHPatch — Project Handoff
 
-**Project:** FUPatch4iPad  
-**Game:** Monster Hunter Freedom Unite (MH Unite), iOS 1.00.11  
-**Target:** iPad Air 11-inch (M2), iPadOS 18.7.3  
-**Status:** Right-edge runtime proof of concept; touch responsiveness unresolved; clean baseline restart next; permanent patch pending.  
-**Last reviewed:** November 24, 2026
+**Last reviewed:** November 28, 2026
+**Active branch:** `experimental/ppsspp-multiplayer` (iPad work merged to `origin/main` via PRs #1/#2; local `main` may lag `origin/main`)
+**Current checkpoint:** iPad patch production-validated (Phase 15-A). Multiplayer research is at **Stage 4B.4.3 complete**. The next recommended checkpoint is Stage 4B.4.4 (offline/static).
 
----
+The previous handoff (hamburger-relocation era, November 24) is preserved at [archive/PROJECT_HANDOFF-2026-11-24.md](archive/PROJECT_HANDOFF-2026-11-24.md). This file is the concise current-state entry point for future agents. Canonical details live in the linked documents; do not duplicate them here.
 
-## 1. Primary Objective
+## 1. What this project is
 
-Relocate the persistent hamburger menu icon in Monster Hunter Freedom Unite to the appropriate position along the right edge of the iPad display.
-
-The modification must:
-
-1. Preserve the icon's original size.
-2. Preserve its vertical position.
-3. Preserve its partially clipped appearance.
-4. Keep the functional touch region aligned with the icon.
-5. Avoid altering unrelated menu controls.
-6. Persist across application launches without LLDB intervention.
-
-The final deliverable is a reproducible patch to a working copy of the iOS application.
-
-**The primary objective has not yet been completed.**
-
-## 2. Project Environment
-
-| Property | Value |
-|---|---|
-| Repository | `E:\Archive\FUPatch4iPad` |
-| Immutable IPA | `E:\Games\MHFU-iPad-baseline.ipa` |
-| Bundle identifier | `jp.co.capcom.mhp2g` |
-| Architecture | ARM64 |
-| Mach-O UUID | `58cc55c760ca3196b5d20c2aeb64b32b` |
-| Device | `iPad14,8` |
-| Debugging | Xcode, LLDB, CoreDevice |
-| Offline analysis | REA 6.10.1, Ghidra 12.2 |
-
-The executable SHA-256 recorded in the current research is:
-
-`25ff0f7ea91f58b2e1531080d9a9c55e9363f7a66031b1da89abf193826f92b4`
-
-**Safety constraints:** Preserve the baseline IPA and save data. Use reversible runtime experiments and working copies for binary patches.
-
-## 3. Documentation Organization
-
-The documentation is intended to have the following structure:
-
-```text
-docs/
-├── README.md
-├── PROJECT_HANDOFF.md
-├── research.md
-├── technical-reference.md
-│
-├── phases/
-│   ├── research-phase5.md
-│   ├── research-phase6-cockpit-initialization.md
-│   └── research-phase7-hamburger-state.md
-│
-├── archive/
-│   └── Historical investigations
-│
-└── logs/
-    └── Raw debugging and diagnostic output
-```
-
-This is the proposed organization, not confirmation that all files have already been moved.
-
-### Document responsibilities
-
-| Document | Responsibility |
-|---|---|
-| `README.md` | Documentation navigation |
-| `PROJECT_HANDOFF.md` | Objective, current state, and continuation instructions |
-| `research.md` | Concise, authoritative summary of current research |
-| `technical-reference.md` | Detailed technical evidence, addresses, and hypotheses |
-| `phases/` | Chronological investigation reports |
-| `archive/` | Historical and superseded research |
-| `logs/` | Raw debugging evidence |
-
-Existing historical reports should be preserved rather than rewritten to match newer findings.
-
-## 4. Current Research Status
-
-### 4.1 Revised spatial texture reference
-
-PVRTexTool 5.7.1 (Build `26.1@f61b9fab2511`, PVRTexLib v5.7.1) produced revised PNGs whose spatial layout appears correct, but colors remain abnormal. Use the unscaled images as provisional coordinate references, not replacement assets. The earlier bounds `(1804, 604, 187, 119)` and 2× vertical preview hypothesis are superseded.
-
-| Artwork in `cock-5` | Visible bounds (X, Y, W, H) | Composition |
+| Part | Purpose | Status |
 |---|---|---|
-| Large hamburger | `(890, 593, 102, 142)` | Hamburger |
-| Small hamburger | `(1544, 324, 43, 60)` | Hamburger |
-| Large left navigation background | `(556, 745, 84, 84)` | Background only |
-| Small left navigation button | `(1856, 4, 60, 60)` | Background plus arrow |
+| Patcher (`mhfu_patch/`, `ui/`, `patches/mhfu-ios.json`, `tools/`, `tests/`) | Patch the decrypted Monster Hunter Freedom Unite iOS 1.00.11 IPA in the browser or CLI: safe area/HUD, MFi controllers, iPhone profiles, **native iPad Air (M2)** profile | Original patcher by Fairuzzzzz. iPad work (Phases 11–15-A) is production-validated on iPad Air M2. See [README](../README.md) and [phases](phases/) |
+| Online Guild crash workaround (Phase 15-A) | One NOP skipping a background-thread Lobi `addSubview:` | Room selection opens; online play still fails with a communication error. [Report](phases/research-phase15-online-guild-crash.md) |
+| Multiplayer research (`multiplayer/`) | Make native iOS MHFU interoperate with PSP MHFU in PPSSPP via the PRO ad hoc server | Research plus the standalone C++17 engine **MHNet**; no game integration yet. [Index](../multiplayer/README.md) |
 
-The larger/smaller variants are presumed iPad/iPhone assets, respectively; device selection is not verified. Hamburger size ratios are about 2.37×; navigation variants are 1.4× and differ in composition.
+**Ultimate multiplayer goal:** native iOS/iPadOS MHFU and PSP MHFU (PPSSPP) share a Gathering Hall and quests through PPSSPP's PRO server, with a future native bridge replacing GameKit at the game-facing networking facade.
 
-### 4.2 Runtime-confirmed hamburger atlas record: 527
+## 2. Architecture decisions to preserve
 
-| Index | Unslid record address | Atlas rectangle | Predicted pixels (4×) | Flags | Key |
-|---:|---|---|---|---|---:|
-| 527 (`0x20F`) | `0x10072F9B0` | `(221,147,27,38)` | `(884,588,108,152)` | `0x8004` | 11 |
-| 564 (`0x234`) | `0x10072FB6C` | `(138,185,23,23)` | `(552,740,92,92)` | `0x8004` | 11 |
+Canonical: [MHNET_ARCHITECTURE.md](../multiplayer/docs/MHNET_ARCHITECTURE.md), [IMPLEMENTATION_PLAN.md](../multiplayer/docs/IMPLEMENTATION_PLAN.md).
 
-Both records use sub-index 4. Under a proposed 4× mapping, both rectangles contain the measured artwork with plausible margins. Record 564 is historically runtime-confirmed as moving the navigation background, and its archived six fields match the current Ghidra bytes. Record 527 is runtime-confirmed to draw the hamburger by a reversible X-register modification. The 4× mapping and key 11 → `cock.tmh` → sub-index 4 → `cock-5` crosswalk are strongly suggested, not independently established.
+- PPSSPP is used unmodified in legacy **direct P2P, port offset 0** mode, with no relay or ENet. Control is PRO TCP 27312; lobby PDP is UDP 10000; gameplay PDP is 20001; PTP uses 20000 + game participant index.
+- The **platform-neutral core** (`multiplayer/mhnet/src`) owns no sockets. Real sockets live only in separate POSIX owners (`control_socket.cpp`, `tools/pdp_capture.cpp`).
+- **Lobby translation is required.** PSP uses a 20-byte header with MAC[6]; native uses a 30-byte header with peer[16]. Only allowlisted schemas are translated: 17 rows are supported and 21 are rejected. Never pass unknown bodies through opaquely.
+- **Identity:** the reversible native alias is 12 lowercase hex characters plus 4 NULs, backed by an explicit registry. Broadcast is FF×6 on PSP and the twelve-X sentinel natively.
+- **Rooms:** an explicit Q/A selector for rooms 00–23 (`MHP2Q0nn` / `MHP2A0nn`, product ULUS10391). Native HR/room codes are not mapped onto rooms.
+- **Participants:** game-supplied participant indices are preserved and never derived from discovery order.
+- **Sequence and acknowledgements:** sequence prefixes are preserved, not renumbered. No invented ACKs: LOGIN_SENT ≠ responsive, and only a BSSID proves a join.
+- **Resource safety:** generation and incarnation tokens, exactly one close per resource, ambiguous closes never retried, data plane disabled by default.
 
-The bounded Ghidra search of indices 527–610 with flags `0x8004` and key 11 returned only 527 and 564 for the four measured targets; no smaller variant matched. Zero direct references to record 527 were reported; dynamic indexing remains possible. Former candidates 204/205/208/209 and the old 8× fit are not priorities.
+## 3. Verified evidence (externally observed by the user)
 
-### 4.3 Static analysis progress
-
-A standalone Ghidra 12.2 project on Intel macOS imported the baseline executable with matching SHA-256. The decompiled texture-selection and indexed-rendering functions corroborate the record structure and separate source/destination geometry. No source-coordinate scaling was observed in the inspected packing helpers. Analysis reported Objective-C analyzer errors and missing native GNU demangler components; the full warning list was truncated. See [technical-reference.md](technical-reference.md) for details.
-
-### 4.4 Successful upstream geometry relocation
-
-Runtime relocation succeeded across menu cycles. Later rightward tests reached the edge: +50 was too far, +42 reached the edge, and +35 was preferred provisionally. At +35, A/B/C were `(2303,169,81,129)` before hitbox expansion. Expanded C was verified at `(2239,169,145,129)` (bounds 2239,169–2384,298). Ordinary taps remained intermittent; a sustained press (~2 seconds, user estimate) could open the menu, and holding another finger first could make a subsequent hamburger tap respond immediately. Original baseline responsiveness, final alignment/clipping, exclusive hitbox behavior and restart persistence remain unverified.
-
-The compact layout record (64 bytes) selects geometry index 1 (128-byte records); descriptor initialization creates 112-byte runtime records. The active array pointer at `Cockpit + 0x12E8` changes across menu transitions. Direct rectangle A edits move graphics only and are lost when the array is replaced. The upstream field is `geometry[1] + 0x10`, Float32, at session address `0x106504870` (`-51.0` = `0xC24C0000`; test `-426.0` = `0xC3D50000`). See technical reference for evidence and restoration. This address is session-specific, not a file offset.
-
-See [latest runtime/input investigation](phases/research-phase8-hamburger-input.md) for the full experiment record.
-
-## 5. Confirmed Cockpit and Input Findings
-
-### Cockpit singleton
-
-The singleton symbol is:
-
-`Singleton<Cockpit>::objectPtr`
-
-Unslid address:
-
-`0x100732FC0`
-
-Runtime address:
-
-`0x100732FC0 + ASLR slide`
-
-The pointer value gives the active Cockpit object.
-
-### Input-region array
-
-The Cockpit input-region array begins at:
-
-`Cockpit + 0x2D70`
-
-Records occupy 20 bytes each.
-
-The rectangle fields are:
-
-| Offset | Type | Meaning |
+| Stage | Result | Canonical record |
 |---|---|---|
-| `+0x00` | int16 | X |
-| `+0x02` | int16 | Y |
-| `+0x04` | uint16 | Width |
-| `+0x06` | uint16 | Height |
+| 4B.1 | Real TCP control socket, loopback (20 repeated runs) | [STAGE4B_CONTROL_IO.md](../multiplayer/docs/STAGE4B_CONTROL_IO.md) |
+| 4B.2 | PRO registration against owned PPSSPP 1.20.4 (127.0.0.2 → 127.0.0.1:27312), including same-process reconnect with a **1000 ms delay. That delay is an observed workaround, not a protocol requirement**; immediate reconnect gets ECONNRESET | [STAGE4B_PRO_EXPERIMENT.md](../multiplayer/docs/STAGE4B_PRO_EXPERIMENT.md) |
+| 4B.3 | Two-way peer discovery in MHP2Q023, game-facing peer enumeration in PPSSPP, voluntary departure | [STAGE4B_PEER_EXPERIMENT.md](../multiplayer/docs/STAGE4B_PEER_EXPERIMENT.md) |
+| 4B.4.1 | Manual macOS run: 15/15 CTests, 1.12 s, actual TCP and UDP loopback | [STAGE4B_PDP_EXPERIMENT.md](../multiplayer/docs/STAGE4B_PDP_EXPERIMENT.md) |
+| 4B.4.2 | Receive-only capture: 16 complete PSP lobby datagrams (8 × 0x6101, 4 × 0x6402, 4 × 0x6003; 1880 B), zero rejections, confirmed closure | Same, plus [STAGE4B_LOBBY_SCHEMAS.md](../multiplayer/docs/STAGE4B_LOBBY_SCHEMAS.md) |
 
-### Confirmed left navigation arrow
+Not established: outbound PDP, real PTP, translation delivery, native integration, character visibility and gameplay.
 
-Entry 46 is the left navigation arrow's hitbox:
+## 4. Current checkpoint: Stage 4B.4.3
 
-`Cockpit + 0x3108`
+[STAGE4B_LOBBY_SCHEMAS.md](../multiplayer/docs/STAGE4B_LOBBY_SCHEMAS.md) records the corpus validation, runtime framing and PSP/native field correspondence. In short:
 
-Original rectangle:
+- **0x6003:** supported HEADER_ONLY reference case; runtime framing confirmed.
+- **0x6402 (D + X):** containers are identical. The X block header is 12 bytes on PSP vs 20 natively. The observed type 10 uses an identical 16-byte slot, which makes it a **conditional** future candidate. It is blocked on descriptor equivalence and on the game-side consumer.
+- **0x6101 (minidata):** **not ready**. The containers are 160 vs 186 bytes, native caps game data at 0x82, and the lobby-owned tail is unknown.
+- No schema has been activated, and the working tree still holds the **uncommitted** Stage 4B.3.1 + 4B.4.1 code and doc changes plus the 4B.4.3 docs.
 
-`(1809, 109, 102, 76)`
+## 5. Next recommended checkpoint: Stage 4B.4.4 (offline/static)
 
-Changing X from `1809` to `1209` successfully moved its functional touch area 600 game-coordinate units left.
+1. Trace the native self-descriptor writer (`0x1007558DC`) vs PSP `0x088B0B14`.
+2. Trace the game consumers of lobby event 9 / X type 10 on both builds.
+3. Find the PSP minidata size limit and the lobby-tail writer.
 
-This was verified experimentally in two separate debugging sessions.
+Then, only with approval, add a disabled-by-default 0x6402/type-10 schema with golden fixtures from the local corpus.
 
-Its graphics did not move automatically.
+## 6. Unresolved problems
 
-**The left arrow is a reference control, not the hamburger icon.**
+- 18 UNKNOWN lobby schemas, including descriptor and minidata blobs. Room entry and shared-hall flow are not established.
+- Participant order/authority, and the native descriptor/task state.
+- Native ABI, threading and Game Center/Lobi dependencies for a bridge. No hooks exist.
+- Quest, movement and player schemas.
+- The immediate-reconnect root cause. The installed 1.20.4 build has not been proven identical to pinned PPSSPP revision `454387f4…`.
 
-### Rendering findings
+## 7. Working rules for agents
 
-An earlier menu-renderer experiment moved menu visuals by changing a resolved X coordinate from `1821` to `1221`.
+- **Every live step needs the user's explicit go-ahead.** This covers networking, PPSSPP or game launch, device work, hooks and production patch changes. The user runs live experiments manually and reports the results.
+- **Never commit or push without being asked.** Avoid destructive git operations and preserve uncommitted work.
+- **Gitignored data:** proprietary binaries, raw captures and game-derived payloads stay under ignored `multiplayer/local/`. Docs record structure and hashes, not raw bodies.
+- **Schemas:** do not activate new schemas or bypass the fail-closed data plane without approval.
+- **Evidence labels:** use the project's labels (CONFIRMED / INFERRED / VERIFIED / UNKNOWN / PROPOSED). Sandbox EPERM skips are not socket verification.
+- **Doc updates:** update the canonical document plus the checkpoint banners. Do not add parallel summaries.
 
-The touch regions remained unchanged.
+## 8. Local environment
 
-A lower-level atlas-564 modification moved only the left navigation arrow's circular background, not the hamburger.
-
-These findings establish that relevant visual and input positions can be controlled independently.
-
-These historical experiments did not establish the hamburger path; the later record-527 experiment did.
-
-## 6. Hamburger State Investigation
-
-Phase 7 established the following UI behavior:
-
-- The hamburger is visible when the menu is closed.
-- Opening the menu hides it.
-- A separate lower-right close button dismisses the menu.
-- Closing the menu restores the hamburger.
-
-The Cockpit field at `+0x11B4` changes reproducibly:
-
-| Menu state | Value |
-|---|---:|
-| Closed | 0 |
-| Open | 256 |
-| Closed again | 0 |
-
-A watchpoint caught this change inside the function at unslid address:
-
-`0x10037DBB0`
-
-The relevant instruction writes to `Cockpit + 0x11B5`, causing the observed four-byte value to become `256`.
-
-The function also updates other menu-related state.
-
-This is a **confirmed menu-opening transition**, not a confirmed hamburger hitbox or rendering routine.
-
-It may be useful for comparing draw behavior between the hamburger-visible and menu-open states.
-
-## 7. Important Debugging Procedure
-
-The installed game can be launched suspended before initialization:
-
-```bash
-xcrun devicectl device process launch \
-  --device <DEVICE_ID> \
-  --start-stopped \
-  jp.co.capcom.mhp2g
-```
-
-Then locate the PID:
-
-```bash
-xcrun devicectl device info processes \
-  --device <DEVICE_ID>
-```
-
-Start LLDB:
-
-```bash
-xcrun lldb
-```
-
-Attach:
-
-```lldb
-device select <DEVICE_ID>
-device process attach -p <PID>
-```
-
-A successful suspended attachment previously stopped at `dyld::_dyld_start`.
-
-Determine the current slide with:
-
-```lldb
-image list -o -f
-```
-
-Never reuse runtime pointers or ASLR slides from earlier processes.
-
-## 8. Remaining Technical Questions
-
-- Does the unmodified game exhibit the same touch delay without LLDB?
-- Is +35 the final desired X offset, preserving original size, Y and partial clipping?
-- Does the original hitbox stop responding, and are unrelated controls unaffected?
-- Where is geometry record 1 backed or initialized, and is it shared with other controls?
-- What causes delayed input? Touch-end rejection is confirmed, but its role in normal running is not established.
-- Resource key 11/sub-index 4 mapping and 4× source mapping remain independently unverified.
-
-## 9. Recommended Research Direction
-
-Fully quit and relaunch MHFU without LLDB; test the original hamburger with ordinary taps. Detach/quit was requested but completion and clean relaunch have not been reported. If baseline is responsive, attach afresh, refresh PID/slide/pointers, apply only the shared geometry X offset (+35 as a starting point), regenerate the layout and retest. Add hitbox changes only if necessary. If baseline is already delayed, investigate input delivery separately. Preserve baseline IPA and saves; no permanent patch yet.
-
-## 10. Instructions for Future Sessions
-
-When continuing FUPatch4iPad:
-
-1. Read this document for the objective and project status.
-2. Read `research.md` for the most recent concise findings.
-3. Consult `technical-reference.md` for evidence and function addresses.
-4. Read individual phase reports only when their experimental details are needed.
-5. Preserve the distinction between confirmed findings, hypotheses, and excluded candidates.
-6. Prioritize the hamburger icon, not the previously studied navigation arrow.
-7. Use one or two targeted LLDB commands at a time and inspect their output.
-8. Recalculate all runtime addresses after restarting the application.
-9. Avoid unnecessary changes to the baseline IPA or save data.
-10. Update the current research summary and this handoff after significant milestones.
-
-The research reports contain historical observations. An older report describing an experiment as pending does not invalidate a later report that confirms it.
-
-Likewise, the current research summary should not be treated as evidence that a candidate rendering or hitbox path has been experimentally verified.
-
-## 11. Resume Prompt
-
-Continue FUPatch4iPad using `docs/PROJECT_HANDOFF.md`, `docs/research.md`, and `docs/technical-reference.md`. The objective remains right-edge placement with original size, Y, partial clipping and aligned touch region, persistent across launches.
-
-Runtime relocation succeeded across menu cycles. Later rightward tests reached the edge: +50 was too far, +42 reached the edge, and +35 was preferred provisionally. At +35, A/B/C were `(2303,169,81,129)` before hitbox expansion. Expanded C was verified at `(2239,169,145,129)` (bounds 2239,169–2384,298). Ordinary taps remained intermittent; a sustained press (~2 seconds, user estimate) could open the menu, and holding another finger first could make a subsequent hamburger tap respond immediately. Original baseline responsiveness, final alignment/clipping, exclusive hitbox behavior and restart persistence remain unverified.
-
-Fully quit and relaunch MHFU without LLDB; test the original hamburger with ordinary taps. Detach/quit was requested but completion and clean relaunch have not been reported. If baseline is responsive, attach afresh, refresh PID/slide/pointers, apply only the shared geometry X offset (+35 as a starting point), regenerate the layout and retest. Add hitbox changes only if necessary. If baseline is already delayed, investigate input delivery separately. Preserve baseline IPA and saves; no permanent patch yet.
-
-## 12. Completion Criteria
-
-The project is complete only when the relocated hamburger:
-
-- Renders at the intended horizontal position.
-- Retains its original size, Y position, and partial clipping.
-- Has a correctly aligned functional touch area.
-- Behaves correctly across relevant application states.
-- Survives application restarts.
-- Can be reproduced through documented patch steps.
-- Does not require modifying the immutable baseline IPA or game saves.
-
-**Current status:** Right-edge runtime proof of concept; touch responsiveness unresolved; clean baseline restart next; permanent patch pending.
+| Item | Location |
+|---|---|
+| Repository | `/Users/kolynlin/Code/FUPatch4iPad` |
+| MHNet build | `cmake -S multiplayer/mhnet -B multiplayer/local/build/mhnet && cmake --build multiplayer/local/build/mhnet && ctest --test-dir multiplayer/local/build/mhnet` |
+| Probe | `multiplayer/local/build/mhnet/mhnet_pro_probe --help` (opt-in `--execute`; `--dry-run` opens no sockets) |
+| Owned PPSSPP | `/Applications/PPSSPPSDL.app` 1.20.4, PRO server 127.0.0.1:27312; MHNet uses alias 127.0.0.2 |
+| Ghidra | `~/Code/ghidra_12.2_PUBLIC` (JDK `~/Code/jdk-25.0.5.1+2`); projects `multiplayer/local/stage3a/ghidra-project` (native) and `multiplayer/local/stage3c/project` (PSP); run headless read-only |
+| RE exports | `multiplayer/local/stage3{a,b,c,d}/`, `multiplayer/local/stage4b43/` |
+| Capture logs | `~/Desktop/mhnet-pdp-capture.txt`, `~/Desktop/ppsspp-pdp-debug.txt`; corpus in `multiplayer/local/stage4b43/corpus/` |
+| Executables | Native common baseline SHA-256 `25ff0f7e…`; iPad production `6d7bab90…`; PSP `multiplayer/local/psp/EBOOT.*` (ULUS10391) |

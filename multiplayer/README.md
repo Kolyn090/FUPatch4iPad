@@ -1,5 +1,7 @@
 # PPSSPP multiplayer research
 
+**Current checkpoint:** [Stage 4B.4.3 offline lobby schema research](docs/STAGE4B_LOBBY_SCHEMAS.md) is complete for the three keys observed at runtime; no new schema is enabled. [Stage 4B.4.2 actual receive-only capture](docs/STAGE4B_PDP_EXPERIMENT.md#completed-stage-4b42-manual-capture) is externally VERIFIED (16 complete PSP lobby datagrams from the expected PPSSPP peer, zero rejections). [Stage 4B.3](docs/STAGE4B_PEER_EXPERIMENT.md#completed-external-stage-4b32-validation) reciprocal discovery and departure remain VERIFIED. No outbound game data, translation delivery, character visibility or gameplay compatibility is established. Agent handoff: [PROJECT_HANDOFF.md](../docs/PROJECT_HANDOFF.md).
+
 This directory contains source-based analysis of the imported PPSSPP revision **454387f4a924164475cdc289d389fe8e4373039f**, Stage 3A/B native ARM64 analysis, Stage 3C PSP MHFU executable comparison and Stage 3D translation/implementation contracts. The project is investigating native MHFU iOS/iPadOS interoperability. The restricted standalone TCP control owner has completed Stage 4B.1 loopback validation and Stage 4B.2 actual PRO control-plane validation, including externally observed successful delayed same-process reconnection. Native MHFU-to-PPSSPP gameplay interoperability remains unverified.
 
 ## Read the analysis
@@ -28,6 +30,9 @@ This directory contains source-based analysis of the imported PPSSPP revision **
 | Standalone MHNet readiness and acceptance | [Architecture](docs/MHNET_ARCHITECTURE.md), [interface](docs/MHNET_INTERFACE.md), [transport](docs/TRANSPORT_ADAPTATION.md), [test specification](docs/TEST_SPECIFICATION.md), [implementation plan](docs/IMPLEMENTATION_PLAN.md) |
 | Implemented offline session, codecs, virtual-network integration and tests | [MHNet build/API/coverage](mhnet/README.md) |
 | Standalone PRO diagnostic client and owned-server manual experiment | [Stage 4B.2 completed control-plane validation](docs/STAGE4B_PRO_EXPERIMENT.md#completed-control-plane-validation) |
+| Reciprocal peer discovery and departure completed | [Stage 4B.3 runtime evidence](docs/STAGE4B_PEER_EXPERIMENT.md#completed-external-stage-4b32-validation) |
+| Receive-only PDP diagnostics and completed actual capture | [Stage 4B.4.1/4B.4.2 guide and results](docs/STAGE4B_PDP_EXPERIMENT.md) |
+| Runtime-driven lobby schema research (0x6101, 0x6402, 0x6003) | [Stage 4B.4.3 report](docs/STAGE4B_LOBBY_SCHEMAS.md) |
 | TCP owner interface, loopback restriction and validation gate | [Stage 4B.1 control I/O](docs/STAGE4B_CONTROL_IO.md) |
 | Controlled local-network readiness and missing real-I/O work | [Stage 4B readiness](docs/STAGE4B_READINESS.md) |
 | Findings, protocol differences, next steps | [Findings](docs/FINDINGS.md), [comparison](docs/PROTOCOL_COMPARISON.md), [roadmap](docs/ROADMAP.md) |
@@ -151,3 +156,17 @@ The user reports four successful real PRO control-registration sessions from127.
 **Stage 4B.2 COMPLETE within its documented control-plane scope.** The user reports successful two-cycle same-process PRO execution against owned PPSSPP1.20.4,127.0.0.2 →127.0.0.1:27312, ULUS10391/MHP2Q000. Configured/actual wait and observed inter-cycle interval were1000ms. Both cycles receive scan/BSSID responses, observeMHP2Q023, transmit one heartbeat, collect4/4 outcomes and finishOK/errno0; source ports59247/59254 and cumulative descriptors2 opened/2 close calls/2 confirmed closes. [Final evidence](docs/STAGE4B_PRO_EXPERIMENT.md#completed-control-plane-validation) preserves prior experiments and separate sandbox sanitizer limits.
 
 Immediate reconnect remains a known limitation.1000ms is the tested local reconnect policy, not a universal protocol requirement; success strengthens the cleanup-timing hypothesis without establishing the original rejection mechanism. **Stage 4B.3 CONDITIONALLY READY** for a separately authorized shared-group peer discovery experiment with an identified owned peer. No shared-peer/native/PDP/PTP/gameplay compatibility is claimed. This update changes documentation only; no networking, implementation, test rerun, commit or push.
+
+## Stage 4B.3.1 outcome
+
+Expected-peer diagnostics and deterministic coverage are complete. The opt-in probe checks the exact scanned group and one current active nonlocal MAC+IPv4 record, reports complete roster changes and final membership, and preserves separate departure/cleanup results. Existing core and fail-closed data plane are unchanged. [Test evidence](docs/TEST_SPECIFICATION.md#stage-4b31-shared-peer-diagnostic-coverage) remains separate from prior actual Stage 4B.2 control registration. [Stage 4B.3.2 shared-peer execution](docs/STAGE4B_PEER_EXPERIMENT.md) is CONDITIONALLY READY only under separate authorization after reconfirming candidates, independent PPSSPP-side observations and server isolation. No runtime peer discovery or gameplay compatibility is claimed.
+
+## Stage 4B.4 outcome
+
+**Stage 4B.4.1** receive-only diagnostics passed the user's manual macOS regression run: 15/15 CTest entries in 1.12 s, including actual TCP and UDP loopback. **Stage 4B.4.2** actual capture against owned PPSSPP 1.20.4 (direct P2P, offset 0, MHP2Q023) received 16 complete current-member datagrams (8 × 0x6101, 4 × 0x6402, 4 × 0x6003; 1880 bytes) with confirmed closure. The logs were re-verified offline. **Stage 4B.4.3** confirmed the runtime framing against the static PSP lobby model and produced PSP/native field correspondence for the three keys:
+
+- 0x6003 is the supported reference case.
+- 0x6402 type 10 is a conditional future candidate, blocked on descriptor equivalence and the game consumer.
+- 0x6101 minidata is not ready (container 160 vs 186 bytes, lobby-owned tail unknown).
+
+[Details](docs/STAGE4B_LOBBY_SCHEMAS.md). This was offline research and documentation only: no executable, schema, native or production change, and no networking by the agent.

@@ -1,5 +1,9 @@
 # Research roadmap
 
+**Current checkpoint:** [Stage 4B.4.3 offline lobby schema research](STAGE4B_LOBBY_SCHEMAS.md) is complete for the three observed keys (0x6101, 0x6402, 0x6003); no schema was activated. [Stage 4B.4.2 actual receive-only capture](STAGE4B_PDP_EXPERIMENT.md#completed-stage-4b42-manual-capture) is externally VERIFIED: 16 complete current-member PSP lobby datagrams, 1880 bytes, zero rejections, confirmed TCP/UDP closure. Stage 4B.4.1 receive diagnostics passed the user's manual macOS run (15/15 CTest entries, real TCP and UDP loopback included). [Stage 4B.3](STAGE4B_PEER_EXPERIMENT.md#completed-external-stage-4b32-validation) control-plane discovery and departure remain VERIFIED. No outbound PDP, real PTP, translation delivery, native integration or gameplay is established. Earlier gates/results below describe their historical checkpoints.
+
+**Historical Stage 4B.3.1 checkpoint: diagnostic implementation and offline verification complete.** Stage 4B.2 actual control-plane validation remains complete; Stage 4B.3.2 shared-peer execution is CONDITIONALLY READY only with separate authorization, independently reconfirmed peer/group and verified isolation. No live shared-peer experiment has run. See the [peer experiment guide](STAGE4B_PEER_EXPERIMENT.md); earlier checkpoint statements and counts below are historical.
+
 All steps below are **INFERRED** proposed work. This documentation task implements none of them.
 
 This original roadmap and the Stage 2 experiment design are retained as history. Stage 2 completed the selected direct-P2P source closure; Stage 3A subsequently completed focused static native discovery. Updated status and remaining gates follow in [Stage 3A outcome and next gate](#stage-3a-outcome-and-next-gate).
@@ -183,3 +187,23 @@ See [reconnection evidence and exact manual command](STAGE4B_PRO_EXPERIMENT.md#r
 Stage 4B.2 control-plane validation is COMPLETE: the actual owned PPSSPP1.20.4 server accepted both delayed same-process cycles from127.0.0.2, with valid scan/BSSID/heartbeat/leave,4/4 outcomes per cycle,OK/errno0 and2 opened/closed/confirmed descriptors. Configured/actual wait and observed inter-cycle interval were1000ms; source ports59247/59254 and scan groupMHP2Q023 are recorded in the experiment guide. Immediate reconnect remains a known limitation; the tested1000ms policy strengthens but does not prove server-cleanup timing as the cause and is not a universal protocol requirement. Stage 4B.3 is CONDITIONALLY READY for separately authorized shared-group peer discovery with an identified owned peer and independent observations. No Stage 4B.3 experiment, implementation, networking, commit or push occurs here; native/PDP/PTP/gameplay gates remain unchanged.
 
 See [final manual validation](STAGE4B_PRO_EXPERIMENT.md#completed-control-plane-validation) and the [next experiment gate](STAGE4B_PRO_EXPERIMENT.md#next-experiment-gate); earlier sections retain their historical checkpoint results.
+
+## Stage 4B.3.1 offline diagnostics complete
+
+The opt-in probe now requires exact existing-group evidence and one active nonlocal expected MAC+IPv4 record through the final bounded observation, with full roster diagnostics and preserved failure/departure/cleanup accounting. Existing Session/core ownership is unchanged. [Coverage](TEST_SPECIFICATION.md#stage-4b31-shared-peer-diagnostic-coverage) is offline; it does not establish actual shared-peer discovery. **Stage 4B.3.2 remains CONDITIONALLY READY** only for separately authorized shared-group verification after reconfirmed candidates, independent PPSSPP-side observation and verified server isolation. [Proposed procedure](STAGE4B_PEER_EXPERIMENT.md). No live run, real PDP/PTP, native hook or gameplay work occurred.
+
+## Stage 4B.3 complete; Stage 4B.4.1 receive-only diagnostics
+
+[Stage 4B.3](STAGE4B_PEER_EXPERIMENT.md#completed-external-stage-4b32-validation) now has independent actual discovery, game-facing enumeration, voluntary departure and cleanup evidence. It does not establish character visibility, game payload delivery or arbitrary reconnect behavior. Stage 4B.4.1 implements/offline-tests bounded UDP receive diagnostics with early exclusive bind, membership safeguards, raw retention/limits and no sends/native delivery. [Stage 4B.4.2 capture](STAGE4B_PDP_EXPERIMENT.md) is CONDITIONALLY READY only after separate authorization and verified installed ports/settings/isolation. PTP, outbound PDP, application/native integration and gameplay remain future gates.
+
+## Stage 4B.4.2 capture and Stage 4B.4.3 schema research complete
+
+[Stage 4B.4.2](STAGE4B_PDP_EXPERIMENT.md#completed-stage-4b42-manual-capture) received real PSP lobby datagrams receive-only from owned PPSSPP. [Stage 4B.4.3](STAGE4B_LOBBY_SCHEMAS.md) validated the 16-packet corpus, confirmed the runtime framing (sequence prefix as a byte offset, shared transaction counter, repeat byte as transmit count, unsequenced 0x6402) and compared the PSP and native code for 0x6101, 0x6402 and 0x6003. No schema was activated.
+
+Recommended next checkpoint, **Stage 4B.4.4 (offline/static):**
+
+1. Trace the native self-descriptor writer (`0x1007558DC`) against PSP `0x088B0B14`.
+2. Trace the game consumers of lobby event 9 / X type 10 on both builds.
+3. Locate the PSP minidata size limit and the lobby-owned minidata tail writer.
+
+A disabled-by-default 0x6402/type-10 schema is a later, separately approved step that depends on those results. A larger capture that includes lobby actions needs separate authorization. Outbound PDP, real PTP, native integration, shared hall and gameplay gates are unchanged.

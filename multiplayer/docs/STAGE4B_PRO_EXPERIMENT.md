@@ -1,5 +1,9 @@
 # Stage 4B.2 — validated standalone PRO control client
 
+**Current checkpoint:** [Stage 4B.4.3 offline lobby schema research](STAGE4B_LOBBY_SCHEMAS.md) is complete for the three observed keys (0x6101, 0x6402, 0x6003); no schema was activated. [Stage 4B.4.2 actual receive-only capture](STAGE4B_PDP_EXPERIMENT.md#completed-stage-4b42-manual-capture) is externally VERIFIED: 16 complete current-member PSP lobby datagrams, 1880 bytes, zero rejections, confirmed TCP/UDP closure. Stage 4B.4.1 receive diagnostics passed the user's manual macOS run (15/15 CTest entries, real TCP and UDP loopback included). [Stage 4B.3](STAGE4B_PEER_EXPERIMENT.md#completed-external-stage-4b32-validation) control-plane discovery and departure remain VERIFIED. No outbound PDP, real PTP, translation delivery, native integration or gameplay is established. Earlier gates/results below describe their historical checkpoints.
+
+**Historical Stage 4B.3.1 checkpoint:** Stage 4B.2 remains COMPLETE. [Stage 4B.3.1](STAGE4B_PEER_EXPERIMENT.md) now implements/offline-tests opt-in expected-peer verification and full updated roster diagnostics. Its live Stage 4B.3.2 procedure still requires separate authorization. Historical experiments, measurements and audit findings below are preserved; no actual shared-peer verification has been performed.
+
 **Stage 4B.2 COMPLETE within its documented control-plane scope.** The user reports successful [delayed same-process reconnection](#completed-control-plane-validation) against the owned PPSSPP1.20.4 PRO server: both cycles complete with a tested1000ms wait, valid scan/join responses, heartbeat and confirmed cleanup. Immediate reconnect remains a known limitation;1000ms is the tested policy for this configuration, not a universal protocol requirement. **Stage 4B.3 is CONDITIONALLY READY** for a separately authorized [shared-group peer discovery experiment](#next-experiment-gate).
 
 Prior source-binding failures, single-session successes, immediate reconnect failure, static review and deterministic results remain historical evidence below. Codex performs no implementation or networking during this documentation update. Destination127.0.0.1, source127.0.0.2 and the fail-closed data plane remain unchanged; this completion does not establish native/gameplay interoperability.
@@ -189,11 +193,13 @@ Completion covers verified TCP/local source, LOGIN progression, valid scan compl
 
 **Stage 4B.3 CONDITIONALLY READY — shared-group peer discovery only, subject to separate explicit authorization.** The completed Stage 4B.2 experiment does not establish discovery of an actual expected remote peer.
 
-### Existing probe output and acceptance gap
+### Historical Stage 4B.2 probe output and acceptance gap
 
-Source review confirms that [the initial active roster](../mhnet/tools/pro_probe.cpp#L153-L158) already prints peer MAC, IPv4, nickname and local flag after backend join. [SessionMembershipChange output](../mhnet/tools/pro_probe.cpp#L246) already reports subsequent membership changes, but prints only MAC and active/removed state, not a complete updated peer/roster description with IPv4/name/local details. No new implementation is required to document those existing outputs, and no instrumentation is added in this audit.
+This subsection records the pre-4B.3.1 audit. The [current opt-in criteria](STAGE4B_PEER_EXPERIMENT.md#probe-options-and-acceptance-rules) supersede its diagnostic limitations; legacy mode still does not require an expected peer.
 
-The current [join success criteria](../mhnet/tools/pro_probe.cpp#L153-L156) require backend membership/BSSID, **not a particular remote peer**. Therefore exit0, BSSID, an active local entry or a completed scan cannot by themselves pass a Stage 4B.3 shared-peer experiment. A late change line alone also does not supply every updated peer detail.
+At that audit, source review confirmed that the initial active roster printed peer MAC, IPv4, nickname and local flag after backend join. SessionMembershipChange output reported subsequent membership changes with only MAC and active/removed state, without a complete updated peer/roster description. That documentation-only audit added no instrumentation; Stage 4B.3.1 subsequently adds the complete diagnostic output.
+
+Legacy join success criteria still require backend membership/BSSID, **not a particular remote peer**. Therefore exit0, BSSID, an active local entry or a completed scan cannot by themselves pass a Stage 4B.3 shared-peer experiment. A late change line alone also does not supply every updated peer detail.
 
 ### Required preconditions and manual evidence
 

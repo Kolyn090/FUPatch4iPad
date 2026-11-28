@@ -1,5 +1,9 @@
 # Stage 3D MHNet architecture and ownership
 
+**Current checkpoint:** [Stage 4B.4.3 offline lobby schema research](STAGE4B_LOBBY_SCHEMAS.md) is complete for the three observed keys (0x6101, 0x6402, 0x6003); no schema was activated. [Stage 4B.4.2 actual receive-only capture](STAGE4B_PDP_EXPERIMENT.md#completed-stage-4b42-manual-capture) is externally VERIFIED: 16 complete current-member PSP lobby datagrams, 1880 bytes, zero rejections, confirmed TCP/UDP closure. Stage 4B.4.1 receive diagnostics passed the user's manual macOS run (15/15 CTest entries, real TCP and UDP loopback included). [Stage 4B.3](STAGE4B_PEER_EXPERIMENT.md#completed-external-stage-4b32-validation) control-plane discovery and departure remain VERIFIED. No outbound PDP, real PTP, translation delivery, native integration or gameplay is established. Earlier gates/results below describe their historical checkpoints.
+
+**Historical Stage 4B.3.1 implementation note:** The Stage 3D design below is historical. The [standalone core and control owner](../mhnet/README.md) are implemented, and Stage 4B.2 restricted control-plane operation has external manual validation. Stage 4B.3.1 adds probe-only expected-peer checks and complete roster diagnostics; it changes no core ownership or transport interface. [Live shared-peer verification](STAGE4B_PEER_EXPERIMENT.md) remains separately gated and unexecuted.
+
 All modules and policies here are **PROPOSED**. CONFIRMED binary/source contracts are linked rather than duplicated. No networking core, codec, hook or GUI is implemented. [Interface](MHNET_INTERFACE.md), [transport invariants](TRANSPORT_ADAPTATION.md), [implementation gates](IMPLEMENTATION_PLAN.md).
 
 ```mermaid
@@ -56,3 +60,15 @@ Stage 4A can implement offline identity/approved codec/room/control parser and f
 The production Lobi attachment workaround addresses a historical UIKit background-thread crash and made room selection accessible; it did not restore multiplayer. The research common baseline still has the original attachment call. Native tests must use an explicitly identified safe experimental/production-derived input and preserve prior patches; this stage neither creates nor runs one. GameKit authentication0x100456980/69B4 is separate from networking facades and from Lobi status. Replacing it requires a deliberate backend-availability contract and observed caller transitions, not unconditional success.
 
 Candidate integration is the higher C data/identity/roster/lifecycle coverage set, with an allowlisted application codec and coherent native room/session descriptor context. Exact hook locations, installation path, signing, runtime platform permissions, complete social gates and thread affinity remain later verification. No claim about current GameKit/Lobi service shutdown or an adequate full Gathering Hall translator follows from this architecture.
+
+## Stage 4B.3.1 diagnostic ownership
+
+The CLI owns only validated Options, a bounded cycle result and immutable copied observations. Existing ControlSocket remains the sole real TCP descriptor owner; Session and its registry remain the sole membership authority. A tool-only read-only predicate checks copied health/control/roster state against current connection, generation and incarnation. Event snapshots support complete diagnostics and transient-history reporting; they do not replace current-state acceptance. No second registry, parser, transport or participant assignment is added. All calls run on the existing single-thread probe loop, with bounded cancellation-aware runtime waits.
+
+The probe owns group eligibility and expected-peer experiment policy, including the non-atomic scan/join safeguard, final active observation and best-effort departure after verification failure. These are diagnostic policies, not original game or universal PRO behavior. Errors preserve primary verification independently of departure and cleanup. Core APIs, data-plane gating and dependency boundaries are unchanged; [manual runtime acceptance](STAGE4B_PEER_EXPERIMENT.md) remains unverified.
+
+## Stage 4B.4.1 receive-only diagnostic boundary
+
+The tool-only `PdpCapture` is the sole diagnostic UDP descriptor owner; ControlSocket remains the sole TCP owner and Session's PeerRegistry remains membership authority. The probe passes immutable current snapshots to the existing pure IPv4 resolver, with additional connection/generation/incarnation/local/active checks. No second registry or simulated-to-real backend is introduced. The small pure lobby layout inspector reuses codec checks but neither translates nor validates body semantics or delivers data.
+
+Capture opens before CONNECT, flushes uncertain queued datagrams on membership/active-roster changes, and closes on explicit budgets, invalidation, departure or cancellation. Raw observations are separate from member acceptance and structural inspection. The POSIX seam has no send operation; Session/native/data sends and PTP remain disabled. [Ownership, packet format and limits](STAGE4B_PDP_EXPERIMENT.md); no new dependency or worker.

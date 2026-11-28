@@ -1,4 +1,4 @@
-# MHNet standalone core and validated PRO control client — Stage 4B.2
+# MHNet standalone core and receive-only PDP diagnostics — Stage 4B.4.1
 
 Implemented: dependency-free C++17 values, identity/room/registry services, a 17-schema lobby codec, offline PRO control, simulated PDP/PTP, diagnostic framing, a single-owner session coordinator and a test-only multi-participant integration harness. CMake builds the platform-neutral static core and ten original test executables; supported POSIX builds also add a separate TCP control library and one test executable with scripted and loopback CTest entries. This is separate from the Python patcher and TypeScript GUI; no repository-wide build system or package dependency was added.
 
@@ -492,3 +492,21 @@ The user reports four successful actual control-registration sessions, an immedi
 **Stage 4B.2 COMPLETE; Stage 4B.3 CONDITIONALLY READY** for separately authorized shared-group peer discovery. The user reports two successful actual same-process cycles against PPSSPP1.20.4, server127.0.0.1:27312/source127.0.0.2, ULUS10391/MHP2Q000, with configured and actual wait1000ms and observed inter-cycle interval1000ms. Ports59247/59254; both receive SCAN_COMPLETE/CONNECT_BSSID, observeMHP2Q023, transmit one heartbeat, collect4/4 outcomes and finishOK/errno0. Final descriptors:2 opened,2 close calls,2 confirmed closes.
 
 Immediate reconnect remains a known failure. The tested `--cycles 2 --reconnect-delay-ms 1000` policy is specific evidence, not a universal protocol requirement; timing is supported but the original rejection mechanism is unconfirmed. [Full final evidence and next gate](../docs/STAGE4B_PRO_EXPERIMENT.md#completed-control-plane-validation) distinguish this manual normal-build PRO result from previous sandbox normal/ASan+UBSan tests (12 suites/450,800 checks, real loopback skipped) and earlier manual all13-suite success. No implementation, networking or tests were run in this documentation update; no commit/push. Data plane remains fail-closed and game synchronization unavailable.
+
+## Stage 4B.3.1 shared-peer verification diagnostics
+
+Offline implementation is complete; actual shared-peer discovery is unverified. Opt in with all three: `--require-existing-group --expect-peer-mac MAC --expect-peer-ip IPv4`, plus positive `--observe-ms`. The exact configured group must have one current scan BSSID before CONNECT; the joined BSSID must agree. One active nonlocal current-generation record must match both expected fields within the bounded deadline and remain active at the final observation. Pre/post-BSSID notifications use existing Session semantics. Initial, updated and final roster diagnostics include full escaped identity and lifetime context; transient loss and primary verification/departure/cleanup outcomes are separate. Legacy mode remains available, with unchanged control records and existing reconnect policy. No networking-core or wire change was needed.
+
+See [test results](../docs/TEST_SPECIFICATION.md#stage-4b31-shared-peer-diagnostic-coverage) and the [proposed manual command/prerequisites](../docs/STAGE4B_PEER_EXPERIMENT.md). **Stage 4B.3.2 requires separate explicit authorization**, reconfirmed owned remote/group, independent PPSSPP-side evidence and verified isolation of the wildcard-bound server. No live PRO connection or group join was performed for 4B.3.1. Real PDP/PTP, native integration, Gathering Hall and gameplay remain unverified; the data plane is disabled.
+
+## Stage 4B.4.1 receive-only PDP diagnostics
+
+[Actual Stage 4B.3 evidence](../docs/STAGE4B_PEER_EXPERIMENT.md#completed-external-stage-4b32-validation) verifies reciprocal peer discovery, game-facing enumeration, voluntary departure and cleanup; it does not verify character visibility or game payload delivery. The user also reported all13 manual CTests including TCP loopback passing in0.99 seconds. Preserve this normal-build evidence separately from restricted-environment sanitizer skips.
+
+The probe now offers explicit `--pdp-receive --pdp-port-offset 0` and packet/byte/time limits alongside existing shared verification. A tool-only nonblocking receiver binds127.0.0.2 before CONNECT, preserves raw bytes/source metadata, drains uncertain membership-boundary queues and accepts only complete size-bounded current-member observations. It reuses the existing pure IP resolver and a small read-only codec header/boundary inspector. Core TCP/Session/PDP/PTP ownership remains unchanged; UDP sends, native delivery and PTP stay disabled.
+
+[Capture guide and proposed manual command](../docs/STAGE4B_PDP_EXPERIMENT.md); [offline tests](../docs/TEST_SPECIFICATION.md#stage-4b41-receive-only-pdp-coverage). Stage 4B.4.2 requires separate authorization and verified current installed transport/port settings and isolation. No actual PPSSPP connection or game capture was attempted in this checkpoint.
+
+## Stage 4B.4.1 manual validation, 4B.4.2 capture and 4B.4.3 research
+
+The user's normal macOS build passed all 15 CTest entries (1.12 s), including actual TCP and UDP loopback. The opt-in probe then captured 16 complete PSP lobby datagrams from owned PPSSPP 1.20.4 with confirmed closure ([results](../docs/STAGE4B_PDP_EXPERIMENT.md#completed-stage-4b42-manual-capture)). Offline [schema research](../docs/STAGE4B_LOBBY_SCHEMAS.md) changed no code. The codec allowlist (17 schemas), the inspector and every fail-closed data path are unchanged.

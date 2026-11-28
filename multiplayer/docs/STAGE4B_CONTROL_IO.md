@@ -1,10 +1,14 @@
 # Stage 4B.1 — bounded TCP control owner
 
-## Current checkpoint — superseding project status
+**Current checkpoint:** [Stage 4B.4.3 offline lobby schema research](STAGE4B_LOBBY_SCHEMAS.md) is complete for the three observed keys (0x6101, 0x6402, 0x6003); no schema was activated. [Stage 4B.4.2 actual receive-only capture](STAGE4B_PDP_EXPERIMENT.md#completed-stage-4b42-manual-capture) is externally VERIFIED: 16 complete current-member PSP lobby datagrams, 1880 bytes, zero rejections, confirmed TCP/UDP closure. Stage 4B.4.1 receive diagnostics passed the user's manual macOS run (15/15 CTest entries, real TCP and UDP loopback included). [Stage 4B.3](STAGE4B_PEER_EXPERIMENT.md#completed-external-stage-4b32-validation) control-plane discovery and departure remain VERIFIED. No outbound PDP, real PTP, translation delivery, native integration or gameplay is established. Earlier gates/results below describe their historical checkpoints.
+
+## Historical Stage 4B.3.1 superseding project status
 
 **Stage 4B.2 is COMPLETE within its restricted PRO control-plane scope**, including the externally verified delayed same-process reconnection using the tested1000ms policy. See the [completed Stage 4B.2 validation](STAGE4B_PRO_EXPERIMENT.md#completed-control-plane-validation) for exact experimental evidence and limits. **Stage 4B.3 is CONDITIONALLY READY** only for a separately authorized shared-group peer discovery experiment under the [current prerequisites](STAGE4B_PRO_EXPERIMENT.md#next-experiment-gate).
 
 This document preserves historical Stage 4B.1 evidence, original authorization gates and time-specific Stage 4B.2 readiness statements below. Statements there that registration was unverified or Stage 4B.2 was conditional describe those checkpoints; they do not override the later completed control-plane validation. Historical authorization gates are preserved as history and do not authorize Stage 4B.3. Native integration, actual shared-peer discovery, real PDP/PTP, Gathering Hall and gameplay remain unverified.
+
+Stage 4B.3.1 subsequently completed [offline expected-peer diagnostics](STAGE4B_PEER_EXPERIMENT.md) without changing this owner. The live Stage 4B.3.2 shared-peer gate is still pending separate authorization and evidence.
 
 ## Historical Stage 4B.1 completion status and authorization gate
 

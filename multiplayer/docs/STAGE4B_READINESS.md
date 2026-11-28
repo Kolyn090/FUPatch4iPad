@@ -1,6 +1,12 @@
 # Stage 4B readiness
 
-## Current checkpoint — Stage 4B.2 complete within control-plane scope
+**Current checkpoint:** [Stage 4B.4.3 offline lobby schema research](STAGE4B_LOBBY_SCHEMAS.md) is complete for the three observed keys (0x6101, 0x6402, 0x6003); no schema was activated. [Stage 4B.4.2 actual receive-only capture](STAGE4B_PDP_EXPERIMENT.md#completed-stage-4b42-manual-capture) is externally VERIFIED: 16 complete current-member PSP lobby datagrams, 1880 bytes, zero rejections, confirmed TCP/UDP closure. Stage 4B.4.1 receive diagnostics passed the user's manual macOS run (15/15 CTest entries, real TCP and UDP loopback included). [Stage 4B.3](STAGE4B_PEER_EXPERIMENT.md#completed-external-stage-4b32-validation) control-plane discovery and departure remain VERIFIED. No outbound PDP, real PTP, translation delivery, native integration or gameplay is established. Earlier gates/results below describe their historical checkpoints.
+
+## Historical Stage 4B.3.1 diagnostic completion
+
+**Current checkpoint: Stage 4B.3.1 diagnostic implementation and offline verification complete.** Stage 4B.2 actual control-plane validation remains complete; Stage 4B.3.2 shared-peer execution is CONDITIONALLY READY only with separate authorization, independently reconfirmed peer/group and verified isolation. No live shared-peer experiment has run. See the [peer experiment guide](STAGE4B_PEER_EXPERIMENT.md); earlier checkpoint statements and counts below are historical.
+
+## Historical Stage 4B.2 completion and documentation audit
 
 **Stage 4B.1 COMPLETE; Stage 4B.2 COMPLETE; Stage 4B.3 CONDITIONALLY READY** for a separately authorized shared-group peer discovery experiment. [Final actual-server evidence](STAGE4B_PRO_EXPERIMENT.md#completed-control-plane-validation) records the user-reported normal manual run against owned PPSSPP1.20.4: server127.0.0.1:27312, source127.0.0.2, productULUS10391, groupMHP2Q000, two successful same-process cycles with configured and actual wait1000ms and actual closure-to-next-attempt interval1000ms.
 
@@ -12,7 +18,7 @@ The user-reported all13 manual macOS CTests passing and the prior sandbox normal
 
 Stage 4B.3 requires explicit authorization and identification of the owned peer/product/group/identity configuration with independent peer/server observations, as defined by the [next experiment gate](STAGE4B_PRO_EXPERIMENT.md#next-experiment-gate). Destination remains exactly127.0.0.1; explicit source choices and the fail-closed data plane are unchanged. Native/title integration, PDP/PTP, shared hall and gameplay remain unverified and outside this completion. No Stage 4B.3 work has begun.
 
-The [existing probe](../mhnet/tools/pro_probe.cpp#L153-L158) already prints the initial active roster (MAC/IPv4/name/local flag) and [later SessionMembershipChange lines](../mhnet/tools/pro_probe.cpp#L246) (MAC/state only). Current success criteria do not require a specific remote peer, and later event output lacks complete updated peer details. The Stage 4B.3 gate therefore requires an identified expected remote peer, independent PPSSPP-side observations and **verified server isolation before execution**. HistoricalMHP2Q023 is only a candidate: reconfirm its presence and expected-peer/group association before selecting it; it was a scan observation, not the selectedMHP2Q000 group or a shared-peer result. These are manual acceptance prerequisites, not implemented new probe assertions.
+At the Stage 4B.2 audit, the existing probe printed the initial active roster (MAC/IPv4/name/local flag) and later SessionMembershipChange lines (MAC/state only). At that checkpoint, success criteria did not require a specific remote peer, and later event output lacked complete updated peer details. The Stage 4B.3 gate therefore requires an identified expected remote peer, independent PPSSPP-side observations and **verified server isolation before execution**. HistoricalMHP2Q023 is only a candidate: reconfirm its presence and expected-peer/group association before selecting it; it was a scan observation, not the selectedMHP2Q000 group or a shared-peer result. That historical acceptance gap is now addressed by opt-in Stage 4B.3.1 assertions; independent evidence and isolation remain manual prerequisites.
 
 ## Historical Stage 4A.6 assessment
 
@@ -77,3 +83,9 @@ The public seams are sufficient to support a separately implemented owner/backen
 5. **Allowlisted synthetic application exchange:** only after control/data gates, use the independent diagnostic PSP peer/program for golden22 and selected approved records. Keep all21 unsupported rows rejected. Do not inject synthetic gameplay controls into actual MHFU merely because backend joining worked. Full title/native/hall/quest stages require their separate schema, authority and runtime prerequisites.
 
 Final offline completion does not resolve descriptor/minidata portability, native authentication/ABI/callbacks, participant assignment/authority, real in-flight UDP lifetime behavior, or actual game acceptance. Stage 4B is conditionally ready to **begin implementation/planning under separate authorization**, not to claim connectivity or launch the native game. Stop after Stage 4A.6.
+
+## Stage 4B.4.1 boundary and Stage 4B.4.2 gate
+
+Stage 4B.3 closes only the [observed reciprocal discovery and voluntary-departure scope](STAGE4B_PEER_EXPERIMENT.md#completed-external-stage-4b32-validation), including independent game-facing peer enumeration; no character/game-data result follows. The new receiver is a tool-only owner alongside unchanged ControlSocket/Session and simulated transports. Its opt-in and confirmed-zero-offset settings, exclusive127.0.0.2 bind before CONNECT, raw capture limits and membership-boundary drain are offline tested. The only core utility addition is read-only lobby header/boundary inspection using existing checks.
+
+**Stage 4B.4.2 CONDITIONALLY READY** after separate authorization, current owned-peer/server isolation checks, installed-version direct-mode/offset verification and actual UDP endpoint/routing verification. [Manual procedure](STAGE4B_PDP_EXPERIMENT.md). Sandbox-denied UDP/TCP loopback is not successful socket verification. Actual PPSSPP reception, unexpected remote disconnect, arbitrary reconnect, data sends/PTP/native delivery, character visibility and gameplay remain unverified.

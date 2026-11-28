@@ -39,6 +39,10 @@ struct LobbyResult {
     std::size_t records{}; // Zero on failure, including transactional multi-record failures.
 };
 
+// Read-only diagnostics: reuse allowlisted header/length/sentinel and record-boundary
+// checks. Does not validate embedded identities/body semantics or grant forwarding.
+LobbyResult inspect_lobby_datagram_layout(LobbyDirection direction, LobbyInput input) noexcept;
+
 // Complete input only. On failure out is unchanged; registry is never mutated.
 LobbyResult translate_lobby_record(const PeerRegistry& registry, const LobbyContext& context,
                                    LobbyInput input, LobbyBytes& out) noexcept;

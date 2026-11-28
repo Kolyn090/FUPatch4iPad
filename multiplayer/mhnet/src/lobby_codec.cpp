@@ -221,6 +221,23 @@ LobbyResult translate_lobby_record(const PeerRegistry& registry, const LobbyCont
     }
 }
 
+LobbyResult inspect_lobby_datagram_layout(LobbyDirection direction, LobbyInput input) noexcept {
+    if (!valid_direction(direction)) return error(Status::invalid_argument);
+    const auto status = input_status(input, kMaxLobbyDatagramBytes);
+    if (status != Status::ok) return error(status);
+    LobbyContext context; context.direction = direction;
+    if (input.size < 4 + source_header(context)) return error(Status::truncated, input.size);
+    std::size_t cursor = 4, records = 0;
+    while (cursor < input.size) {
+        RecordInfo info{};
+        auto result = inspect_header(context, {input.data + cursor, input.size - cursor}, info);
+        if (result.status != Status::ok) return error(result.status, cursor + result.offset);
+        if (info.source_size > input.size - cursor) return error(Status::truncated, input.size);
+        cursor += info.source_size; ++records;
+    }
+    return {Status::ok, input.size, records};
+}
+
 LobbyResult translate_lobby_datagram(const PeerRegistry& registry, const LobbyContext& context,
                                      LobbyInput input, LobbyBytes& out) noexcept {
     try {
