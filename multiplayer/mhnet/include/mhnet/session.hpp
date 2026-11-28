@@ -78,6 +78,9 @@ public:
     Status receive_control(ProConnectionId connection, ProInput input) noexcept;
     Status control_eof(ProConnectionId connection) noexcept;
     Status control_failed(ProConnectionId connection, std::int32_t error) noexcept;
+    // Allocation-free loss admission: gates immediately, retains EOF/errno until pump accepts it.
+    // Does not attest closure. Repeated identical admission is idempotent; first loss wins.
+    Status defer_control_loss(ProConnectionId connection, bool eof, std::int32_t error = 0) noexcept;
     Status reset_control(bool owner_discarded_old_transport) noexcept;
     Status advance_time(TransportTime now) noexcept;
     // Always available, even under event/allocation pressure. Does not attest transport closure.
@@ -148,6 +151,8 @@ private:
     std::array<SessionDiagnostic, 128> diagnostics_{}; std::size_t diagnostic_start_{}, diagnostic_count_{};
     std::uint64_t event_sequence_{}, diagnostic_sequence_{}, diagnostic_drops_{};
     bool diagnostic_exhausted_{}, fatal_counter_{}, joined_{}, bssid_seen_{}, control_blocked_{}, stop_control_{}, clock_pending_{}, scan_completed_{};
+    struct ControlLoss { ProConnectionId connection{}; bool eof{}; std::int32_t error{}; };
+    std::optional<ControlLoss> control_loss_{};
     ProConnectionId connection_{}; MembershipGeneration membership_{}; ProOperationToken join_token_{};
     Status join_failure_{Status::ok}, failure_{Status::ok}; SessionLayer failure_layer_{SessionLayer::none};
     SessionLayer join_failure_layer_{SessionLayer::none};

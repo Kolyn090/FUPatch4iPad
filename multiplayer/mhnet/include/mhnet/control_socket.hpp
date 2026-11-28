@@ -1,0 +1,104 @@
+#pragma once
+#include "mhnet/session.hpp"
+
+namespace mhnet {
+// OS seam: synchronous, serialized, non-reentrant. Implementations capture errno immediately.
+// No Session, protocol, registry or resource adoption callbacks belong here.
+struct SocketCall { std::int64_t value{-1}; int error{}; };
+struct SocketReady { bool readable{}, writable{}, error{}, hangup{}; };
+class ControlSocketSyscalls {
+public:
+    virtual ~ControlSocketSyscalls() = default;
+    virtual SocketCall open() noexcept = 0;
+    virtual SocketCall nonblocking(int fd) noexcept = 0;
+    virtual SocketCall close_on_exec(int fd) noexcept = 0;
+    virtual SocketCall no_sigpipe(int fd) noexcept = 0;
+    virtual SocketCall bind(int fd, TransportEndpoint local) noexcept = 0;
+    virtual SocketCall connect(int fd, TransportEndpoint remote) noexcept = 0;
+    virtual SocketCall poll(int fd, bool read, bool write, SocketReady& out) noexcept = 0;
+    virtual SocketCall socket_error(int fd) noexcept = 0; // value = SO_ERROR on success
+    virtual SocketCall peer(int fd, TransportEndpoint& out) noexcept = 0;
+    virtual SocketCall local(int fd, TransportEndpoint& out) noexcept = 0;
+    virtual SocketCall send(int fd, const std::uint8_t* data, std::size_t size) noexcept = 0;
+    virtual SocketCall receive(int fd, std::uint8_t* data, std::size_t size) noexcept = 0;
+    virtual SocketCall close(int fd) noexcept = 0;
+};
+ControlSocketSyscalls& posix_control_socket_syscalls() noexcept;
+
+enum class ControlSocketPhase : std::uint8_t { idle, connecting, establishing, connected, closed, closure_uncertain };
+enum class ControlSocketAction : std::uint8_t { open, configure, bind, connect, verify, read, write, receipt, input, eof, deadline, cancel, close, pump, failure };
+struct ControlSocketToken { std::uint64_t incarnation{}; int descriptor{-1}; };
+struct ControlSocketOptions {
+    TransportTime connect_timeout_ms{5000};
+    std::optional<TransportEndpoint> source{}; // If supplied, exactly 127.0.0.1; port zero allowed.
+    std::size_t work_per_step{8}; // 1..32 bounded state-machine actions (one syscall per I/O action).
+    std::size_t write_chunk{1024}; // 1..1024; a smaller value deliberately limits each send.
+};
+struct ControlSocketDiagnostic {
+    TransportTime now{}; ControlSocketToken token{}; ControlSocketAction action{};
+    Status status{Status::ok}; int error{}; std::size_t bytes{};
+};
+struct ControlSocketView {
+    ControlSocketPhase phase{}; ControlSocketToken token{}; ProConnectionId connection{};
+    bool want_read{}, want_write{}, receipt_pending{}, needs_step{}; std::size_t input_bytes{};
+    Status status{Status::ok}; int error{};
+    std::uint64_t opened{}, close_calls{}, confirmed_closes{}, sent{}, received{}, receipt_retries{}, input_retries{}, diagnostic_drops{};
+};
+// Owns Session and a fail-closed data plane. No mutable Session or reset attestation escapes.
+// Caller drives one owner on one thread; borrowed syscall seam must outlive this object.
+class ControlSocket {
+public:
+    static Status create(const SessionConfiguration& config, const ControlSocketOptions& options,
+                         std::unique_ptr<ControlSocket>& out,
+                         ControlSocketSyscalls& calls = posix_control_socket_syscalls()) noexcept;
+    ~ControlSocket();
+    ControlSocket(const ControlSocket&) = delete; ControlSocket& operator=(const ControlSocket&) = delete;
+    static TransportTime monotonic_ms() noexcept;
+    Status start(TransportTime now) noexcept;
+    Status step(ControlSocketToken token, TransportTime now) noexcept;
+    Status shutdown() noexcept;
+    Status reset() noexcept; // Only after confirmed actual close; never closes a reused numeric fd.
+    Status login(ProOperationToken& out) noexcept;
+    Status scan(ProOperationToken& out) noexcept;
+    Status join(ProOperationToken& out) noexcept;
+    Status leave(ProOperationToken& out) noexcept;
+    Status cancel_control(ProOperationToken token) noexcept;
+    ControlSocketView view() const noexcept;
+    SessionHealth health() const noexcept { return session_->health(); }
+    Status snapshot(SessionSnapshot& out) noexcept { return session_->snapshot(out); }
+    Status poll_events(std::size_t max, std::vector<SessionEvent>& out) noexcept {
+        session_->pump(); return session_->poll_events(max, out); // Drain even when publication is blocked.
+    }
+    Status session_diagnostics(std::vector<SessionDiagnostic>& out) const noexcept { return session_->diagnostics(out); }
+    Status diagnostics(std::vector<ControlSocketDiagnostic>& out) const noexcept;
+private:
+    class ClosedDataIo final : public SimulatedTransportIo {
+        Status create(SimResourceKind, SimResource&) noexcept override { return Status::unsupported_profile; }
+        Status bind(SimResource, TransportEndpoint) noexcept override { return Status::unsupported_profile; }
+        Status listen(SimResource) noexcept override { return Status::unsupported_profile; }
+        Status request_connect(SimResource, TransportEndpoint) noexcept override { return Status::unsupported_profile; }
+        Status request_accept(SimResource) noexcept override { return Status::unsupported_profile; }
+        Status accept(SimResource, SimResource&) noexcept override { return Status::unsupported_profile; }
+        void close(SimResource) noexcept override {}
+    } data_io_;
+    ControlSocket(SessionConfiguration config, ControlSocketOptions options, ControlSocketSyscalls& calls);
+    void trace(ControlSocketAction action, Status status, int error = 0, std::size_t bytes = 0) noexcept;
+    Status fail(Status reason, int error, bool eof = false) noexcept;
+    Status close_owned() noexcept;
+    bool terminal() noexcept;
+    Status connected_action() noexcept;
+    static bool pressure(Status status) noexcept;
+    SessionConfiguration config_; ControlSocketOptions options_; ControlSocketSyscalls& calls_;
+    std::unique_ptr<Session> session_;
+    ControlSocketPhase phase_{ControlSocketPhase::idle}; int fd_{-1}; std::uint64_t incarnation_{};
+    ProConnectionId connection_{}; TransportTime now_{}, started_{};
+    unsigned verify_stage_{}; // SO_ERROR, getpeername, getsockname, Session establishment.
+    bool read_ready_{}, write_ready_{}, hangup_{}, error_ready_{}, eof_{}, login_written_{}, leaving_{}, queued_work_{};
+    ProPendingWrite pending_{};
+    struct Receipt { ProWriteToken token{}; ProWriteResult result{}; };
+    std::optional<Receipt> receipt_{};
+    std::array<std::uint8_t,4096> input_{}; std::size_t input_begin_{}, input_end_{}, feed_size_{};
+    std::array<ControlSocketDiagnostic,64> diagnostics_{}; std::size_t diag_begin_{}, diag_count_{};
+    ControlSocketView totals_{};
+};
+} // namespace mhnet

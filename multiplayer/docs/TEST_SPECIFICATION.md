@@ -91,3 +91,18 @@ The three fixed schedules (`coalesced`, `bytewise`, `staggered_reverse`) run A..
 **VERIFIED:** baseline31,921 /9 suites matched; final normal and ASan+UBSan pass **430,193 checks /10 suites**, including398,272 new integration checks. Existing nine suites/assertions are unchanged. Zero compiler warnings/final sanitizer findings. ASan identified a new-harness reference used after queue erasure; retaining the target value fixed it. No production-core fix was necessary. Fault injection is selected, not exhaustive; fixture semantics, real sockets/server/PPSSPP behavior, allocator/counter extremes and native/title runtime remain limitations.
 
 The documentation-only checks from the existing research validators can be reused without their binary-inspection sections; proprietary executable reads and historical fixed-file-count assertions are outside this stage. [Stage 4B readiness](STAGE4B_READINESS.md) separates offline completion from proposed real-I/O acceptance. Milestones3..8 remain unexecuted and require separate authorization.
+
+
+## Stage 4B.1 completed control-owner verification
+
+The twelve registered CTests comprise the unchanged ten original suites, a syscall-seam suite and an independent real-loopback entry. Existing coverage includes pending/immediate connect and SO_ERROR/peer checks, refusal/cancel/deadlines, exact independent wire bytes, short/interrupted/blocked writes, retained physical-write receipts,4096-byte/274-record feed subdivision, allocation/event pressure without duplicate input, EOF/truncation/unknown opcode, safe disposal and reused fd42. The delayed-LOGIN regression and failure-only diagnostics preserve all earlier assertions and exact expected histories.
+
+| Execution environment | Observed verification |
+|---|---|
+| Manual macOS normal build outside sandbox, reported by user | `mhnet.control_socket`: **19,765 checks**,44 scripted descriptors opened/closed, zero live/duplicate closes. `mhnet.control_socket_loopback`: **947 checks**,15 real fixture descriptors opened/closed. Both pass; initial loopback duration **0.05s** |
+| Manual normal-build repetition | `--repeat until-fail:20`: **all20 real-loopback executions passed**; no per-repeat counts/times supplied |
+| Prior sandbox ASan+UBSan | **11 passing suites /449,958 checks**, zero warnings/findings; real-loopback test explicitly **skipped** at EPERM bind. Original ten suites430,193 + scripted19,765; no real-loopback sanitizer result |
+
+**Stage 4B.1 COMPLETE; Stage 4B.2 CONDITIONALLY READY** only with explicit authorization and an identified owned local PRO server. No non-loopback networking occurred. Normal-build loopback success does not establish naturally occurring kernel short-write/EAGAIN coverage, sanitized real-loopback coverage, actual PRO registration or PPSSPP/native interoperability. The original macOS failure was consistent with the independently reproduced fixture timing defect; its exact historical bytes were not captured. Stage 4A and initial Stage 4B results remain historical evidence; no new tests or networking were executed for this documentation update.
+
+See [Stage 4B control I/O](STAGE4B_CONTROL_IO.md) for the actual interface, historical and current results, resource accounting and evidence limits.

@@ -170,6 +170,12 @@ Status Session::process_control(ProControlEvent& event) noexcept {
 Status Session::pump() noexcept {
     try {
         if (event_sequence_ == max_counter) { cleanup(Status::generation_exhausted, SessionLayer::lifecycle, true); fatal_counter_ = true; return Status::generation_exhausted; }
+        if (control_loss_) {
+            const auto loss = *control_loss_;
+            const auto status = loss.eof ? control_.receive_eof(loss.connection) : control_.transport_failed(loss.connection, loss.error);
+            if (status == Status::resource_exhausted || status == Status::capacity_reached) return status;
+            control_loss_.reset(); stop_control_ = false;
+        }
         ProControlSnapshot control_state; const auto observed = control_.snapshot(control_state); if (observed != Status::ok) return observed;
         if (!control_blocked_ && (control_state.phase == ProControlPhase::failed || control_state.phase == ProControlPhase::cancelled))
             cleanup(control_state.last_failure, SessionLayer::control, false);
@@ -356,8 +362,17 @@ Status Session::control_failed(ProConnectionId connection, std::int32_t error) n
     s = control_.transport_failed(connection, error); if (s == Status::ok) cleanup(Status::transport_failure, SessionLayer::control, false);
     trace(SessionLayer::control, s == Status::ok ? Status::transport_failure : s, error, 0, 0, config_.server.port, 0, false, {}, 0, connection); return s;
 }
+Status Session::defer_control_loss(ProConnectionId connection, bool eof, std::int32_t error) noexcept {
+    if (control_loss_) return control_loss_->connection == connection ? Status::ok : Status::stale_operation;
+    const auto status = control_.connection_status(connection); if (status != Status::ok) return status;
+    control_loss_ = ControlLoss{connection, eof, error};
+    cleanup(Status::transport_failure, SessionLayer::control, false);
+    stop_control_ = false; // Preserve actual failure/EOF rather than turn it into cancellation.
+    return Status::ok;
+}
 Status Session::reset_control(bool discarded) noexcept {
     if (!discarded) return Status::invalid_argument;
+    if (control_loss_) { const auto s = pump(); if (s != Status::ok) return s; }
     cleanup(Status::cancelled, SessionLayer::lifecycle, false);
     const auto s = control_.reset_connection();
     if (s == Status::ok) { control_blocked_ = false; stop_control_ = false; scan_completed_ = false; }

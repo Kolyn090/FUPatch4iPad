@@ -1,8 +1,8 @@
-# MHNet standalone offline integration — Stage 4A.6
+# MHNet standalone core and TCP control owner — Stage 4B.1
 
-Implemented: dependency-free C++17 values, identity/room/registry services, a 17-schema lobby codec, offline PRO control, simulated PDP/PTP, diagnostic framing, a single-owner session coordinator and a test-only multi-participant integration harness. CMake builds one static library and ten dependency-free CTest executables. This is separate from the Python patcher and TypeScript GUI; no repository-wide build system or package dependency was added.
+Implemented: dependency-free C++17 values, identity/room/registry services, a 17-schema lobby codec, offline PRO control, simulated PDP/PTP, diagnostic framing, a single-owner session coordinator and a test-only multi-participant integration harness. CMake builds the platform-neutral static core and ten original test executables; supported POSIX builds also add a separate TCP control library and one test executable with scripted and loopback CTest entries. This is separate from the Python patcher and TypeScript GUI; no repository-wide build system or package dependency was added.
 
-The [Stage 3D contracts](../docs/IMPLEMENTATION_PLAN.md) remain the baseline. Live control/data I/O, sockets, workers, callbacks, native hooks, GUI integration and game execution are **not implemented**. Neither library nor tests load proprietary binaries. No PPSSPP implementation was copied, and licensing/notices are unchanged. Offline correctness does not establish actual registration, PPSSPP interoperability or Gathering Hall readiness.
+The [Stage 3D contracts](../docs/IMPLEMENTATION_PLAN.md) remain the baseline. The restricted nonblocking TCP control owner has completed Stage 4B.1 through manually verified normal-build macOS loopback tests outside the sandbox; sandbox sanitizer runs skipped real loopback. Real data I/O, workers, callbacks, native hooks, GUI integration and game execution are **not implemented**. Neither library nor tests load proprietary binaries. No PPSSPP implementation was copied, and licensing/notices are unchanged. Offline correctness does not establish actual registration, PPSSPP interoperability or Gathering Hall readiness.
 
 ## Structure and build
 
@@ -17,6 +17,7 @@ multiplayer/mhnet/
 │   ├── room.hpp
 │   ├── lobby_codec.hpp
 │   ├── pro_protocol.hpp
+│   ├── control_socket.hpp
 │   ├── pro_control.hpp
 │   ├── transport_types.hpp
 │   ├── pdp_transport.hpp
@@ -29,6 +30,7 @@ multiplayer/mhnet/
 │   ├── room.cpp
 │   ├── lobby_codec.cpp
 │   ├── pro_protocol.cpp
+│   ├── control_socket.cpp
 │   ├── pro_control.cpp
 │   ├── transport_types.cpp
 │   ├── pdp_transport.cpp
@@ -49,6 +51,8 @@ multiplayer/mhnet/
     ├── pdp_transport_tests.cpp
     ├── ptp_transport_tests.cpp
     ├── session_tests.cpp
+    ├── control_socket_tests.cpp
+    ├── loopback_control_fixture.hpp
     ├── integration_harness.hpp
     └── integration_tests.cpp
 ```
@@ -445,3 +449,16 @@ The PRO/PSP fixtures are scripted subsets, not complete implementations of PPSSP
 **VERIFIED:** preflight matched committed `b43fe35`, a clean branch and **31,921 checks / nine suites**. Final normal and ASan+UBSan builds pass **10/10 suites /430,193 checks**: the unchanged nine suites31,921 plus **398,272 integration checks**. No compiler warnings or final sanitizer findings remain. ASan exposed a stale reference after a new harness queue erasure; retaining the target ID before erasure fixed it and scenario A covers the regression. **No production-core defect/fix or prior test modification was required.** CMake only adds the test suite.
 
 Run the full commands above, or the focused suite with `ctest --test-dir multiplayer/local/build/mhnet -R mhnet.integration -V`; the sanitizer directory uses the same installed flags shown earlier. Selected fault countdowns cover composed admission, unconsumed input, snapshots and publication retry; this is not exhaustive allocator-site coverage or fuzzing. Real descriptor reuse, OS I/O/backlog/truncation behavior, actual server/PPSSPP scheduling, in-flight UDP epochs, title schema/authority and native ABI/authentication remain unverified. Existing research/hashes are preserved. No live networking, server/emulator/native process, proprietary binary load, production/GUI/dependency/license change, branch change, commit or push occurred. Stop after Stage 4A.6.
+
+
+## Stage 4B.1 control socket owner
+
+[Control I/O contract and actual results](../docs/STAGE4B_CONTROL_IO.md) document the separate `mhnet_control_socket` target, [public interface](include/mhnet/control_socket.hpp) and independent test fixture. `ControlSocket::create/start/step/shutdown/reset` own actual descriptor progression, bounded reads and retained physical-write receipts. Control commands, copied health/snapshot/events and bounded diagnostics wrap Session; no mutable Session or simulated data descriptor escapes. Single-owner progression uses zero-timeout poll and monotonic timestamps; `view()` exposes incarnation/descriptor identity, readiness interests and immediate work.
+
+Destination/source binding is limited to numeric127.0.0.1. SO_ERROR plus actual peer/local endpoint checks precede Session establishment. macOS uses O_NONBLOCK, FD_CLOEXEC and SO_NOSIGPIPE. One4,096-byte input buffer and one receipt retain unaccepted work; accepted bytes are never resubmitted because publication blocks. Real PDP/PTP and synthetic forwarding remain unavailable. The necessary allocation-free deferred-loss Session handoff preserves original EOF/errno under pressure; existing core gates and ten suites are unchanged.
+
+**Stage 4B.1 COMPLETE. VERIFIED manually outside the sandbox, normal macOS build:** scripted control **19,765 checks** with44 descriptors opened/closed and zero live/duplicate closes; real loopback **947 checks** with15 fixture descriptors opened/closed. Both suites pass; all20 executions of `--repeat until-fail:20` pass. Initial loopback duration was0.05s. No non-loopback networking occurred.
+
+The prior sandbox ASan+UBSan run passes11 suites /449,958 checks (430,193 original +19,765 scripted), with no warnings/findings, but **skips real loopback** at EPERM bind. It is not sanitized real-loopback validation. Earlier448,576-check/43-descriptor results and the fixture timing investigation remain in the [historical report](../docs/STAGE4B_CONTROL_IO.md). The original failed macOS run was consistent with the independently reproduced timing defect; its exact byte discrepancy was not captured.
+
+**Stage 4B.2 CONDITIONALLY READY**, subject to explicit authorization and identification of an owned local PRO server. No actual PRO registration, PPSSPP/native interoperability or real PDP/PTP is verified. The current owner remains127.0.0.1-only. This update changes documentation only; no networking or Stage 4B.2 work was performed.

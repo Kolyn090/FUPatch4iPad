@@ -148,3 +148,14 @@ The [bounded virtual-network harness](../mhnet/README.md#stage-4a6-integration-h
 **VERIFIED:** normal and ASan+UBSan pass all10 suites /430,193 checks (prior nine31,921 unchanged; integration398,272), with zero compiler warnings or final sanitizer findings. A sanitizer-discovered queue-reference defect was fixed in the new harness; production core and prior suites remain unchanged. No actual networking, server/game process, proprietary binary load, production/GUI/dependency change, branch change, commit or push occurred.
 
 **Offline Stage 4A is complete for its initial profile.** [STAGE4B_READINESS](STAGE4B_READINESS.md) defines the next gate: CONDITIONALLY READY for separately authorized real-I/O work, beginning with one controlled standalone TCP connection, then registration/scan/join, UDP/TCP diagnostic exchange and only then supported synthetic application records. No server availability is assumed. Native integration, full title lobby/shared hall and quest/gameplay remain BLOCKED by unresolved schemas, authority and native runtime contracts. Stop after Stage 4A.6.
+
+
+## Stage 4B.1 complete; Stage 4B.2 authorization gate
+
+The bounded nonblocking127.0.0.1 TCP control owner, fail-closed data plane, retained input/write receipts and independent fixture are implemented and **Stage 4B.1 is COMPLETE**. The user reports successful external normal-build macOS validation: scripted19,765 checks /44 descriptors opened/closed /zero live or duplicate closes; real loopback947 checks /15 fixture descriptors opened/closed; both suites pass and all20 repeated loopback executions pass. Initial loopback duration was0.05s. No non-loopback networking occurred.
+
+The prior sandbox ASan+UBSan run passed11 suites /449,958 checks without warnings/findings and skipped real loopback at EPERM bind; sanitized real-loopback execution remains unverified. The original macOS failure was consistent with the independently reproduced timing defect, with no captured historical byte discrepancy.
+
+**Stage 4B.2 is CONDITIONALLY READY**, subject to explicit authorization and identification of an owned local PRO server and its build/configuration/numeric endpoint. No live server availability, PRO registration or interoperability is established. The owner remains127.0.0.1-only; real PDP/PTP, PPSSPP, native/game hooks and title/gameplay gates remain deferred. This documentation update starts no implementation or network experiment; stop after Stage 4B.1.
+
+See [Stage 4B control I/O](STAGE4B_CONTROL_IO.md) for the actual interface, historical and current results, resource accounting and evidence limits.

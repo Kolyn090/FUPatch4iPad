@@ -1,6 +1,6 @@
 # PPSSPP multiplayer research
 
-This directory contains source-based analysis of the imported PPSSPP revision **454387f4a924164475cdc289d389fe8e4373039f**, Stage 3A/B native ARM64 analysis, Stage 3C PSP MHFU executable comparison and Stage 3D translation/implementation contracts. The project is investigating native MHFU iOS/iPadOS interoperability. No networking adapter or interoperability demonstration exists here.
+This directory contains source-based analysis of the imported PPSSPP revision **454387f4a924164475cdc289d389fe8e4373039f**, Stage 3A/B native ARM64 analysis, Stage 3C PSP MHFU executable comparison and Stage 3D translation/implementation contracts. The project is investigating native MHFU iOS/iPadOS interoperability. The restricted standalone TCP control owner has completed Stage 4B.1 with externally observed successful normal-build macOS loopback validation. No interoperability demonstration exists here.
 
 ## Read the analysis
 
@@ -27,6 +27,7 @@ This directory contains source-based analysis of the imported PPSSPP revision **
 | Proposed identity/room and participant policies | [Identity](analysis/protocol/IDENTITY_MAPPING.md), [rooms](analysis/protocol/ROOM_MAPPING.md), [participant ordering](analysis/protocol/PARTICIPANT_ORDERING.md), [gameplay comparison](analysis/protocol/GAMEPLAY_COMPATIBILITY.md) |
 | Standalone MHNet readiness and acceptance | [Architecture](docs/MHNET_ARCHITECTURE.md), [interface](docs/MHNET_INTERFACE.md), [transport](docs/TRANSPORT_ADAPTATION.md), [test specification](docs/TEST_SPECIFICATION.md), [implementation plan](docs/IMPLEMENTATION_PLAN.md) |
 | Implemented offline session, codecs, virtual-network integration and tests | [MHNet build/API/coverage](mhnet/README.md) |
+| TCP owner interface, loopback restriction and validation gate | [Stage 4B.1 control I/O](docs/STAGE4B_CONTROL_IO.md) |
 | Controlled local-network readiness and missing real-I/O work | [Stage 4B readiness](docs/STAGE4B_READINESS.md) |
 | Findings, protocol differences, next steps | [Findings](docs/FINDINGS.md), [comparison](docs/PROTOCOL_COMPARISON.md), [roadmap](docs/ROADMAP.md) |
 
@@ -119,3 +120,14 @@ The [test-only integration network](mhnet/README.md#stage-4a6-integration-harnes
 **10/10 suites /430,193 checks** pass normally and under ASan+UBSan: earlier nine31,921 unchanged + integration398,272. Final builds have zero compiler warnings or sanitizer findings. A new-harness stale queue reference was corrected after sanitizer detection; no production-core change was needed. Historical research/results/hashes and all existing restrictions are preserved.
 
 [Stage 4B is CONDITIONALLY READY](docs/STAGE4B_READINESS.md) for separately authorized real-I/O implementation and controlled local experiments, starting with one standalone control connection. A socket owner/backend and bounded resource/input/receipt handling remain unimplemented. Full title lobby/native/shared hall/quest interoperability stays BLOCKED by schemas, authority and runtime evidence. **No live networking, server/emulator/game process, proprietary loading/modification, production/GUI/dependency change, branch change, commit or push occurred.** Stop after Stage 4A.6.
+
+
+## Stage 4B.1 complete; Stage 4B.2 conditionally ready
+
+The [real TCP owner](docs/STAGE4B_CONTROL_IO.md) uses explicit nonblocking127.0.0.1-only sockets outside the platform-neutral Session core, bounded input/receipts, copied diagnostics and actual-close-before-reset ownership. Real PDP/PTP and synthetic gameplay remain disabled. A narrow allocation-free loss handoff preserves original transport failure/EOF under Session pressure.
+
+**Stage 4B.1 COMPLETE. VERIFIED manually outside the sandbox, normal macOS build:** scripted control **19,765 checks** /44 descriptors opened/closed /zero live or duplicate closes; real loopback **947 checks** /15 fixture descriptors opened/closed. Both suites pass; all20 repeated loopback executions pass. The initial loopback execution took0.05s. No non-loopback networking occurred.
+
+Prior sandbox ASan+UBSan verification passed11 suites /449,958 checks without warnings/findings but **skipped real loopback** at EPERM bind; it does not establish sanitized real-socket coverage. Historical research, initial verification counts and the fixture investigation remain preserved in the report. The original macOS failure was consistent with the independently reproduced fixture timing defect; its historical exact byte discrepancy was not captured.
+
+**Stage 4B.2 CONDITIONALLY READY**, subject to explicit authorization and identification of an owned local PRO server and its numeric endpoint/build/configuration. No actual PRO registration, PPSSPP/native interoperability or broader connectivity is verified. This update changes documentation only; no implementation, networking, Stage 4B.2 work, commit or push occurred.

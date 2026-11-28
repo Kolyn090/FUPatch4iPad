@@ -1,4 +1,17 @@
-# Stage 4B readiness after the offline integration checkpoint
+# Stage 4B readiness
+
+## Current checkpoint — Stage 4B.1 complete
+
+**Stage 4B.1 COMPLETE; Stage 4B.2 CONDITIONALLY READY.** [Stage 4B control I/O](STAGE4B_CONTROL_IO.md#completed-manual-macos-loopback-validation) records externally observed normal-build macOS validation reported by the user: scripted control **19,765 checks** (44 descriptors opened/closed, zero live/duplicate closes), real loopback **947 checks** (15 fixture descriptors opened/closed), both suites passing, and **all20 executions** of `--repeat until-fail:20` passing. The initial loopback execution took **0.05s**; no further runtime measurements are inferred. No non-loopback networking occurred.
+
+The prior sandbox ASan+UBSan run passed **11 suites /449,958 checks** without warnings/findings but **skipped real loopback** because bind returned EPERM. It does not establish sanitized real-socket coverage. The original failed macOS run was consistent with the independently reproduced fixture timing defect; its exact historical byte discrepancy was not captured. Earlier results remain preserved in the control I/O report.
+
+Stage 4B.2 requires **explicit authorization and identification of an owned local PRO server**, including its numeric endpoint and recorded build/configuration. The owner remains127.0.0.1-only; endpoint expansion requires separate scope. No actual PRO registration or server availability is verified. Real PDP/PTP, native/title/hall/gameplay gates remain unchanged; no Stage 4B.2 work has begun.
+
+## Historical Stage 4A.6 assessment
+
+The assessment below records the completed offline checkpoint before Stage 4B.1; statements that the owner is unimplemented apply to that historical checkpoint. Its430,193 checks, scope and research limits are preserved. The current status above supersedes its implementation-only control gate.
+
 
 **Overall: CONDITIONALLY READY for separately authorized standalone real-I/O implementation and controlled local experiments.** The documented initial **offline** Stage 4A scope is complete. A real backend does not exist; no TCP/UDP connection, server process, emulator or native game was used in Stage 4A.6. No live availability or interoperability is VERIFIED.
 

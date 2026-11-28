@@ -66,13 +66,14 @@ struct ProControlSnapshot {
     std::int32_t transport_error{};
 };
 
-// Offline/synchronous: the owner advances time and reports fake I/O. No registry or socket ownership.
+// Synchronous protocol state machine: owner advances time and reports I/O. No registry or socket ownership.
 class ProControl {
 public:
     explicit ProControl(ProControlOptions options = {}) noexcept;
     ProControl(const ProControl&) = delete;
     ProControl& operator=(const ProControl&) = delete;
     Status configuration_status() const noexcept { return valid_options(); }
+    Status connection_status(ProConnectionId connection) const noexcept { return check_connection(state_, connection); }
     Status transport_established(ProConnectionId& out) noexcept;
     Status login(ProConnectionId connection, const MacAddress& mac, std::string_view nickname,
                   const ProductIdentifier& product, ProOperationToken& out) noexcept;
