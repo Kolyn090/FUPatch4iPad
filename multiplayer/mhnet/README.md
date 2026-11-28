@@ -1,6 +1,6 @@
-# MHNet standalone offline session — Stage 4A.5
+# MHNet standalone offline integration — Stage 4A.6
 
-Implemented: dependency-free C++17 values, identity/room/registry services, a 17-schema lobby codec, offline PRO control, simulated PDP/PTP, diagnostic framing and a single-owner session coordinator. CMake builds one static library and nine dependency-free CTest executables. This is separate from the Python patcher and TypeScript GUI; no repository-wide build system or package dependency was added.
+Implemented: dependency-free C++17 values, identity/room/registry services, a 17-schema lobby codec, offline PRO control, simulated PDP/PTP, diagnostic framing, a single-owner session coordinator and a test-only multi-participant integration harness. CMake builds one static library and ten dependency-free CTest executables. This is separate from the Python patcher and TypeScript GUI; no repository-wide build system or package dependency was added.
 
 The [Stage 3D contracts](../docs/IMPLEMENTATION_PLAN.md) remain the baseline. Live control/data I/O, sockets, workers, callbacks, native hooks, GUI integration and game execution are **not implemented**. Neither library nor tests load proprietary binaries. No PPSSPP implementation was copied, and licensing/notices are unchanged. Offline correctness does not establish actual registration, PPSSPP interoperability or Gathering Hall readiness.
 
@@ -48,7 +48,9 @@ multiplayer/mhnet/
     ├── native_slot_model.hpp
     ├── pdp_transport_tests.cpp
     ├── ptp_transport_tests.cpp
-    └── session_tests.cpp
+    ├── session_tests.cpp
+    ├── integration_harness.hpp
+    └── integration_tests.cpp
 ```
 
 Run from the repository root using existing tools:
@@ -402,3 +404,44 @@ Raw synthetic sends and synthetic/diagnostic framing require `synthetic_transpor
 Preflight matched committed Stage 4A.4 `07ae9ea`, a clean branch and **28,982 checks / 8 suites**, without discrepancy. The focused session suite covers validated initialization, layered control/scan/join progression, provisional gating, conflict/removal handling, copied outputs, explicit codecs, both transports, cancellation/EOF/deadlines, reused identities/tokens, bounded events/diagnostics, exact-once closure, and allocation retries during join/removal/publication. **VERIFIED:** normal and installed ASan+UBSan builds pass **9/9 suites / 31,921 checks** (28,982 unchanged + **2,939 session checks**), with **zero compiler warnings or sanitizer findings**. Fake-resource histories verify exactly one close per resource and zero residual live resources after cleanup/destruction. Generated builds remain ignored.
 
 Remaining untested boundaries include exhaustive allocation failure at every container copy, uint64 lifetime/sequence/drop-counter exhaustion and non-macOS platforms; guards are reviewed, and no testing-only counter setter or allocator framework was added. The eight previous suites remain unchanged. The only existing component changes are read-only validation accessors; no production patch, GUI, schema, status ordinal, dependency or license change occurred. All components can now participate in one offline session lifecycle; real networking, native ABI/readiness/authentication and full title interoperability remain gated. Stop after Stage 4A.5; do not start Stage 4A.6 automatically.
+
+## Stage 4A.6 integration harness
+
+The documented initial **offline Stage 4A scope is complete**. The [Stage 4B assessment](../docs/STAGE4B_READINESS.md) is **CONDITIONALLY READY for separately authorized real-I/O implementation and controlled local experiments**; no real adapter, registration or interoperability result exists. Full title/native/hall/quest work remains BLOCKED by the named schemas and runtime gates.
+
+`tests/integration_harness.hpp` and `integration_tests.cpp` use public `Session` operations, existing `FakeTransport` resource histories and one-shot allocation injection. They are excluded from the library. One to three independent MHNet sessions plus an independent synthetic PSP peer give two/three/four-participant cases. A bounded scripted PRO fixture consumes actual reported C2S prefixes and supplies independent S2C bytes. Virtual PDP routes actual `pdp_pending` payloads; virtual PTP captures only the reported `ptp_pending` prefix and delivers it with independently fragmented/coalesced reads. There is no second production coordinator, registry, codec or transport.
+
+Independent fixture builders/literals implement documented packed fields, not MHNet encoders: LOGIN144, CONNECT9, SCAN1, CONNECT139, DISCONNECT5, SCAN15, COMPLETE1, BSSID7, the 34/52-byte row22 goldens, the rejected 27/37-byte row28 vectors, identity rows22/24/27 and four anonymous gameplay control fixtures. All17 schemas execute the real Session codec both directions; all21 other rows reject. Native expected output is independently constructed rather than obtained through the decoder under test. PSP auxiliary bytes canonicalize according to the existing bounded schema, without claiming original byte-for-byte padding preservation.
+
+```mermaid
+flowchart LR
+    A["Session A"] <--> C["Scripted PRO fixture"]
+    B["Session B/C"] <--> C
+    A <-->|"Pending PDP / reported PTP prefixes"| V["Bounded virtual delivery"]
+    B <--> V
+    P["Independent PSP fixture"] <--> V
+    V --> E["Byte and resource/result checks"]
+    G["Independent golden builders"] --> E
+```
+
+| Scenario group | Executed coverage |
+|---|---|
+| A — control/discovery | Exact fragmented LOGIN/SCAN/CONNECT output, no login ACK, empty/populated/duplicate/unrelated scans, Q0/A23 names, heartbeat without pong |
+| B — membership | Provisional gating, pre-BSSID peers, duplicates, copied join roster, post-confirmation notifications, reverse arrival order, collision/ambiguous-endpoint rejection and population limit |
+| C — lobby | All17 both directions through actual virtual PDP, independent goldens, row24 order/row27 count, unicast/broadcast and targeted inner destination, combined records/prefixes, all21 rejections and consumed inbound failures |
+| D — PDP | Both shared logical ports, unicast/self delivery, no broadcast self echo, snapshot-stable fan-out, per-target failure, metadata, TOO_SMALL, unknown/retiring peers, truncation and final release |
+| E — PTP | Explicit participant-index ports, connect/listen/separate accept, independent close, ordered bidirectional prefixes, partial/coalesced reads, EOF draining, diagnostic controls, refusal/deadlines and removal during pending I/O |
+| F — lifecycle | Partial data/control failure, genuine discard of old control buffers/deliveries, cancellation, reset attestation, fresh connection/generation/endpoints, stale tokens, new communication, leave without ACK and EOF cleanup |
+| G — pressure/faults | Event/diagnostic pressure, retained outcomes, exact unconsumed input retry, atomic broadcast/8,192-byte stream limits, snapshot/control-input allocation failures and saturated cleanup |
+
+Three fixed schedules are `coalesced`, `bytewise` and `staggered_reverse`. Each runs A..G; A/C are replayed with identical captured control/data and event sequence/type transcripts. This gives **27 primary/replay executions**, plus **36 targeted boundary executions** (identity/capacity, parser, active-resource destruction, deadline and allocation/publication variants): **63 executions total** per integration run. Failures name scenario, schedule and step. Only injected time is used; there are no sleeps or random/network timing assumptions.
+
+All harness growth is bounded: ≤3 native sessions plus PSP, 128 pending control/data entries each, ≤4,096 bytes per coalesced control delivery, ≤8,192 C2S and fixture-control history bytes per native, 512 data-wire records/262,144 captured data bytes, 262,144 queued data bytes, 128 PSP datagram/diagnostic records and 8,192 PSP stream bytes. Existing fake-resource history is capped at1,024 entries per actor; event histories cap2,048 and expected/seen terminal sets cap512 per session. Scenario steps cap32,768 with explicit bounded inner loops. Exceeding a bound fails the scenario; nothing silently expands or evicts terminal records.
+
+Every admitted async token is matched to exactly one observed terminal result, scoped by domain/lifetime. Cleanup requires no pending data delivery, zero live resources, one close per creation, no duplicate terminal result and no invalidated framing state. Owner reset explicitly discards old simulated stream input/queued records before attesting closure. Intentional discarded old input is counted. Active-resource destruction is tested separately. These local lifetime guarantees do not recall UDP already sent on a real network.
+
+The PRO/PSP fixtures are scripted subsets, not complete implementations of PPSSPP, a radio or the pinned server. The PSP fixture's independently constructed registration bytes seed membership; actual data exchanges use the captured bytes. Selected notifications are scripted; arbitrary server logout timing and remote reconnection semantics remain live gates. Ambiguous endpoints are rejected at registry admission rather than introduced by private-state corruption. The native slot model remains test-only and game participant indices are scenario supplied, never roster derived. Every checked snapshot retains `game_synchronization_unavailable=true`.
+
+**VERIFIED:** preflight matched committed `b43fe35`, a clean branch and **31,921 checks / nine suites**. Final normal and ASan+UBSan builds pass **10/10 suites /430,193 checks**: the unchanged nine suites31,921 plus **398,272 integration checks**. No compiler warnings or final sanitizer findings remain. ASan exposed a stale reference after a new harness queue erasure; retaining the target ID before erasure fixed it and scenario A covers the regression. **No production-core defect/fix or prior test modification was required.** CMake only adds the test suite.
+
+Run the full commands above, or the focused suite with `ctest --test-dir multiplayer/local/build/mhnet -R mhnet.integration -V`; the sanitizer directory uses the same installed flags shown earlier. Selected fault countdowns cover composed admission, unconsumed input, snapshots and publication retry; this is not exhaustive allocator-site coverage or fuzzing. Real descriptor reuse, OS I/O/backlog/truncation behavior, actual server/PPSSPP scheduling, in-flight UDP epochs, title schema/authority and native ABI/authentication remain unverified. Existing research/hashes are preserved. No live networking, server/emulator/native process, proprietary binary load, production/GUI/dependency/license change, branch change, commit or push occurred. Stop after Stage 4A.6.

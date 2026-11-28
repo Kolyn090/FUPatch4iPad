@@ -26,7 +26,8 @@ This directory contains source-based analysis of the imported PPSSPP revision **
 | Lobby translation and all38 message rows | [Codec contract](analysis/protocol/LOBBY_TRANSLATION.md), [message matrix](analysis/protocol/LOBBY_MESSAGE_MATRIX.md) |
 | Proposed identity/room and participant policies | [Identity](analysis/protocol/IDENTITY_MAPPING.md), [rooms](analysis/protocol/ROOM_MAPPING.md), [participant ordering](analysis/protocol/PARTICIPANT_ORDERING.md), [gameplay comparison](analysis/protocol/GAMEPLAY_COMPATIBILITY.md) |
 | Standalone MHNet readiness and acceptance | [Architecture](docs/MHNET_ARCHITECTURE.md), [interface](docs/MHNET_INTERFACE.md), [transport](docs/TRANSPORT_ADAPTATION.md), [test specification](docs/TEST_SPECIFICATION.md), [implementation plan](docs/IMPLEMENTATION_PLAN.md) |
-| Implemented offline session, codecs, PRO control, simulated PDP/PTP and tests | [MHNet build/API/coverage](mhnet/README.md) |
+| Implemented offline session, codecs, virtual-network integration and tests | [MHNet build/API/coverage](mhnet/README.md) |
+| Controlled local-network readiness and missing real-I/O work | [Stage 4B readiness](docs/STAGE4B_READINESS.md) |
 | Findings, protocol differences, next steps | [Findings](docs/FINDINGS.md), [comparison](docs/PROTOCOL_COMPARISON.md), [roadmap](docs/ROADMAP.md) |
 
 ## Evidence conventions and limits
@@ -110,3 +111,11 @@ The [offline session coordinator](mhnet/README.md#stage-4a5-offline-session-coor
 All implemented components can participate in one offline session lifecycle. **9/9 suites /31,921 checks** pass normally and under ASan+UBSan: prior eight suites28,982 unchanged + session2,939, with zero compiler warnings or sanitizer findings. Resource histories verify one close each and no residual resources. Three read-only configuration accessors are the only existing component additions; no status, schema or dependency changed.
 
 **No live networking occurred.** Backend joining and synthetic peer readiness are not game synchronization or native/PPSSPP interoperability. Native ABI/authentication, unsupported title schemas and participant authority remain unresolved. No production/GUI/proprietary artifact change, game launch, branch change, commit or push occurred. Stop after Stage 4A.5; the larger Stage 4A.6 offline integration harness remains deferred.
+
+## Stage 4A.6 outcome
+
+The [test-only integration network](mhnet/README.md#stage-4a6-integration-harness) completes the documented initial offline scope. Independent PRO/PSP fixtures exercise public Session operations for two/three/four participants, all17 lobby schemas both directions, all21 rejections, actual PDP payloads/PTP prefixes and cleanup/backpressure/reconnection. Three deterministic schedules cover63 primary/replay/boundary executions, with exact-once resource/outcome accounting and no residual data deliveries.
+
+**10/10 suites /430,193 checks** pass normally and under ASan+UBSan: earlier nine31,921 unchanged + integration398,272. Final builds have zero compiler warnings or sanitizer findings. A new-harness stale queue reference was corrected after sanitizer detection; no production-core change was needed. Historical research/results/hashes and all existing restrictions are preserved.
+
+[Stage 4B is CONDITIONALLY READY](docs/STAGE4B_READINESS.md) for separately authorized real-I/O implementation and controlled local experiments, starting with one standalone control connection. A socket owner/backend and bounded resource/input/receipt handling remain unimplemented. Full title lobby/native/shared hall/quest interoperability stays BLOCKED by schemas, authority and runtime evidence. **No live networking, server/emulator/game process, proprietary loading/modification, production/GUI/dependency change, branch change, commit or push occurred.** Stop after Stage 4A.6.

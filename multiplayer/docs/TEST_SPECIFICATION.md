@@ -73,3 +73,21 @@ The [actual session contract](../mhnet/README.md#stage-4a5-offline-session-coord
 **VERIFIED:** normal and installed ASan+UBSan builds pass **9/9 suites / 31,921 checks**: existing28,982 + session2,939. Zero compiler warnings and sanitizer findings. Fake histories verify each created/accepted resource closes once and no live resource remains after reset/destruction. The three added `configuration_status()` accessors are exercised through invalid session budget tests; previous implementations and assertions remain unchanged.
 
 Limits/policies are proposed MHNet implementation choices, not original-game or runtime interoperability evidence. Complete allocator-site coverage, uint64 counter exhaustion and other platforms are reviewed/documented limitations. Milestones3..8 are still unexecuted; no sockets, server/game processes or native code were used. Stage 4A.6's larger combined offline integration harness remains deferred.
+
+## Stage 4A.6 implemented integration coverage
+
+The [actual harness contract](../mhnet/README.md#stage-4a6-integration-harness) uses public Session methods and independently authored expected wire fields/literals. It includes LOGIN144, CONNECT9, SCAN1, CONNECT139, DISCONNECT5, SCAN15/COMPLETE1/BSSID7, both lobby goldens, all17 row grammars both ways,21 rejections and diagnostic control fixtures. Core encoders/decoders are not used to construct their own expected output. Pending PDP data and only reported PTP prefixes are delivered virtually, including native↔native and native↔synthetic-PSP communication.
+
+| Group | Integration acceptance verified |
+|---|---|
+| A/B | Fragmented login, no ACK/pong, completed empty/duplicate/unrelated scans, Q/A syntax, two/three/four peers, provisional gating, reverse arrival, copied join outcomes, collision/ambiguous-admission/cap rejection |
+| C | All17 actual outbound/inbound paths, row22 exact34/52 and rejected row28 exact27/37, identity order/count, inner-target/outer-broadcast independence, combined records, sequence preservation, auxiliary canonicalization, consumed failures |
+| D/E | Both shared PDP ports/refcounts, atomic fan-out/snapshot/target failure, source metadata/short capacity/truncation/retiring routes; explicit PTP indices, independent accept/listener, ordered prefixes, partial/coalesced reads, EOF, refusal/timeouts/removal |
+| F | Partial control/data failure, genuine old stream discard before reset, join cancel, delayed BSSID, fresh identities/lifetimes/endpoints, stale tokens, new communication, no leave ACK, EOF cleanup |
+| G and boundaries | Event/diagnostic pressure, retained terminals, exact unconsumed input retry and parser-limit splitting, broadcast/stream caps, allocation failure at composed admission/snapshot/input/publication, saturated cleanup, deadline/cancel edges and active-resource destruction |
+
+The three fixed schedules (`coalesced`, `bytewise`, `staggered_reverse`) run A..G with A/C transcript replays, plus36 bounded boundary executions:63 total. Errors identify scenario/schedule/step. Resource histories and terminal-token sets require exactly-one closure/outcome and zero pending data deliveries or obsolete framing after cleanup. Saturating a harness bound fails explicitly, rather than weakening a core bound or dropping terminal history.
+
+**VERIFIED:** baseline31,921 /9 suites matched; final normal and ASan+UBSan pass **430,193 checks /10 suites**, including398,272 new integration checks. Existing nine suites/assertions are unchanged. Zero compiler warnings/final sanitizer findings. ASan identified a new-harness reference used after queue erasure; retaining the target value fixed it. No production-core fix was necessary. Fault injection is selected, not exhaustive; fixture semantics, real sockets/server/PPSSPP behavior, allocator/counter extremes and native/title runtime remain limitations.
+
+The documentation-only checks from the existing research validators can be reused without their binary-inspection sections; proprietary executable reads and historical fixed-file-count assertions are outside this stage. [Stage 4B readiness](STAGE4B_READINESS.md) separates offline completion from proposed real-I/O acceptance. Milestones3..8 remain unexecuted and require separate authorization.
