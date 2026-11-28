@@ -130,3 +130,31 @@ The separate POSIX control owner and independent loopback fixture are implemente
 **Stage 4B.1 is COMPLETE. Stage 4B.2 is CONDITIONALLY READY**, subject to explicit authorization and identification of an owned local PRO server with recorded build/configuration and numeric endpoint. Current endpoints remain127.0.0.1-only. No non-loopback networking, actual PRO registration, implementation changes or Stage 4B.2 work are part of this documentation update. Real data transports and title/native interoperability remain deferred.
 
 See [Stage 4B control I/O](STAGE4B_CONTROL_IO.md) for the actual interface, historical and current results, resource accounting and evidence limits.
+
+
+## Stage 4B.2 diagnostic preparation complete
+
+A standalone CLI reuses unchanged ControlSocket/Session with validated127.0.0.1-only options, explicit execution opt-in, safe help/dry-run, finite monotonic waits, LOGIN/SCAN/join/BSSID/heartbeat/leave progression and terminal/descriptor cleanup. Empty scans do not prevent a valid join; a second cycle is explicit and fresh. No second parser/registry/socket owner or core change is introduced. The user identified an owned PPSSPP1.20.4 installation and IPv4 wildcard27312 listener; actual connection is still withheld. Record isolation/build/protocol/log evidence and obtain explicit execution authorization before the documented manual command. Normal/ASan+UBSan results:12 passing suites /450,190 reported checks,232 new probe checks, no final warnings/findings; real loopback skipped at EPERM, not sanitized live verification. Existing tests and Stage 4B.1 manual evidence are preserved. No actual registration or later-stage implementation is claimed.
+
+See [Stage 4B PRO experiment](STAGE4B_PRO_EXPERIMENT.md) for exact build/dry-run/manual commands, observed server identity, acceptance criteria and evidence limits.
+
+
+## Stage 4B.2 explicit loopback source binding
+
+Expose optional `--source-ip` through existing ControlSocketOptions/source bind, accepting only127.0.0.1/127.0.0.2 with ephemeral port0; destination remains exactly127.0.0.1. Verify getsockname before Session establishment, report requested/observed sources and reject mismatches without fallback. Retain errno and exact-once cleanup. The user-reported initial PRO reset and existing PPSSPP connection motivate a duplicate-IP hypothesis, not a confirmed cause; manual alias binds succeeded. Source implementation/verification is complete; the next PRO attempt remains manual, with no interface/server/wire/data-plane changes from Codex.
+
+See [explicit-source evidence and manual command](STAGE4B_PRO_EXPERIMENT.md#explicit-loopback-source-binding-follow-up).
+
+
+## Stage 4B.2 targeted reconnect timing refinement
+
+The user reports real control-registration successes, an immediate same-process second-cycle reset and successful separate one-second-spaced processes. Pinned source admits new streams before processing existing EOF and separates leave from registration logout, but its16-user duplicate-IP cap differs from the reported installed-server behavior. Root cause is not conclusive. Add only probe-level `--reconnect-delay-ms`0..30000 (default0), after successful closure/drain/reset and before the next explicitly requested cycle, with finite monotonic/cancellation-aware waits and actual timing output. No further networking-core change or automatic retry is introduced. Implementation and deterministic verification complete; delayed actual PRO execution remains manual.
+
+See [reconnection evidence and exact manual command](STAGE4B_PRO_EXPERIMENT.md#reconnection-timing-investigation).
+
+
+## Stage 4B.2 control-plane completion and Stage 4B.3 gate
+
+Stage 4B.2 is COMPLETE within the diagnostic control-plane scope. The user reports successful two-cycle same-process execution against owned PPSSPP1.20.4 using127.0.0.2 →127.0.0.1:27312, ULUS10391/MHP2Q000 and1000ms reconnect delay. Actual wait and observed inter-cycle interval were both1000ms; source ports59247/59254, valid scan/BSSID responses, MHP2Q023 scan observation, one heartbeat and4/4 terminal outcomes per cycle, bothOK/errno0 and2 opened/2 close calls/2 confirmed closes. Immediate reconnect remains a known failure;1000ms is a tested local policy, not a universal protocol requirement. The timing hypothesis is strengthened but the rejection mechanism remains unproven. Stage 4B.3 is CONDITIONALLY READY for separately authorized shared-group peer discovery only; native/data-plane/gameplay gates remain. No implementation, test rerun, networking, commit or push is part of this update.
+
+See [final manual validation](STAGE4B_PRO_EXPERIMENT.md#completed-control-plane-validation) and the [next experiment gate](STAGE4B_PRO_EXPERIMENT.md#next-experiment-gate); earlier sections retain their historical checkpoint results.

@@ -106,3 +106,31 @@ The twelve registered CTests comprise the unchanged ten original suites, a sysca
 **Stage 4B.1 COMPLETE; Stage 4B.2 CONDITIONALLY READY** only with explicit authorization and an identified owned local PRO server. No non-loopback networking occurred. Normal-build loopback success does not establish naturally occurring kernel short-write/EAGAIN coverage, sanitized real-loopback coverage, actual PRO registration or PPSSPP/native interoperability. The original macOS failure was consistent with the independently reproduced fixture timing defect; its exact historical bytes were not captured. Stage 4A and initial Stage 4B results remain historical evidence; no new tests or networking were executed for this documentation update.
 
 See [Stage 4B control I/O](STAGE4B_CONTROL_IO.md) for the actual interface, historical and current results, resource accounting and evidence limits.
+
+
+## Stage 4B.2 deterministic diagnostic coverage
+
+The new `mhnet.pro_probe` suite verifies the actual CLI/support code using the existing syscall seam, with no OS sockets: configuration/non-loopback rejection, no-opt-in/help/dry-run without create, successful exact wire progression, empty/two-row scans, peer/BSSID joining, EOF-based join rejection, EOF/refusal, connect/scan/join deadlines, bounded heartbeat observation, cancellation, leave/cleanup, closure uncertainty, wait errno, nonzero failure codes and fresh second cycles. All prior test sources and exact comparisons remain unchanged. **232 new checks;23 scripted descriptors/23 close calls/zero live or duplicate closes.** Normal and ASan+UBSan pass12 suites /450,190 reported checks; the thirteenth test, real loopback, skips at EPERM bind. Zero final compiler warnings/findings. CLI help/full dry-run succeed without sockets. No actual PRO connection or OS signal-delivery test is claimed; Stage 4B.1 manual normal-build loopback evidence remains distinct from sandbox sanitizer coverage.
+
+See [Stage 4B PRO experiment](STAGE4B_PRO_EXPERIMENT.md) for exact build/dry-run/manual commands, observed server identity, acceptance criteria and evidence limits.
+
+
+## Stage 4B.2 explicit-source regression coverage
+
+Targeted tests add alias-source configuration, bind-before-connect ordering, invalid source/destination rejection, actual bind errno with no connect/fallback and one close, getsockname IP/port/query failure, no Session/LOGIN on mismatch, endpoint retention and clearing across reset/fd reuse, explicit/default CLI diagnostics and socket-free dry run. Exact protocol byte comparisons remain intact. Normal/ASan+UBSan pass12 suites /450,665 reported checks (20,171 owner;301 probe;430,193 earlier core/integration); real loopback skips at EPERM. Source suites account for55 and31 scripted descriptors respectively, one close call each and no live/duplicate closes. This does not verify actual alias-source PRO admission or sanitized real sockets.
+
+See [explicit-source evidence and manual command](STAGE4B_PRO_EXPERIMENT.md#explicit-loopback-source-binding-follow-up).
+
+
+## Stage 4B.2 reconnect-delay coverage
+
+Additional deterministic checks cover argument/raw-option validation and socket-free dry run;0/25/1000/30000ms progression; exactly closed resources before each wait/open; default, single-cycle, failed-cycle and final-cycle behavior; cancellation during and after the delay; wait error, backward/stalled clocks; no second open on failure; fresh incarnations and exact two-cycle wire histories. Current normal/ASan+UBSan:12 passing suites /450,800 reported checks including436 probe checks,46 probe descriptors/46 close calls/zero live or duplicate closes. Core/previous source-binding tests remain intact. Sandbox real loopback skips at EPERM. User-reported all13 manual macOS CTests passing and successful/failed real PRO experiments predate this refinement; they do not verify delayed same-process success or live-socket sanitizer coverage.
+
+See [reconnection evidence and exact manual command](STAGE4B_PRO_EXPERIMENT.md#reconnection-timing-investigation).
+
+
+## Stage 4B.2 final externally verified control-plane acceptance
+
+The user-reported final actual PPSSPP1.20.4 run completes Stage 4B.2 control-plane acceptance: source127.0.0.2, server127.0.0.1:27312, ULUS10391/MHP2Q000, two successful same-process cycles with configured/actual wait and observed inter-cycle interval1000ms. Ports59247/59254; both cycles receive SCAN_COMPLETE/CONNECT_BSSID, observeMHP2Q023, transmit one heartbeat, collect4/4 terminal outcomes and finishOK/errno0; cumulative descriptors2 opened/2 close calls/2 confirmed closes. Immediate reconnect remains a known limitation; no minimum or universal delay has been established. This normal manual PRO evidence is separate from earlier all13 manual macOS CTests and sandbox12-suite/450,800-check normal/ASan+UBSan results that skipped real loopback. No new tests were run for this documentation update. Stage 4B.3 is CONDITIONALLY READY for a separately authorized shared-group peer discovery experiment; actual shared-peer/data-plane/native/gameplay compatibility remains unverified.
+
+See [final manual validation](STAGE4B_PRO_EXPERIMENT.md#completed-control-plane-validation) and the [next experiment gate](STAGE4B_PRO_EXPERIMENT.md#next-experiment-gate); earlier sections retain their historical checkpoint results.

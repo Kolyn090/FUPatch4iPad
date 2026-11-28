@@ -13,6 +13,7 @@
 namespace mhnet {
 namespace {
 constexpr Ipv4Address loopback{127,0,0,1};
+constexpr Ipv4Address loopback_alias{127,0,0,2};
 bool same_endpoint(TransportEndpoint a, TransportEndpoint b) noexcept { return a.ipv4 == b.ipv4 && a.port == b.port; }
 SocketCall result(std::int64_t n) noexcept { return {n, n < 0 ? errno : 0}; }
 sockaddr_in address(TransportEndpoint endpoint) noexcept {
@@ -82,7 +83,7 @@ ControlSocket::ControlSocket(SessionConfiguration c, ControlSocketOptions o, Con
     : config_(std::move(c)), options_(o), calls_(calls) {}
 Status ControlSocket::create(const SessionConfiguration& c, const ControlSocketOptions& o,
                              std::unique_ptr<ControlSocket>& out, ControlSocketSyscalls& calls) noexcept {
-    if (c.server.ipv4 != loopback || c.server.port == 0 || (o.source && o.source->ipv4 != loopback)) return Status::invalid_endpoint;
+    if (c.server.ipv4 != loopback || c.server.port == 0 || (o.source && o.source->ipv4 != loopback && o.source->ipv4 != loopback_alias)) return Status::invalid_endpoint;
     if (c.synthetic_transport_io) return Status::unsupported_profile;
     if (!o.connect_timeout_ms || !o.work_per_step || o.work_per_step > 32 || !o.write_chunk || o.write_chunk > 1024) return Status::invalid_argument;
     try {
@@ -139,7 +140,7 @@ Status ControlSocket::start(TransportTime now) noexcept {
     if(incarnation_==std::numeric_limits<std::uint64_t>::max()) return Status::generation_exhausted;
     // Subtraction based deadlines cannot wrap, but reject a deadline that cannot be represented.
     if(now>std::numeric_limits<TransportTime>::max()-options_.connect_timeout_ms) return Status::invalid_argument;
-    now_=started_=now; ++incarnation_; totals_.status=Status::ok; totals_.error=0;
+    now_=started_=now; ++incarnation_; totals_.status=Status::ok; totals_.error=0; totals_.effective_source.reset();
     const auto tick=session_->advance_time(now); if(tick!=Status::ok) return tick;
     auto r=calls_.open(); trace(ControlSocketAction::open,r.value<0?Status::transport_failure:Status::ok,r.error);
     if(r.value<0) { phase_=ControlSocketPhase::closed; totals_.status=Status::transport_failure; totals_.error=r.error; return Status::transport_failure; }
@@ -199,7 +200,11 @@ Status ControlSocket::step(ControlSocketToken token, TransportTime now) noexcept
                 if(r.value>=0 && !same_endpoint(endpoint,config_.server)) return fail(Status::invalid_endpoint,0);
             } else if(verify_stage_==2) {
                 r=calls_.local(fd_,endpoint);
-                if(r.value>=0 && (endpoint.ipv4!=loopback || !endpoint.port || (options_.source && options_.source->port && endpoint.port!=options_.source->port))) return fail(Status::invalid_endpoint,0);
+                if(r.value>=0) {
+                    totals_.effective_source=endpoint;
+                    const auto expected_ip=options_.source?options_.source->ipv4:loopback;
+                    if(endpoint.ipv4!=expected_ip || !endpoint.port || (options_.source && options_.source->port && endpoint.port!=options_.source->port)) return fail(Status::invalid_endpoint,0);
+                }
             } else {
                 status=session_->transport_established(connection_);
                 if(status!=Status::ok) return status;

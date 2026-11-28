@@ -1,12 +1,16 @@
 # Stage 4B readiness
 
-## Current checkpoint — Stage 4B.1 complete
+## Current checkpoint — Stage 4B.2 complete within control-plane scope
 
-**Stage 4B.1 COMPLETE; Stage 4B.2 CONDITIONALLY READY.** [Stage 4B control I/O](STAGE4B_CONTROL_IO.md#completed-manual-macos-loopback-validation) records externally observed normal-build macOS validation reported by the user: scripted control **19,765 checks** (44 descriptors opened/closed, zero live/duplicate closes), real loopback **947 checks** (15 fixture descriptors opened/closed), both suites passing, and **all20 executions** of `--repeat until-fail:20` passing. The initial loopback execution took **0.05s**; no further runtime measurements are inferred. No non-loopback networking occurred.
+**Stage 4B.1 COMPLETE; Stage 4B.2 COMPLETE; Stage 4B.3 CONDITIONALLY READY** for a separately authorized shared-group peer discovery experiment. [Final actual-server evidence](STAGE4B_PRO_EXPERIMENT.md#completed-control-plane-validation) records the user-reported normal manual run against owned PPSSPP1.20.4: server127.0.0.1:27312, source127.0.0.2, productULUS10391, groupMHP2Q000, two successful same-process cycles with configured and actual wait1000ms and actual closure-to-next-attempt interval1000ms.
 
-The prior sandbox ASan+UBSan run passed **11 suites /449,958 checks** without warnings/findings but **skipped real loopback** because bind returned EPERM. It does not establish sanitized real-socket coverage. The original failed macOS run was consistent with the independently reproduced fixture timing defect; its exact historical byte discrepancy was not captured. Earlier results remain preserved in the control I/O report.
+Effective source ports were59247 and59254. Both cycles received SCAN_COMPLETE and CONNECT_BSSID, discoveredMHP2Q023 in scan results, transmitted one heartbeat, collected4/4 terminal outcomes and finishedOK/errno0. Final accounting:2 opened,2 close calls,2 confirmed closes. Scan observationMHP2Q023 is not shared-group participant discovery in the selectedMHP2Q000 group.
 
-Stage 4B.2 requires **explicit authorization and identification of an owned local PRO server**, including its numeric endpoint and recorded build/configuration. The owner remains127.0.0.1-only; endpoint expansion requires separate scope. No actual PRO registration or server availability is verified. Real PDP/PTP, native/title/hall/gameplay gates remain unchanged; no Stage 4B.2 work has begun.
+Immediate reconnect remains a known limitation: the earlier cycle2 reset with errno54 after local closure/reconnect in the same millisecond. Delayed same-process success strengthens the cleanup-timing hypothesis without proving the original rejection mechanism. The tested1000ms policy applies to this configuration; it is not a universal protocol requirement or a remote-removal acknowledgement. Default delay remains0 and no retries were added.
+
+The user-reported all13 manual macOS CTests passing and the prior sandbox normal/ASan+UBSan result of12 passing suites /450,800 checks with real loopback skipped at EPERM remain distinct. The final actual PRO result is not real-socket sanitizer evidence. [Earlier Stage 4B.1 validation](STAGE4B_CONTROL_IO.md#completed-manual-macos-loopback-validation), source failures, prior counts and static limitations remain preserved; no tests or networking were executed during this documentation-only update.
+
+Stage 4B.3 requires explicit authorization and identification of the owned peer/product/group/identity configuration with independent peer/server observations, as defined by the [next experiment gate](STAGE4B_PRO_EXPERIMENT.md#next-experiment-gate). Destination remains exactly127.0.0.1; explicit source choices and the fail-closed data plane are unchanged. Native/title integration, PDP/PTP, shared hall and gameplay remain unverified and outside this completion. No Stage 4B.3 work has begun.
 
 ## Historical Stage 4A.6 assessment
 

@@ -1,8 +1,8 @@
-# MHNet standalone core and TCP control owner — Stage 4B.1
+# MHNet standalone core and validated PRO control client — Stage 4B.2
 
 Implemented: dependency-free C++17 values, identity/room/registry services, a 17-schema lobby codec, offline PRO control, simulated PDP/PTP, diagnostic framing, a single-owner session coordinator and a test-only multi-participant integration harness. CMake builds the platform-neutral static core and ten original test executables; supported POSIX builds also add a separate TCP control library and one test executable with scripted and loopback CTest entries. This is separate from the Python patcher and TypeScript GUI; no repository-wide build system or package dependency was added.
 
-The [Stage 3D contracts](../docs/IMPLEMENTATION_PLAN.md) remain the baseline. The restricted nonblocking TCP control owner has completed Stage 4B.1 through manually verified normal-build macOS loopback tests outside the sandbox; sandbox sanitizer runs skipped real loopback. Real data I/O, workers, callbacks, native hooks, GUI integration and game execution are **not implemented**. Neither library nor tests load proprietary binaries. No PPSSPP implementation was copied, and licensing/notices are unchanged. Offline correctness does not establish actual registration, PPSSPP interoperability or Gathering Hall readiness.
+The [Stage 3D contracts](../docs/IMPLEMENTATION_PLAN.md) remain the baseline. The control owner has completed Stage 4B.1 loopback validation, and the diagnostic client has completed Stage 4B.2 actual PRO control-plane validation including delayed same-process reconnect, as manually reported outside the sandbox. Sandbox sanitizer runs skipped real loopback. Real data I/O, workers, callbacks, native hooks, GUI integration and game execution are **not implemented**. Neither library nor tests load proprietary binaries. No PPSSPP implementation was copied, and licensing/notices are unchanged. Offline correctness does not establish actual registration, PPSSPP interoperability or Gathering Hall readiness.
 
 ## Structure and build
 
@@ -462,3 +462,33 @@ Destination/source binding is limited to numeric127.0.0.1. SO_ERROR plus actual 
 The prior sandbox ASan+UBSan run passes11 suites /449,958 checks (430,193 original +19,765 scripted), with no warnings/findings, but **skips real loopback** at EPERM bind. It is not sanitized real-loopback validation. Earlier448,576-check/43-descriptor results and the fixture timing investigation remain in the [historical report](../docs/STAGE4B_CONTROL_IO.md). The original failed macOS run was consistent with the independently reproduced timing defect; its exact byte discrepancy was not captured.
 
 **Stage 4B.2 CONDITIONALLY READY**, subject to explicit authorization and identification of an owned local PRO server. No actual PRO registration, PPSSPP/native interoperability or real PDP/PTP is verified. The current owner remains127.0.0.1-only. This update changes documentation only; no networking or Stage 4B.2 work was performed.
+
+
+## Stage 4B.2 standalone diagnostic client
+
+The [`mhnet_pro_probe` executable](tools/pro_probe_main.cpp) wraps the unchanged ControlSocket with explicit `--execute` opt-in, safe help/dry-run, strict127.0.0.1-only configuration and a bounded real-monotonic LOGIN → SCAN → join/BSSID → heartbeat → leave/close/drain sequence. Empty scans are valid; `--cycles 2` explicitly requests one fresh second connection. Signal handlers only set a cancellation flag; actual closure precedes reset and the data plane remains fail-closed. This tool adds no protocol implementation or native/game path.
+
+[Build, complete interface and operator commands](../docs/STAGE4B_PRO_EXPERIMENT.md) record the user-identified PPSSPP1.20.4 server at `/Applications/PPSSPPSDL.app`, process `PPSSPPSDL`, observed IPv4 TCP `*:27312` listener and intended destination127.0.0.1:27312. The wildcard server requires an isolated owned test environment; client loopback restriction does not constrain server exposure. **No actual connection is authorized or executed here.**
+
+**VERIFIED:**232 new deterministic checks; normal and ASan+UBSan pass12 suites /450,190 reported checks, with real loopback skipped at EPERM bind (not sanitized real-loopback success). New tests account for23 scripted descriptors/23 close calls/zero live or duplicate closes, including explicit uncertain-close refusal. Help and the full proposed dry run pass without sockets. Core and all earlier regression sources/exact wire assertions remain unchanged; zero final compiler warnings/sanitizer findings. Client preparation is complete; actual PRO registration remains unverified and pending separately authorized manual execution. No commit or push occurred.
+
+
+### Stage 4B.2 explicit loopback source
+
+`mhnet_pro_probe --source-ip 127.0.0.2` reuses ControlSocket's existing source bind before connect, using an ephemeral source port. Explicit sources are restricted to127.0.0.1/127.0.0.2; the destination stays exactly127.0.0.1. Omission preserves automatic binding behavior. Existing getsockname verification now checks the requested source; copied `effective_source` and requested/effective diagnostic fields expose the actual local endpoint, including mismatches. Bind failures preserve errno, close once and never fall back. Protocol serialization and the fail-closed data plane are unchanged.
+
+The user-reported first default-source PRO experiment wrote LOGIN/SCAN then reset with macOS ECONNRESET54 before any response; cleanup succeeded. PPSSPP's own127.0.0.1 PRO connection and manual binding to127.0.0.1/127.0.0.2 were verified externally. Duplicate-IP admission rejection is a leading hypothesis, not confirmed cause. [Full evidence and the exact alias-source manual command](../docs/STAGE4B_PRO_EXPERIMENT.md#explicit-loopback-source-binding-follow-up) distinguish those observations from deterministic tests. Current normal/ASan+UBSan:12 passing suites /450,665 checks, no warnings/findings; real loopback still skips at EPERM bind. Codex makes no PRO connection or interface change; no real alias-source success is claimed.
+
+
+### Stage 4B.2 bounded reconnect timing
+
+`--reconnect-delay-ms 0..30000` (default0) optionally waits only between successful fully cleaned cycles. `--cycles 2 --reconnect-delay-ms 1000` retains the same owner while delaying the second attempt; there are no retries. The wait uses the existing monotonic runtime, no descriptor and at most20ms per poll, observes cancellation and has a finite work ceiling. Output distinguishes actual deliberate wait from observed local-close-to-next-attempt elapsed time; neither proves remote registration removal. Omission preserves immediate reconnect. No networking-core changes were required.
+
+The user reports four successful actual control-registration sessions, an immediate second-cycle reset3ms after same-millisecond close/reconnect, two successful separate processes one second apart, and all13 manual macOS CTests passing including loopback. Server-side removal/admission timing is a leading hypothesis, not confirmed cause; process separation also removes client state. [Exact observations, pinned-source review and manual command](../docs/STAGE4B_PRO_EXPERIMENT.md#reconnection-timing-investigation) keep these results separate from deterministic tests. Current sandbox normal/ASan+UBSan:12 suites /450,800 checks, no warnings/findings; loopback skips at EPERM. No PRO connection, commit or push by Codex.
+
+
+### Stage 4B.2 control-plane validation complete
+
+**Stage 4B.2 COMPLETE; Stage 4B.3 CONDITIONALLY READY** for separately authorized shared-group peer discovery. The user reports two successful actual same-process cycles against PPSSPP1.20.4, server127.0.0.1:27312/source127.0.0.2, ULUS10391/MHP2Q000, with configured and actual wait1000ms and observed inter-cycle interval1000ms. Ports59247/59254; both receive SCAN_COMPLETE/CONNECT_BSSID, observeMHP2Q023, transmit one heartbeat, collect4/4 outcomes and finishOK/errno0. Final descriptors:2 opened,2 close calls,2 confirmed closes.
+
+Immediate reconnect remains a known failure. The tested `--cycles 2 --reconnect-delay-ms 1000` policy is specific evidence, not a universal protocol requirement; timing is supported but the original rejection mechanism is unconfirmed. [Full final evidence and next gate](../docs/STAGE4B_PRO_EXPERIMENT.md#completed-control-plane-validation) distinguish this manual normal-build PRO result from previous sandbox normal/ASan+UBSan tests (12 suites/450,800 checks, real loopback skipped) and earlier manual all13-suite success. No implementation, networking or tests were run in this documentation update; no commit/push. Data plane remains fail-closed and game synchronization unavailable.

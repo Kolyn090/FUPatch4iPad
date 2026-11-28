@@ -30,7 +30,7 @@ enum class ControlSocketAction : std::uint8_t { open, configure, bind, connect, 
 struct ControlSocketToken { std::uint64_t incarnation{}; int descriptor{-1}; };
 struct ControlSocketOptions {
     TransportTime connect_timeout_ms{5000};
-    std::optional<TransportEndpoint> source{}; // If supplied, exactly 127.0.0.1; port zero allowed.
+    std::optional<TransportEndpoint> source{}; // If supplied, exactly 127.0.0.1 or 127.0.0.2; port zero allowed.
     std::size_t work_per_step{8}; // 1..32 bounded state-machine actions (one syscall per I/O action).
     std::size_t write_chunk{1024}; // 1..1024; a smaller value deliberately limits each send.
 };
@@ -42,6 +42,9 @@ struct ControlSocketView {
     ControlSocketPhase phase{}; ControlSocketToken token{}; ProConnectionId connection{};
     bool want_read{}, want_write{}, receipt_pending{}, needs_step{}; std::size_t input_bytes{};
     Status status{Status::ok}; int error{};
+    // Last getsockname observation for this incarnation, including a rejected mismatch.
+    // Retained after close/reset for diagnostics; cleared on the next start.
+    std::optional<TransportEndpoint> effective_source{};
     std::uint64_t opened{}, close_calls{}, confirmed_closes{}, sent{}, received{}, receipt_retries{}, input_retries{}, diagnostic_drops{};
 };
 // Owns Session and a fail-closed data plane. No mutable Session or reset attestation escapes.

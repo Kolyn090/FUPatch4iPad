@@ -159,3 +159,27 @@ The prior sandbox ASan+UBSan run passed11 suites /449,958 checks without warning
 **Stage 4B.2 is CONDITIONALLY READY**, subject to explicit authorization and identification of an owned local PRO server and its build/configuration/numeric endpoint. No live server availability, PRO registration or interoperability is established. The owner remains127.0.0.1-only; real PDP/PTP, PPSSPP, native/game hooks and title/gameplay gates remain deferred. This documentation update starts no implementation or network experiment; stop after Stage 4B.1.
 
 See [Stage 4B control I/O](STAGE4B_CONTROL_IO.md) for the actual interface, historical and current results, resource accounting and evidence limits.
+
+
+## Stage 4B.2 client prepared; manual execution gate
+
+The standalone diagnostic client and deterministic tests are implemented around unchanged ControlSocket, preserving exact127.0.0.1 destination validation, fail-closed data resources, retained receipts and actual-close-before-reset. User-identified server: PPSSPP1.20.4, `/Applications/PPSSPPSDL.app`, process `PPSSPPSDL`, IPv4 TCP `*:27312`; intended destination127.0.0.1:27312 and ULUS10391. **Stop before the first actual PRO connection.** Explicit authorization of the experiment and verified server isolation/build/log configuration precede the provided manual command. Normal/ASan+UBSan pass12 suites /450,190 checks (232 new), with real loopback skipped at EPERM and no final warnings/findings. No registration, PPSSPP/native interoperability, data-plane/GUI work, commit or push is claimed; later gates remain unchanged.
+
+See [Stage 4B PRO experiment](STAGE4B_PRO_EXPERIMENT.md) for exact build/dry-run/manual commands, observed server identity, acceptance criteria and evidence limits.
+
+
+The subsequent [explicit-source follow-up](STAGE4B_PRO_EXPERIMENT.md#explicit-loopback-source-binding-follow-up) records the user's initial PRO reset after local LOGIN/SCAN writes, successful cleanup, existing PPSSPP127.0.0.1 connection and manual alias binds. Duplicate-IP admission rejection remains a hypothesis. The probe can now explicitly bind127.0.0.2 before connecting to127.0.0.1, with exact local-address verification, errno/no-fallback cleanup and updated deterministic coverage. Codex makes no PRO connection or interface/server change; the next actual source-bound experiment remains manual.
+
+
+## Stage 4B.2 immediate reconnect investigation
+
+Actual single-session PRO control operations succeeded externally. Immediate same-process reconnect reset, while separate processes one second apart succeeded; remote cleanup/admission timing is plausible and retained client state remains a confound. Optional bounded reconnect delay is prepared for a controlled same-process comparison; default0 and two-cycle cap are preserved, no retries/core changes. Request `--cycles 2 --reconnect-delay-ms 1000` for the next manual run. Normal/ASan+UBSan deterministic regressions pass; no Codex PRO connection, commit or push. Native/data-plane/gameplay gates remain unchanged.
+
+See [reconnection evidence and exact manual command](STAGE4B_PRO_EXPERIMENT.md#reconnection-timing-investigation).
+
+
+## Stage 4B.2 complete; Stage 4B.3 shared-group discovery gate
+
+Stage 4B.2 control-plane validation is COMPLETE: the actual owned PPSSPP1.20.4 server accepted both delayed same-process cycles from127.0.0.2, with valid scan/BSSID/heartbeat/leave,4/4 outcomes per cycle,OK/errno0 and2 opened/closed/confirmed descriptors. Configured/actual wait and observed inter-cycle interval were1000ms; source ports59247/59254 and scan groupMHP2Q023 are recorded in the experiment guide. Immediate reconnect remains a known limitation; the tested1000ms policy strengthens but does not prove server-cleanup timing as the cause and is not a universal protocol requirement. Stage 4B.3 is CONDITIONALLY READY for separately authorized shared-group peer discovery with an identified owned peer and independent observations. No Stage 4B.3 experiment, implementation, networking, commit or push occurs here; native/PDP/PTP/gameplay gates remain unchanged.
+
+See [final manual validation](STAGE4B_PRO_EXPERIMENT.md#completed-control-plane-validation) and the [next experiment gate](STAGE4B_PRO_EXPERIMENT.md#next-experiment-gate); earlier sections retain their historical checkpoint results.

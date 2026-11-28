@@ -22,13 +22,15 @@ public:
     std::array<std::uint8_t,32768> transmitted{}, incoming{}; std::size_t sent{}, in_begin{}, in_end{};
     std::array<SocketCall,32> send_script{}; std::size_t script_size{}, script_cursor{};
     std::size_t read_chunk{4096};
+    std::optional<TransportEndpoint> local_override{}; TransportEndpoint last_bind{};
+    std::size_t connects{}, call_order{}, bind_order{}, connect_order{}; int local_error{};
     ~Calls() override { scripted_opened+=opened; scripted_closes+=closes; scripted_live+=live; scripted_duplicates+=duplicate_closes; }
     SocketCall open() noexcept override { if(open_error)return{-1,open_error}; ++opened; ++live; return{fd,0}; }
     SocketCall nonblocking(int) noexcept override { return setup_error?SocketCall{-1,setup_error}:SocketCall{0,0}; }
     SocketCall close_on_exec(int) noexcept override { return cloexec_error?SocketCall{-1,cloexec_error}:SocketCall{0,0}; }
     SocketCall no_sigpipe(int) noexcept override { return sigpipe_error?SocketCall{-1,sigpipe_error}:SocketCall{0,0}; }
-    SocketCall bind(int,TransportEndpoint) noexcept override { ++binds; return bind_error?SocketCall{-1,bind_error}:SocketCall{0,0}; }
-    SocketCall connect(int,TransportEndpoint) noexcept override { return connect_error?SocketCall{-1,connect_error}:SocketCall{0,0}; }
+    SocketCall bind(int,TransportEndpoint endpoint) noexcept override { ++binds; last_bind=endpoint; bind_order=++call_order; return bind_error?SocketCall{-1,bind_error}:SocketCall{0,0}; }
+    SocketCall connect(int,TransportEndpoint) noexcept override { ++connects; connect_order=++call_order; return connect_error?SocketCall{-1,connect_error}:SocketCall{0,0}; }
     SocketCall poll(int,bool read,bool write,SocketReady& out) noexcept override {
         if(poll_error) { const auto e=poll_error; poll_error=0; return{-1,e}; }
         out={read&&(in_begin<in_end||eof||read_error),write&&ready,false,eof}; return{1,0};
@@ -37,7 +39,10 @@ public:
     SocketCall peer(int,TransportEndpoint& out) noexcept override {
         if(peer_error) return{-1,peer_error}; out={{127,0,0,1},static_cast<std::uint16_t>(bad_peer?123:27312)}; return{0,0};
     }
-    SocketCall local(int,TransportEndpoint& out) noexcept override { out={{127,0,0,static_cast<std::uint8_t>(bad_local?2:1)},49152}; return{0,0}; }
+    SocketCall local(int,TransportEndpoint& out) noexcept override {
+        if(local_error) return {-1,local_error};
+        out=local_override.value_or(TransportEndpoint{{127,0,0,static_cast<std::uint8_t>(bad_local?2:1)},49152}); return {0,0};
+    }
     SocketCall send(int,const std::uint8_t* data,std::size_t size) noexcept override {
         ++sends; SocketCall r{static_cast<std::int64_t>(size),0};
         if(script_cursor<script_size) { r=send_script[script_cursor++]; if(r.value>static_cast<std::int64_t>(size)) r.value=static_cast<std::int64_t>(size); }
@@ -431,9 +436,47 @@ void delayed_login_heartbeat_regression() {
     steps(*owner,40,heartbeat_time); CHECK(io.wire()==expected && !owner->view().receipt_pending);
     CHECK(owner->view().sent==155 && owner->view().close_calls==0); owner->shutdown(); CHECK(io.closes==1);
 }
+void explicit_source_binding() {
+    for(Ipv4Address ip:{Ipv4Address{127,0,0,1},Ipv4Address{127,0,0,2}}) {
+        Calls io; io.local_override=TransportEndpoint{ip,49152}; ControlSocketOptions options; options.source=TransportEndpoint{ip,0};
+        auto owner=make(io,options); CHECK(!owner->view().effective_source); establish(*owner);
+        CHECK(io.binds==1 && io.connects==1 && io.last_bind.ipv4==ip && io.last_bind.port==0);
+        CHECK(io.bind_order<io.connect_order && io.bind_order>0);
+        CHECK(owner->view().effective_source && owner->view().effective_source->ipv4==ip && owner->view().effective_source->port==49152);
+        const auto old=owner->view().token; CHECK(owner->shutdown()==Status::ok); drain(*owner); CHECK(owner->reset()==Status::ok);
+        CHECK(owner->view().effective_source->ipv4==ip); // Retain last observation for postmortem output.
+        io.local_override=TransportEndpoint{ip,49153}; CHECK(owner->start(0)==Status::pending); CHECK(!owner->view().effective_source);
+        steps(*owner); CHECK(owner->view().phase==ControlSocketPhase::connected && owner->view().effective_source->port==49153);
+        CHECK(owner->step(old,0)==Status::stale_operation); owner->shutdown(); CHECK(io.opened==2 && io.closes==2 && io.live==0);
+    }
+    for(Ipv4Address ip:{Ipv4Address{0,0,0,0},Ipv4Address{127,0,0,3},Ipv4Address{127,1,0,1},Ipv4Address{192,168,1,1},Ipv4Address{224,0,0,1},Ipv4Address{255,255,255,255}}) {
+        Calls io; ControlSocketOptions options; options.source=TransportEndpoint{ip,0}; std::unique_ptr<ControlSocket> owner;
+        CHECK(ControlSocket::create(config(),options,owner,io)==Status::invalid_endpoint && !owner && io.opened==0);
+    }
+    for(int error:{EADDRNOTAVAIL,EACCES}) {
+        Calls io; io.bind_error=error; ControlSocketOptions options; options.source=TransportEndpoint{{127,0,0,2},0}; auto owner=make(io,options);
+        CHECK(owner->start(0)==Status::transport_failure && owner->view().error==error);
+        CHECK(io.binds==1 && io.connects==0 && io.opened==1 && io.closes==1 && owner->view().confirmed_closes==1);
+        CHECK(!owner->view().effective_source); owner->shutdown(); CHECK(io.closes==1); // No second bind, connect, or close fallback.
+    }
+    for(int scenario=0;scenario<5;++scenario) {
+        Calls io; ControlSocketOptions options;
+        if(scenario!=2) options.source=TransportEndpoint{{127,0,0,2},0};
+        io.local_override=TransportEndpoint{{127,0,0,static_cast<std::uint8_t>(scenario==0?1:2)},static_cast<std::uint16_t>(scenario==3?0:49152)};
+        if(scenario==1) options.source=TransportEndpoint{{127,0,0,1},0};
+        if(scenario==4) io.local_error=EIO;
+        auto owner=make(io,options); CHECK(owner->start(0)==Status::pending);
+        for(unsigned n=0;n<8 && owner->view().token.descriptor>=0;++n) owner->step(owner->view().token,0);
+        CHECK(owner->view().phase==ControlSocketPhase::closed && owner->health().connection==0 && io.sends==0);
+        CHECK(owner->view().status==(scenario==4?Status::transport_failure:Status::invalid_endpoint));
+        CHECK(io.connects==1 && io.closes==1 && io.live==0);
+        if(scenario==4) CHECK(!owner->view().effective_source && owner->view().error==EIO);
+        else CHECK(owner->view().effective_source && owner->view().effective_source->ipv4==io.local_override->ipv4);
+    }
+}
 void scripted_suite() {
     establishment(); exact_wire_and_lifecycle(); write_faults(); receipt_capacity(); read_pressure(); input_allocation_retry();
-    staged_input_disposal(); accepted_input_pressure(); loss_handoff_regression(); read_faults(); prelogin_reads(); timers_and_close(); delayed_login_heartbeat_regression();
+    staged_input_disposal(); accepted_input_pressure(); loss_handoff_regression(); read_faults(); prelogin_reads(); timers_and_close(); delayed_login_heartbeat_regression(); explicit_source_binding();
     CHECK(scripted_opened==scripted_closes && scripted_live==0 && scripted_duplicates==0);
     std::cout<<"Scripted descriptors: "<<scripted_opened<<" opened, "<<scripted_closes<<" close calls, "<<scripted_live<<" live, "<<scripted_duplicates<<" duplicate closes\n";
 }

@@ -1,6 +1,6 @@
 # PPSSPP multiplayer research
 
-This directory contains source-based analysis of the imported PPSSPP revision **454387f4a924164475cdc289d389fe8e4373039f**, Stage 3A/B native ARM64 analysis, Stage 3C PSP MHFU executable comparison and Stage 3D translation/implementation contracts. The project is investigating native MHFU iOS/iPadOS interoperability. The restricted standalone TCP control owner has completed Stage 4B.1 with externally observed successful normal-build macOS loopback validation. No interoperability demonstration exists here.
+This directory contains source-based analysis of the imported PPSSPP revision **454387f4a924164475cdc289d389fe8e4373039f**, Stage 3A/B native ARM64 analysis, Stage 3C PSP MHFU executable comparison and Stage 3D translation/implementation contracts. The project is investigating native MHFU iOS/iPadOS interoperability. The restricted standalone TCP control owner has completed Stage 4B.1 loopback validation and Stage 4B.2 actual PRO control-plane validation, including externally observed successful delayed same-process reconnection. Native MHFU-to-PPSSPP gameplay interoperability remains unverified.
 
 ## Read the analysis
 
@@ -27,6 +27,7 @@ This directory contains source-based analysis of the imported PPSSPP revision **
 | Proposed identity/room and participant policies | [Identity](analysis/protocol/IDENTITY_MAPPING.md), [rooms](analysis/protocol/ROOM_MAPPING.md), [participant ordering](analysis/protocol/PARTICIPANT_ORDERING.md), [gameplay comparison](analysis/protocol/GAMEPLAY_COMPATIBILITY.md) |
 | Standalone MHNet readiness and acceptance | [Architecture](docs/MHNET_ARCHITECTURE.md), [interface](docs/MHNET_INTERFACE.md), [transport](docs/TRANSPORT_ADAPTATION.md), [test specification](docs/TEST_SPECIFICATION.md), [implementation plan](docs/IMPLEMENTATION_PLAN.md) |
 | Implemented offline session, codecs, virtual-network integration and tests | [MHNet build/API/coverage](mhnet/README.md) |
+| Standalone PRO diagnostic client and owned-server manual experiment | [Stage 4B.2 preparation](docs/STAGE4B_PRO_EXPERIMENT.md) |
 | TCP owner interface, loopback restriction and validation gate | [Stage 4B.1 control I/O](docs/STAGE4B_CONTROL_IO.md) |
 | Controlled local-network readiness and missing real-I/O work | [Stage 4B readiness](docs/STAGE4B_READINESS.md) |
 | Findings, protocol differences, next steps | [Findings](docs/FINDINGS.md), [comparison](docs/PROTOCOL_COMPARISON.md), [roadmap](docs/ROADMAP.md) |
@@ -131,3 +132,22 @@ The [real TCP owner](docs/STAGE4B_CONTROL_IO.md) uses explicit nonblocking127.0.
 Prior sandbox ASan+UBSan verification passed11 suites /449,958 checks without warnings/findings but **skipped real loopback** at EPERM bind; it does not establish sanitized real-socket coverage. Historical research, initial verification counts and the fixture investigation remain preserved in the report. The original macOS failure was consistent with the independently reproduced fixture timing defect; its historical exact byte discrepancy was not captured.
 
 **Stage 4B.2 CONDITIONALLY READY**, subject to explicit authorization and identification of an owned local PRO server and its numeric endpoint/build/configuration. No actual PRO registration, PPSSPP/native interoperability or broader connectivity is verified. This update changes documentation only; no implementation, networking, Stage 4B.2 work, commit or push occurred.
+
+
+## Stage 4B.2 diagnostic client prepared; PRO experiment pending
+
+The [standalone `mhnet_pro_probe`](docs/STAGE4B_PRO_EXPERIMENT.md) implements explicit opt-in, socket-free help/dry-run, bounded monotonic control progression and cleanup, optional fresh second cycle and layered status output around unchanged ControlSocket. The loopback-only client and fail-closed data plane are preserved. The user identified PPSSPP1.20.4 (`/Applications/PPSSPPSDL.app`, process `PPSSPPSDL`) with IPv4 TCP `*:27312`; the intended client destination is127.0.0.1:27312 for ULUS10391. Server isolation/build/log prerequisites and exact manual commands are documented. **No PRO connection was initiated by Codex.** The [later explicit-source follow-up](docs/STAGE4B_PRO_EXPERIMENT.md#explicit-loopback-source-binding-follow-up) records the user's reset-before-response experiment, unconfirmed duplicate-IP hypothesis and optional127.0.0.2 source bind; the next actual attempt remains manual.
+
+Normal and ASan+UBSan pass12 suites /450,190 reported checks, including232 new probe checks; the real-loopback CTest skips at EPERM bind, not a sanitizer pass for live sockets. All previous suites remain intact. The new seam accounts for23 descriptors/23 close calls/zero live or duplicate closes; no final warnings/findings. No PPSSPP/native game launch, non-loopback networking, production/GUI/dependency change, branch change, commit or push occurred. Preparation is complete; actual registration, PPSSPP/native multiplayer and game synchronization remain unverified.
+
+
+## Stage 4B.2 reconnect timing refinement
+
+The user reports four successful real PRO control-registration sessions from127.0.0.2, an immediate same-process second-cycle reset, successful one-second-spaced separate processes, and all13 manual macOS CTests passing. [The reconnect investigation](docs/STAGE4B_PRO_EXPERIMENT.md#reconnection-timing-investigation) preserves exact timestamps and the unresolved server-cleanup/client-state distinction. Probe-only `--reconnect-delay-ms`0..30000 (default0) now provides a bounded, cancellation-aware wait after successful closure/cleanup and before the next cycle, with measured timing and no retries or core changes. Current sandbox normal/ASan+UBSan:12 suites /450,800 reported checks, loopback skipped at EPERM, no warnings/findings. No actual delayed PRO connection from Codex; no commit or push. Game synchronization remains unavailable.
+
+
+## Stage 4B.2 control-plane complete; Stage 4B.3 conditional
+
+**Stage 4B.2 COMPLETE within its documented control-plane scope.** The user reports successful two-cycle same-process PRO execution against owned PPSSPP1.20.4,127.0.0.2 →127.0.0.1:27312, ULUS10391/MHP2Q000. Configured/actual wait and observed inter-cycle interval were1000ms. Both cycles receive scan/BSSID responses, observeMHP2Q023, transmit one heartbeat, collect4/4 outcomes and finishOK/errno0; source ports59247/59254 and cumulative descriptors2 opened/2 close calls/2 confirmed closes. [Final evidence](docs/STAGE4B_PRO_EXPERIMENT.md#completed-control-plane-validation) preserves prior experiments and separate sandbox sanitizer limits.
+
+Immediate reconnect remains a known limitation.1000ms is the tested local reconnect policy, not a universal protocol requirement; success strengthens the cleanup-timing hypothesis without establishing the original rejection mechanism. **Stage 4B.3 CONDITIONALLY READY** for a separately authorized shared-group peer discovery experiment with an identified owned peer. No shared-peer/native/PDP/PTP/gameplay compatibility is claimed. This update changes documentation only; no networking, implementation, test rerun, commit or push.
