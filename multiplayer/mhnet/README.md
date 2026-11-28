@@ -1,8 +1,8 @@
-# MHNet standalone codecs and simulated networking — Stage 4A.4
+# MHNet standalone offline session — Stage 4A.5
 
-Implemented: dependency-free C++17 values, pure peer identity conversion, a single-owner registry, explicit rooms, a bidirectional 17-schema lobby codec, offline PRO control, simulated PDP/PTP transports and a separate gameplay diagnostic framer. CMake builds one static library and eight dependency-free CTest executables. This is separate from the Python patcher and TypeScript GUI; no repository-wide build system or package dependency was added.
+Implemented: dependency-free C++17 values, identity/room/registry services, a 17-schema lobby codec, offline PRO control, simulated PDP/PTP, diagnostic framing and a single-owner session coordinator. CMake builds one static library and nine dependency-free CTest executables. This is separate from the Python patcher and TypeScript GUI; no repository-wide build system or package dependency was added.
 
-The [Stage 3D contracts](../docs/IMPLEMENTATION_PLAN.md) remain the baseline. Live control/data I/O, sockets, workers, callbacks, session coordination, native hooks, GUI integration and game execution are **not implemented**. Neither library nor tests load proprietary binaries. No PPSSPP implementation was copied, and licensing/notices are unchanged. Offline correctness does not establish actual registration, PPSSPP interoperability or Gathering Hall readiness.
+The [Stage 3D contracts](../docs/IMPLEMENTATION_PLAN.md) remain the baseline. Live control/data I/O, sockets, workers, callbacks, native hooks, GUI integration and game execution are **not implemented**. Neither library nor tests load proprietary binaries. No PPSSPP implementation was copied, and licensing/notices are unchanged. Offline correctness does not establish actual registration, PPSSPP interoperability or Gathering Hall readiness.
 
 ## Structure and build
 
@@ -21,7 +21,8 @@ multiplayer/mhnet/
 │   ├── transport_types.hpp
 │   ├── pdp_transport.hpp
 │   ├── ptp_transport.hpp
-│   └── gameplay_framer.hpp
+│   ├── gameplay_framer.hpp
+│   └── session.hpp
 ├── src/
 │   ├── identity.cpp
 │   ├── registry.cpp
@@ -32,7 +33,8 @@ multiplayer/mhnet/
 │   ├── transport_types.cpp
 │   ├── pdp_transport.cpp
 │   ├── ptp_transport.cpp
-│   └── gameplay_framer.cpp
+│   ├── gameplay_framer.cpp
+│   └── session.cpp
 └── tests/
     ├── test_support.hpp
     ├── identity_tests.cpp
@@ -45,7 +47,8 @@ multiplayer/mhnet/
     ├── allocation_failure.hpp
     ├── native_slot_model.hpp
     ├── pdp_transport_tests.cpp
-    └── ptp_transport_tests.cpp
+    ├── ptp_transport_tests.cpp
+    └── session_tests.cpp
 ```
 
 Run from the repository root using existing tools:
@@ -336,3 +339,66 @@ Simple one-shot allocation countdowns are isolated to the two new test executabl
 **VERIFIED:** normal and installed ASan+UBSan builds pass **8/8 suites and 28,982 checks**: prior six suites **25,062** unchanged, PDP **758**, PTP/framer/native model **3,162**. Both builds have **zero compiler warnings and zero sanitizer findings**. Fake-resource histories verify every created/accepted resource closes once, no duplicates and zero residual live resources after reset/destruction. Tests also exercise the 64-write global ceiling, 65,536-byte PDP aggregate ceiling, reserved completion capacity and allocation failures without partial fan-out publication. Other platforms were not built; these are simulated results, not timing or delivery measurements.
 
 No live networking, PRO server, PPSSPP/native game process, proprietary binary/IPA/ISO loading or modification, production patch/GUI change, dependency/tool installation, branch change, commit or push occurred. Additional shared value/seam and framer files keep ownership and diagnostics separate; there are no scope deviations. Stage 4A.5 coordinator orchestration, live networking, native ABI/authentication/status verification, unsupported lobby descriptor/minidata/roster schemas and game authority remain deferred. Do not infer native/PPSSPP interoperability from simulated transport. Stop after Stage 4A.4.
+
+## Stage 4A.5 offline session coordinator
+
+`session.hpp/.cpp` composes all implemented components in **one offline session lifecycle**. These are implemented **PROPOSED MHNet policies**, constrained by the [architecture](../docs/MHNET_ARCHITECTURE.md), [interface](../docs/MHNET_INTERFACE.md), [transport contract](../docs/TRANSPORT_ADAPTATION.md), [room policy](../analysis/protocol/ROOM_MAPPING.md), [identity policy](../analysis/protocol/IDENTITY_MAPPING.md) and [participant ordering](../analysis/protocol/PARTICIPANT_ORDERING.md). They are not recovered original-game behavior or native/PPSSPP runtime results. The larger combined offline harness remains Stage 4A.6.
+
+`Session::create(configuration, io, out)` validates and copies local MAC/IPv4/nickname, product ULUS10391, explicit numeric server IPv4/ushort port (default 27312), Q/A family/index and component budgets before publishing an object. Server IPv4 has no implicit default; DNS is absent. Only the existing direct IPv4, zero-offset, no relay/ENet/UPnP/NAT profile is accepted. No HR/code mapping, network access or simulated endpoint creation occurs at initialization. Failure leaves `out` unchanged. Three read-only `configuration_status()` accessors expose existing component validation without fabricating a control connection or membership; component behavior and previous tests are unchanged. No statuses were added.
+
+The registry is owned before its reference consumers and destroyed after them. The coordinator owns PRO, PDP/PTP, a synthetic lobby harness, bounded per-handle gameplay diagnostics, resource-token bookkeeping and events. The caller-owned `SimulatedTransportIo` outlives the session. No mutable component/registry references, callbacks, global state, locks or worker threads are exposed. Ordinary destruction closes owned data resources; call `invalidate`, pump and consume required results **before destruction** if those results must remain observable. The external control transport remains the caller's responsibility.
+
+| Public operation group | Implemented interface / boundary |
+|---|---|
+| Control | `transport_established`, `login`, `scan`, `join`, `leave`, `cancel_control`, `pending_control_write`, `report_control_write`, `receive_control`, `control_eof`, `control_failed`, `reset_control` delegate to PRO |
+| Session | `pump`, `advance_time`, `invalidate`, `health`, `snapshot`, `poll_events`, `diagnostics`; explicit copied values and bounded retries |
+| PDP | Acquire/release, pending/report/cancel/failure, incoming/receive delegate to PDP; `pdp_send_synthetic` explicitly opts into fixture bytes |
+| PTP | Open/listen/connect/accept/completions, pending/report, incoming/receive/EOF/failure/cancel/close delegate to PTP; `ptp_send_synthetic` explicitly opts into fixture bytes |
+| Supported lobby | `encode_lobby_record`, `send_lobby`, `receive_lobby` provide explicit record/datagram routing through the unchanged 17-schema codec |
+| Synthetic diagnostics | `synthetic_lobby_feed/finish`, `diagnose_gameplay`, `finish_gameplay_diagnostic`; no actual TCP lobby inference or title forwarding permission |
+
+### Join, membership and readiness
+
+Join first checks a prospective registry generation without mutating the registry; only successful allocating PRO admission is followed by the existing nonallocating `begin_membership`. PRO connection/operation tokens, registry generations and data handle incarnations remain distinct. They are instance scoped and cannot be exchanged between sessions or operation domains.
+
+CONNECT-before-BSSID observations are admitted **provisionally into the sole registry**. Public data/codec operations remain blocked; snapshots expose only reserved local identity, and no provisional roster event is published. BSSID is remembered only for the current join token/generation. A matching successful PRO join outcome then publishes a copied confirmed roster and opens the backend-membership gate. `SessionControlResult` preserves the original `ProOutcome` separately from effective coordinator status: a backend-success outcome after an earlier membership conflict is reported as a coordinator failure and cannot establish joining. Conflicting full/last-five MACs, IPv4 identities, invalid metadata or population overflow invalidate conservatively. Exact duplicate CONNECT is idempotent. Unknown DISCONNECT IPv4 is diagnosed and ignored; ambiguous resolution never chooses an arbitrary peer (registry admission already prevents ambiguous active endpoints).
+
+Successful removal updates the registry, synchronizes both transports, clears all synthetic/diagnostic framing contexts conservatively, then publishes the copied roster. Retry stages distinguish an already applied registry mutation from remaining synchronization/publication work; allocation failure cannot cause duplicate removal or publication. Retiring references remain bounded **until membership ends**. The session offers no early retiring release and never creates `LobbyRetiringPermit`; original removal-message semantics remain unresolved. Exceeding a required registry bound fails the membership rather than silently evicting references.
+
+Readiness is layered: configured; PRO transport, queued/full LOGIN, responsiveness, scan and join phases; separately confirmed backend membership; and a synthetic peer-transport summary. A local-only room is `local_only`. `simulated_transports_ready` means at least one remote, both local PDP ports acquired, and at least one explicitly fake-connected PTP handle for every current remote. It proves neither UDP delivery nor game connectivity. Snapshots always report `game_synchronization_unavailable=true`. No participant indices, leader, HR, quest state, login ACK, pong or leave ACK are invented.
+
+### Pumping, bounded results and diagnostics
+
+Successful I/O notifications accept their input/receipt once and return before postprocessing; callers must **pump pending work rather than replay accepted I/O**. Other public operations pump first and reject the new operation if prior work is blocked. On pre-call allocation/capacity failure the new input/receipt was not accepted; retain and retry that receipt, without writing bytes again. A clock tick may already have advanced PRO time before a data-layer allocation failure: `health().clock_pending` exposes this, pump resumes the same tick, and repeating the same timestamp is safe. Clock regression rejects; component deadlines remain unchanged.
+
+`pump` processes control batches in order, then current-time data deadlines, PDP results, PTP results, session invalidation and cleanup completion. This is a documented component processing order, not a global wire timestamp order. Every accepted asynchronous result remains either in its component, an owned pending batch or the reliable event queue. PRO drain transfers a vector without allocation; PDP/PTP drains may fail allocation and retain their component results. Cursors advance only after processing/publication, so retry cannot duplicate prior events. `poll_events(maximum,out)` copies transactionally, then consumes only those events; it deliberately does not pump, so a full queue can always be drained. `snapshot` copies transactionally and may return backpressure until pending membership work finishes. Nonallocating `health` remains available during blockage, with last-settled state and pending-work flags; it is not an authorization to bypass pumping or the public data gates.
+
+| Coordinator bound | Default / ceiling | Behavior |
+|---|---|---|
+| Reliable events | 128 / 256, minimum 8 | No eviction; block new admission and resume source batches after polling |
+| Diagnostics | 64 / 128, minimum 1 | Ring overwrites oldest with visible saturating drop count; no payload capture |
+| Data token bookkeeping | 128 fixed | Existing component ceilings allow at most 32 PDP + 80 PTP pending operations; not a second transport or roster |
+| Pending source batches | PRO ≤128, PDP ≤64, PTP ≤128 | At most one bounded staged batch per source; original component bounds remain |
+| Framing/resource tracking | ≤16 gameplay contexts, ≤8 synthetic lobby keys, ≤16 owners/handles per transport | Original scratch/queue limits apply; all contexts clear on invalidation |
+
+`SessionEvent` has a monotonic sequence and injected timestamp, with typed progress, original/effective control outcomes, confirmed roster changes, chat observations, transport outcomes and lifecycle results. Transport result tags remain unchanged across cleanup. Diagnostics have their own monotonic sequence, timestamp, connection/generation, layer, operation/incarnation, **separate PRO write-record ID**, symbolic status, original error, direction/port/size/observed header key and queue/resource counts. Diagnostic overflow cannot erase terminal events. Idle data failures are diagnosed even without an outstanding operation; they reduce transport readiness without pretending PRO membership was lost. No core status is a PSP/iOS numeric status. Event/counter wrap is guarded; terminal history is retained under failure rather than reused under wrapped IDs.
+
+### Cleanup and closure attestation
+
+Leave, cancellation and failure first close the public membership gate, then invalidate the registry generation, reset data resources/queued bytes, clear codec/framing contexts and retain terminal results. Events subsequently report outcomes, invalidation and cleanup completion. Repeated internal cleanup cannot double-close data resources. `invalidate()` is allocation-free and available even when the event queue is full; stopping the PRO operation and publishing markers can wait for pump/recovery. Registry/counter exhaustion latches a fatal state, keeps the gate closed and releases data resources.
+
+Leave while joined queues the existing DISCONNECT and permits its remaining control write; leave while join is pending cancels that join and returns its token, with a cancellation outcome rather than a fabricated leave ACK. Partial control records require abandoning the stream. `reset_control(false)` rejects without claiming closure. **Only `reset_control(true)` explicitly attests that the owner closed/discarded the old transport, unread bytes and completions.** It never performs real I/O. A fresh control lifetime is admitted only after retained old work can be pumped. Late tokens cannot add peers, restore joining or consume replacement-generation data. End-of-object lifetime does not itself attest anything about an external control queue.
+
+### Codec and gameplay boundaries
+
+`send_lobby` requires a joined port-10000 owner, validates outer destination membership independently of the inner header, translates native→PSP using configured local identity plus explicit local-source permission, then atomically admits the converted datagram. Any codec or transport admission failure leaves outbound queues/output unchanged. The 17 schemas remain exactly supported; 18 UNKNOWN and three SPECIAL_HANDLING rows remain rejected. There are no automatic retiring permissions or opaque fallbacks.
+
+`receive_lobby` explicitly consumes one complete core datagram and translates PSP→native using verified transport source MAC/current generation. Success preserves source/port metadata. **Codec or allocation failure after dequeue discards that datagram**, leaves caller output unchanged and returns `consumed=true`; it does not promise retention or retry. Pre-dequeue failure returns `consumed=false`. Ordinary `pdp_receive` still preserves TOO_SMALL datagrams. No PDP/PTP traffic is automatically treated as lobby data.
+
+Raw synthetic sends and synthetic/diagnostic framing require `synthetic_transport_io=true` (default false). These are offline fixture operations, not a production gameplay forwarding policy. PTP remains a byte stream; gameplay diagnostics use the handle's verified peer and never run implicitly on raw receive. The four anonymous controls alone cannot authorize forwarding from backend joining. Native virtual slots remain test-only, outside `Session`. Descriptor/minidata, quest/movement and participant authority remain unresolved.
+
+### Stage 4A.5 verification
+
+Preflight matched committed Stage 4A.4 `07ae9ea`, a clean branch and **28,982 checks / 8 suites**, without discrepancy. The focused session suite covers validated initialization, layered control/scan/join progression, provisional gating, conflict/removal handling, copied outputs, explicit codecs, both transports, cancellation/EOF/deadlines, reused identities/tokens, bounded events/diagnostics, exact-once closure, and allocation retries during join/removal/publication. **VERIFIED:** normal and installed ASan+UBSan builds pass **9/9 suites / 31,921 checks** (28,982 unchanged + **2,939 session checks**), with **zero compiler warnings or sanitizer findings**. Fake-resource histories verify exactly one close per resource and zero residual live resources after cleanup/destruction. Generated builds remain ignored.
+
+Remaining untested boundaries include exhaustive allocation failure at every container copy, uint64 lifetime/sequence/drop-counter exhaustion and non-macOS platforms; guards are reviewed, and no testing-only counter setter or allocator framework was added. The eight previous suites remain unchanged. The only existing component changes are read-only validation accessors; no production patch, GUI, schema, status ordinal, dependency or license change occurred. All components can now participate in one offline session lifecycle; real networking, native ABI/readiness/authentication and full title interoperability remain gated. Stop after Stage 4A.5; do not start Stage 4A.6 automatically.

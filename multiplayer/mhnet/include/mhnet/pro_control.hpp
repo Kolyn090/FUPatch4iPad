@@ -72,6 +72,7 @@ public:
     explicit ProControl(ProControlOptions options = {}) noexcept;
     ProControl(const ProControl&) = delete;
     ProControl& operator=(const ProControl&) = delete;
+    Status configuration_status() const noexcept { return valid_options(); }
     Status transport_established(ProConnectionId& out) noexcept;
     Status login(ProConnectionId connection, const MacAddress& mac, std::string_view nickname,
                   const ProductIdentifier& product, ProOperationToken& out) noexcept;

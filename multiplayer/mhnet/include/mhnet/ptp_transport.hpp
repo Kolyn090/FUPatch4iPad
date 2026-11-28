@@ -30,6 +30,7 @@ public:
     ~PtpTransport();
     PtpTransport(const PtpTransport&) = delete;
     PtpTransport& operator=(const PtpTransport&) = delete;
+    Status configuration_status() const noexcept { return options_status(); }
     // Port indices are explicit caller-assigned game indices, not roster positions.
     Status open(MembershipGeneration generation, std::uint32_t local_port_index, const MacAddress& peer,
                 std::uint32_t remote_port_index, TransportHandle& out) noexcept;

@@ -29,6 +29,7 @@ public:
     ~PdpTransport();
     PdpTransport(const PdpTransport&) = delete;
     PdpTransport& operator=(const PdpTransport&) = delete;
+    Status configuration_status() const noexcept { return options_status(); }
     Status acquire(MembershipGeneration generation, std::uint32_t port, TransportHandle& out) noexcept;
     Status release(TransportHandle owner) noexcept;
     Status send(TransportHandle owner, const MacAddress& destination, std::uint32_t port,

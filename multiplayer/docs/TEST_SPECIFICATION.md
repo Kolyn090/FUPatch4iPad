@@ -1,6 +1,6 @@
 # Stage 3D specification for Stage 4A and later tests
 
-All tests below are **PROPOSED future work**. Stage 3D validates research bytes/documentation only; it does not implement a codec or execute a network experiment. The initial standalone prototype must not modify, launch or load code from the native game. Synthetic fixtures contain no proprietary asset. Reuse the repository's ordinary test approach and standard socket/clock seams; no elaborate framework or dependency is required by this plan.
+The Stage 3D specification below records **PROPOSED future work at that research checkpoint**; implemented offline coverage is recorded in later checkpoint sections. Stage 3D validated research bytes/documentation only; it did not implement a codec or execute a network experiment. The standalone prototype must not modify, launch or load code from the native game. Synthetic fixtures contain no proprietary asset. Reuse the repository's ordinary test approach and standard socket/clock seams; no elaborate framework or dependency is required by this plan.
 
 ## Deterministic offline acceptance
 
@@ -55,3 +55,21 @@ None of milestones3..8 is executed or authorized by this document. Live tests mu
 ## Minimum runtime evidence still needed
 
 Use the [room experiment](../analysis/protocol/ROOM_MAPPING.md#minimum-remaining-runtime-experiment) and [participant scenarios](../analysis/protocol/PARTICIPANT_ORDERING.md#proposed-prototype-policy). Add one paired descriptor/minidata capture for each blocking operation and one actual native lifecycle trace with thread IDs, caller states, status/length values and operation generations. Observe sequence reset and member removal across reconnect. Exact HR labels, original Q/A mode names and displayed numbering can be measured without reconstructing unrelated UI code. Actual gameplay captures remain necessary before a generic unchanged-forwarding policy is allowed.
+
+## Stage 4A.5 implemented offline session coverage
+
+The [actual session contract](../mhnet/README.md#stage-4a5-offline-session-coordinator) is tested in `session_tests.cpp` with existing fake I/O and one-shot allocation injection; no new framework or proprietary fixture is used. Preflight matched **28,982 checks across eight unchanged suites** at `07ae9ea`; no discrepancy was suppressed.
+
+| Area | Verified synthetic acceptance |
+|---|---|
+| Initialization | Valid copied config; invalid MAC/IP/nickname/product/room/server/profile/component budgets reject before publication or endpoint creation; initialization allocation failure leaves output unchanged |
+| Control/readiness | Fragmented LOGIN; full write distinct from responsiveness; empty/populated scans; pre-BSSID peers hidden and data-gated; matching BSSID/outcome confirms only backend joining; local-only is not remote readiness |
+| Membership | Duplicate idempotency; full/last-five/IP conflicts and population cap fail closed; unknown disconnect ignored; removal synchronizes both transports before copied roster publication; retiring references remain blocked without synthetic permits |
+| Transport/lifecycle | PDP fan-out, PTP connect/accept/stream/EOF, pending operations during removal, cancellation, queued-control leave, timeouts, idle endpoint failures, explicit reset attestation, reused identities/generations, stale handles/completions and zero residual resources |
+| Codec/diagnostics | Supported empty/identity records, both datagram directions and external source metadata; independent outer broadcast/inner target; malformed/unknown/retiring references reject without outbound admission; inbound consumed/discarded failure is explicit; synthetic framing is gated and cleared |
+| Results/backpressure | Ordered copied events, lossy diagnostics with drop count, non-lossy terminal outcomes, full event queue followed by immediate cleanup, exact retry with no duplicate publication; old-generation result metadata and distinct PRO write-record IDs |
+| Allocation/time | Countdown faults during initialization, join admission, provisional processing, removal synchronization/publication and event polling; monotonic tick/deadline boundaries with no sleeps |
+
+**VERIFIED:** normal and installed ASan+UBSan builds pass **9/9 suites / 31,921 checks**: existing28,982 + session2,939. Zero compiler warnings and sanitizer findings. Fake histories verify each created/accepted resource closes once and no live resource remains after reset/destruction. The three added `configuration_status()` accessors are exercised through invalid session budget tests; previous implementations and assertions remain unchanged.
+
+Limits/policies are proposed MHNet implementation choices, not original-game or runtime interoperability evidence. Complete allocator-site coverage, uint64 counter exhaustion and other platforms are reviewed/documented limitations. Milestones3..8 are still unexecuted; no sockets, server/game processes or native code were used. Stage 4A.6's larger combined offline integration harness remains deferred.
