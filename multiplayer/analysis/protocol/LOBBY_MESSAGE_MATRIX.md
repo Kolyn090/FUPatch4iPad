@@ -140,3 +140,9 @@ Independent raw-byte checks passed for all 38 receiver keys/kinds/pointers, all 
 ## Stage 4B.4.3 runtime addendum
 
 Actual PPSSPP traffic confirmed rows **2 (0x6003)**, **8 (0x6101)** and **10 (0x6402)** at runtime. Their family, kind, repeat byte, broadcast destination and body grammar (∅, B, D+X) match the tables above. Row classifications are unchanged: row 2 stays HEADER_ONLY and supported; rows 8 and 10 stay UNKNOWN and unsupported. The evidence-backed field correspondence and blockers are in [STAGE4B_LOBBY_SCHEMAS.md](../../docs/STAGE4B_LOBBY_SCHEMAS.md).
+
+## Stage 4B.4.7–4B.4.8 runtime addendum
+
+The two-player PPSSPP capture observed rows **2, 5 (0x6201), 6 (0x6202), 7 (0x6205), 8, 10 and 12 (0x6404)**, each with one record per datagram. Rows 4/5/6 share the D+B record. Row 12 is the unicast form of row 10, and its receiver forwards to the same event-9 handler.
+
+The native constructor/receiver columns for rows 5/6 were mis-assigned above: `0x10000DCEC` is the row-5 *receiver*, which emits row 6. Classifications above are unchanged; translation status is tracked in [STAGE4B_LOBBY_SCHEMAS.md](../../docs/STAGE4B_LOBBY_SCHEMAS.md#stage-4b48-two-player-reference-capture).

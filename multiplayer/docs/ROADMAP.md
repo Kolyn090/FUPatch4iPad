@@ -239,3 +239,9 @@ The lobby overlay (`0x09A5F300`, `0xC4980` bytes, INFERRED `lobby_task.ovl`) was
 [Stage 4B.4.7](STAGE4B_LOBBY_SCHEMAS.md#stage-4b47-hall-entry-participant-records-and-name-encoding) found that rows 4/5/6 (0x6005/0x6201/0x6202) share one D+B layout with no nested identities: 206 bytes on PSP, 242 on native. The hunter name is 16-bit LE, ASCII-compatible: copy it with NUL and repertoire checks. It also traced the minimum hall lifecycle and message set (rows 2–8 and row 10 type 10).
 
 One static gap remains: how a joiner's game roster learns pre-existing members (event 7 is unregistered). **Next:** Stage 4B.5, a disabled-by-default implementation of the minimum set (separately authorized), plus the authorized two-PPSSPP join-trace and units-check experiments.
+
+## Stage 4B.4.8 two-player reference analysed
+
+[Stage 4B.4.8](STAGE4B_LOBBY_SCHEMAS.md#stage-4b48-two-player-reference-capture) verified the capture statistics and the re-entry sequence. **It resolved the joiner-roster gap:** join completion `0x0889A3D8` / `0x10022BB74` copies the participant table filled by 0x6202. It identified 0x6404 as the unicast X channel and types 14/15 as the state request/reply. Guild-card exchange (types 2/3/16) is shown not to be needed for visibility.
+
+**Next: Stage 4B.5 (separately authorized).** Disabled-by-default schemas for rows 4/5/6/8, row 10 types 10/14 and row 12 type 15, followed by an authorized bridged visibility test.

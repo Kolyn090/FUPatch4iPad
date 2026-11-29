@@ -1,6 +1,8 @@
-# Stage 4B.4.3–4B.4.7 — runtime-driven lobby schema and semantic research
+# Stage 4B.4.3–4B.4.8 — runtime-driven lobby schema and semantic research
 
-**Current checkpoint (Stage 4B.4.7):** the hall-entry participant records are resolved statically; see [Stage 4B.4.7 hall entry](#stage-4b47-hall-entry-participant-records-and-name-encoding). Rows 4/5/6 (0x6005/0x6201/0x6202) are the same D+B record and carry no nested identities or indices. The hunter name is 16-bit little-endian, ASCII-compatible code units. The minimum Gathering Hall message set is identified, and every member is either already supported or conditionally ready. **One lifecycle path, how a joiner's game roster learns members that were already present, is not explained by static evidence and needs a runtime trace.** No schema is activated.
+**Current checkpoint (Stage 4B.4.8):** a user-executed two-device PPSSPP capture was analysed; see [Stage 4B.4.8 two-player reference](#stage-4b48-two-player-reference-capture). **The joiner-roster gap is resolved:** join completion copies the low-level participant table, filled from 0x6202 replies, into the game roster on both builds. 0x6404 is the unicast form of the 0x6402 game-message channel. The minimum hall set adds 0x6402 type 14 and 0x6404 type 15 (initial state sync) as conditionally required. Guild-card exchange (types 2/3/16) is observed but not needed for visibility. No schema is activated.
+
+**Stage 4B.4.7 checkpoint:** the hall-entry participant records are resolved statically; see [Stage 4B.4.7 hall entry](#stage-4b47-hall-entry-participant-records-and-name-encoding). Rows 4/5/6 (0x6005/0x6201/0x6202) are the same D+B record and carry no nested identities or indices. The hunter name is 16-bit little-endian, ASCII-compatible code units. The minimum Gathering Hall message set is identified, and every member is either already supported or conditionally ready. **One lifecycle path, how a joiner's game roster learns members that were already present, is not explained by static evidence and needs a runtime trace.** No schema is activated.
 
 **Stage 4B.4.6 checkpoint:** the recovered PSP lobby overlay has been analysed; see [Stage 4B.4.6 overlay semantic analysis](#stage-4b46-overlay-semantic-analysis). **Type 10 is fully characterized on both builds, and the PSP payload bytes 0xA, 0xD and 0xE–0xF are unwritten residue that no consumer reads.** The contract is conditionally ready in both directions, subject to one runtime units check. 0x6101 has a complete structural contract and is conditionally ready. Visible hall presence is **not ready**: it requires the unsupported D+B participant rows 4/5. No translator is implemented and no schema is activated.
 
@@ -558,3 +560,118 @@ Assuming the joiner-roster item is resolved by the same messages, no further uns
 **Recommended next checkpoint:**
 - **Stage 4B.5 (separately authorized):** implement the minimum hall message set as disabled-by-default schemas with corpus and synthetic golden fixtures. The covered set is rows 4/5/6/8/10-type-10 plus the already supported 2/3/7.
 - **In parallel (runtime, authorized):** the join-trace experiment.
+
+## Stage 4B.4.8 two-player reference capture
+
+**Provenance (VERIFIED).**
+
+| File | Size | SHA-256 |
+|---|---|---|
+| `~/Desktop/mhfu-two-player.pcap` | 165,930 B | `ccd42d91…254c2e` |
+| `~/Desktop/ppsspp-two-player-debug.txt` | 7,347,080 B | `6d13f070…2bdba4` |
+
+- Both originals are preserved. Decoding used the stdlib-only `local/stage4b48/pcap_decode.py`, which writes `decoded.json` with raw bytes kept local. Hashes are recorded in `local/stage4b48/PROVENANCE.json`.
+- **User-supplied configuration (not independently established):** a Mac (PRO host) and an iPad on one private LAN (addresses kept in the local provenance); both run PPSSPP, direct P2P, offset 0; MHNet not running.
+- Device MAC identities and hunter names appear in the raw data. They are deliberately omitted here.
+
+**Reproduced statistics (VERIFIED; all preliminary figures match).**
+- 958 frames over 107.138 s; the UDP span is **106.604 s**.
+- **835 UDP**, all port 10000 → 10000: Mac→iPad **442**, iPad→Mac **393**. **123 TCP.**
+- Every UDP payload holds exactly one complete record: no concatenation, no trailing bytes, no truncation. **Record counts therefore equal datagram counts.**
+
+| Key | Records | Lengths |
+|---|---|---|
+| 0x6101 | 394 | 186 |
+| 0x6402 | 248 | 74 (type 10) × 245, 810 (type 2) × 1, 59 (type 14) × 2 |
+| 0x6003 | 162 | 24 |
+| 0x6404 | 25 | 70 (type 3) × 12, 810 (type 2 × 10, type 16 × 1), 74 (type 15) × 2 |
+| 0x6201 / 0x6202 / 0x6205 | 2 / 2 / 2 | 206 / 206 / 24 |
+
+**Re-entry sequence (VERIFIED from the capture; capture-relative times).** The preliminary timeline is confirmed, with these additions:
+
+| Time (s) | Direction | Message | Notes |
+|---|---|---|---|
+| 0.0–33.3 | both | 0x6101, 0x6003, type 10 | Both participants already in the hall; both minidata statuses are 2 |
+| 33.268 | iPad → Mac | 0x6205 | Departure. **Same instant:** 0x6101 with status **1** (the setStatus resend) |
+| 59.901, 60.115 | iPad → Mac | 0x6201 | Join announce; one record transmitted twice (repeat 2, same sequence/transaction). Embedded status 1 |
+| 59.957, 60.227 | Mac → iPad | 0x6202 | Join reply, status 0 (accepted); one record sent twice; embedded Mac status 2 |
+| 62.899 | iPad → Mac | 0x6402 type 2 | Guild-card chunk 0, broadcast; **2.998 s after the first 0x6201** |
+| 62.963–63.734 | both | 0x6404 types 3/16/2 | Alternating chunk/ack exchange: iPad sends chunks 1–5 as type 2; Mac sends type 16 then type 2, each acknowledged with type 3 |
+| 63.734 / 63.795 | iPad → / Mac → | 0x6402 type 14 / 0x6404 type 15 | iPad requests state; Mac replies unicast |
+| 65.039 | iPad → Mac | 0x6101 | Status **2** |
+| 65.864 / 65.935 | Mac → / iPad → | type 14 / type 15 | Mac requests state; iPad replies |
+| 106.604 | iPad → Mac | 0x6205 + 0x6101 status 1 | Departure |
+
+The capture shows only **one** departure, rejoin and departure cycle; it does not establish the initial joint entry. The debug log, which spans a longer period and multiple PRO join/leave cycles, uses an independent clock. It is only aggregated here (broadcast PdpSend lengths 186/74/24/810/70/206/59), not aligned.
+
+### Joiner-roster gap: resolved (CONFIRMED static, consistent with runtime)
+
+The overlay hall-entry state machine `0x09A6D640` runs these steps:
+1. Build minidata (`0x08852A60`) → `requestEnterLobby`.
+2. Wait for the enter-busy flag (bit 8).
+3. Join request `0x08899BB0` (sets bit 0x20 and registers completion **`0x0889A3D8`**). This triggers `0x088B0FF8`, which clears the table, adds self, broadcasts 0x6201 and sets a **0x5A-frame join window**.
+4. Wait for bit 0x20.
+5. Start the guild-card exchange (type 2, broadcast).
+
+**`0x0889A3D8` clears the game roster and copies the entire low-level participant table into it** (`0x088B0E2C`: count plus 0xC8-byte records). During the join window, that table received self plus every member's **0x6202**. The native equivalent at `0x10022BB74` clears the same busy bit, zeroes the roster at LobbyNet+0x740 and calls `0x10000F884`.
+
+Runtime agrees: 0x6202 arrives 0.056 s after 0x6201, and the guild-card start follows 2.998 s later. That is consistent with a 90-frame window at about 30 fps; the window timing is INFERRED, the call order is CONFIRMED. **0x6004/0x6005 are not needed for this path; they occur only for PRO peers missing from the low-level table.**
+
+### 0x6404 (row 12)
+
+- **What it is (CONFIRMED).** Constructor PSP `0x088AE718` / native `0x10000D328`, with an explicit destination. Receiver `0x088AE814` / `0x10000D3C8` raises event 0xB, whose handler `0x0889BEC0` simply calls the event-9 handler `0x0889B1A4`. So 0x6404 is the **unicast form of the same D+X game-message channel** as 0x6402, with identical D and X handling.
+- **Wire layout.** Lobby header destination = the peer's MAC; X header destination = the same peer. Both use the existing registry conversion.
+- **Delivery.** At PDP level PPSSPP still sends it via broadcast PdpSend; the lobby header destination does the filtering.
+- **Why the lengths differ.** The X length varies by type: 70 = type 3 (X 0x18), 74 = type 15 (X 0x1C), 810 = types 2/16 (X 0x2FC).
+
+### Nested types seen (PSP producer/consumer = native counterpart)
+
+| Type | Carrier | Purpose (CONFIRMED path) | PSP / native payload | Readiness |
+|---|---|---|---|---|
+| 10 | 0x6402 | Movement (4B.4.6) | Unchanged. Runtime: bytes 0xA/0xD constant on both senders, 0xE–0xF zero, consistent with unwritten residue; 20-frame cadence (0.667 s median); headings span the 16-bit range | Conditionally ready |
+| **14** | 0x6402 broadcast | **State request.** Producers `0x09A6DED0` (after syncSlots assigns new slots) and `0x09A7D698`. Consumer: local player → `0x09AB1378` / native `0x1002A8910`, which replies type 15 to the requester | No payload (X 0xD / 0x15) | Conditionally ready (header-only X) |
+| **15** | 0x6404 unicast | **Current state reply.** Producer `0x09AB1378` / `0x1002A8910`. Consumer `0x09AB1290` / `0x1002A8868` sets current *and* target position and heading, applies state/motion via the vtable, and sets a 10-frame timer | 0x0 f32 X, 0x4 f32 Z, 0x8 u16 heading, **0xA u8 area/seat byte** (LbMgr+0x20 / +0x30, or seat pointer; written, not read by either consumer), 0xB state, 0xC motion, **0xD flag** (obj+0x10F8 / +0x1594 bit 0; read by both), 0xE–0xF unwritten | Conditionally ready: copy 0x0–0xD; zero 0xE–0xF |
+| 2 / 16 | 0x6402 broadcast (chunk 0) / 0x6404 | **Guild-card exchange.** Event-9 cases 2/0x10 → GuildCard (`0x088FC934` / `0x1003D1E24`) → type-3 ack; chunks indexed 0–5 | PSP: 8-byte save ID + chunk of **0x2E0** (index 5: 0x218) from GameSys+0x67758 (total 0x1078). Native: chunk of **0x2DC** (index 5: 0x1C0) from GameSys+0x64ED8 (total 0x100C) plus a 2 × u32 trailer. **Layouts differ** | **Not ready.** Would need full guild-card structure mapping |
+| 3 | 0x6404 | Guild-card chunk ack / next-index request | 3 × u32 (equal size) | Not needed without guild-card support |
+
+**Visibility does not depend on the guild card.** The guild-card path stores into the GuildCard singleton and is started *after* join completion. No gating from the guild card into roster, slots or spawn was found (INFERRED absence). If the guild card is dropped, its own chunk/ack exchange stalls and nothing else is affected.
+
+### Validated earlier schemas (runtime, PSP-only)
+
+- **0x6201/0x6202:** the announce/reply pair has repeat 2 with the same sequence and transaction, the reply is unicast with status 0, and the D+B size is 206.
+- **0x6101:** status 2 in the hall, 1 after leaving; the 0x8C seat byte was 0 throughout.
+- **0x6205:** the departure is always followed at the same instant by 0x6101 status 1.
+- **Type 10:** the fields vary as predicted.
+
+PSP/native unit equivalence is still not established, because this traffic is PSP-only.
+
+### Updated minimum two-participant hall set
+
+| Stage | Messages | Classification |
+|---|---|---|
+| PRO membership | PRO CONNECT/BSSID | Required (existing) |
+| Game roster (joiner and members) | 0x6201 → 0x6202 (members add the joiner via event 5; the joiner copies its table at join completion) | **Required** (VERIFIED runtime + CONFIRMED static) |
+| Discovery of PRO peers missing from the table | 0x6003 → 0x6004 → 0x6005 | Conditionally required (not observed here) |
+| Presence / keepalive | 0x6003 | Required (refresh flags; inactivity removal) |
+| Visibility | 0x6101 status 2 (needed for slot assignment) | **Required** (CONFIRMED; runtime status transitions) |
+| Initial placement | 0x6402 type 14 → 0x6404 type 15 | Conditionally required. Without it, type 10 updates position within 20 frames, but state/heading start from defaults |
+| Movement | 0x6402 type 10 | Required |
+| Departure | 0x6205 (+ 0x6101 status 1), PRO DISCONNECT | Required |
+| Guild card | 0x6402/0x6404 types 2, 3, 16 | Observed; optional for the minimum prototype; not ready |
+
+### Readiness (both directions unless noted)
+
+- **0x6201 / 0x6202 / 0x6005:** conditionally ready (4B.4.7 contract).
+- **0x6101:** conditionally ready.
+- **0x6402 type 10:** conditionally ready.
+- **0x6402 type 14:** conditionally ready. X header conversion only: 13 ↔ 21-byte X; datagram 59 ↔ 77.
+- **0x6404 type 15:** conditionally ready. 0x6404 header with unicast destination via registry; X 0x1C ↔ 0x24; datagram 74 ↔ 92; payload copy 0x0–0xD, zero 0xE–0xF.
+- **Guild-card types:** not ready (excluded).
+- **Shared remaining runtime assumptions:** coordinate/heading units, and the PSP name repertoire beyond ASCII.
+
+**Recommended Stage 4B.5 scope (separately authorized).** Add disabled-by-default schemas for:
+- rows 4/5/6 (0x6005/0x6201/0x6202) and row 8 (0x6101);
+- row 10 (0x6402) types 10 and 14;
+- row 12 (0x6404) type 15.
+
+All other X types stay rejected. Use golden fixtures from both local corpora. Then run a separately authorized bridged runtime test. Its first success criterion is the remote hunter appearing; its secondary check is coordinate/heading units.

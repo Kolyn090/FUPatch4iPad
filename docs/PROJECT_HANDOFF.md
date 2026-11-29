@@ -2,7 +2,7 @@
 
 **Last reviewed:** November 28, 2026
 **Active branch:** `experimental/ppsspp-multiplayer` (iPad work merged to `origin/main` via PRs #1/#2; local `main` may lag `origin/main`)
-**Current checkpoint:** iPad patch production-validated (Phase 15-A). Multiplayer research is at **Stage 4B.4.7 complete**. The minimum Gathering Hall message set is statically conditionally ready, with one joiner-roster gap that needs a runtime trace. The next recommended checkpoint is Stage 4B.5 (disabled-by-default implementation, separately authorized) plus runtime join/units checks.
+**Current checkpoint:** iPad patch production-validated (Phase 15-A). Multiplayer research is at **Stage 4B.4.8 complete**. A two-player reference capture resolved the joiner-roster gap, and the minimum hall set (rows 4/5/6/8, 0x6402 types 10/14, 0x6404 type 15) is conditionally ready. The next recommended checkpoint is Stage 4B.5 (disabled-by-default implementation, separately authorized).
 
 The previous handoff (hamburger-relocation era, November 24) is preserved at [archive/PROJECT_HANDOFF-2026-11-24.md](archive/PROJECT_HANDOFF-2026-11-24.md). This file is the concise current-state entry point for future agents. Canonical details live in the linked documents; do not duplicate them here.
 
@@ -60,7 +60,7 @@ Not established: outbound PDP, real PTP, translation delivery, native integratio
 - **Readiness.** 0x6402 type 10 is **conditionally ready for PSP → native only** (disabled by default; no visible effect until hall-membership flows exist). Native → PSP and 0x6101 are **not ready**.
 - **Main blocker.** The PSP game-level producers and consumers live in an **overlay module (`0x09AB0000+`) absent from local artifacts**.
 
-**Stage 4B.4.5 (done):** the overlay was recovered from an existing PPSSPP savestate ([acquisition](../multiplayer/docs/STAGE4B_LOBBY_SCHEMAS.md#stage-4b45-psp-overlay-acquisition)). **Stage 4B.4.6 (done):** [overlay semantics](../multiplayer/docs/STAGE4B_LOBBY_SCHEMAS.md#stage-4b46-overlay-semantic-analysis). **Stage 4B.4.7 (done):** [hall entry](../multiplayer/docs/STAGE4B_LOBBY_SCHEMAS.md#stage-4b47-hall-entry-participant-records-and-name-encoding). **Next:** Stage 4B.5 implementation (separate authorization) and the runtime join trace.
+**Stage 4B.4.5 (done):** the overlay was recovered from an existing PPSSPP savestate ([acquisition](../multiplayer/docs/STAGE4B_LOBBY_SCHEMAS.md#stage-4b45-psp-overlay-acquisition)). **Stage 4B.4.6 (done):** [overlay semantics](../multiplayer/docs/STAGE4B_LOBBY_SCHEMAS.md#stage-4b46-overlay-semantic-analysis). **Stage 4B.4.7 (done):** [hall entry](../multiplayer/docs/STAGE4B_LOBBY_SCHEMAS.md#stage-4b47-hall-entry-participant-records-and-name-encoding). **Stage 4B.4.8 (done):** [two-player reference](../multiplayer/docs/STAGE4B_LOBBY_SCHEMAS.md#stage-4b48-two-player-reference-capture). **Next:** Stage 4B.5 implementation (separate authorization), then a bridged visibility test.
 
 ## 6. Unresolved problems
 
