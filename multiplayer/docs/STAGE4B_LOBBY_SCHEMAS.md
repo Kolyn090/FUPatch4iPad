@@ -1,6 +1,8 @@
-# Stage 4B.4.3–4B.4.5 — runtime-driven lobby schema and semantic research
+# Stage 4B.4.3–4B.4.6 — runtime-driven lobby schema and semantic research
 
-**Current checkpoint (Stage 4B.4.5):** the missing PSP lobby overlay code was recovered offline, into ignored local storage, from an existing PPSSPP savestate. Details are in [Stage 4B.4.5 overlay acquisition](#stage-4b45-psp-overlay-acquisition). Semantic analysis of it has not started.
+**Current checkpoint (Stage 4B.4.6):** the recovered PSP lobby overlay has been analysed; see [Stage 4B.4.6 overlay semantic analysis](#stage-4b46-overlay-semantic-analysis). **Type 10 is fully characterized on both builds, and the PSP payload bytes 0xA, 0xD and 0xE–0xF are unwritten residue that no consumer reads.** The contract is conditionally ready in both directions, subject to one runtime units check. 0x6101 has a complete structural contract and is conditionally ready. Visible hall presence is **not ready**: it requires the unsupported D+B participant rows 4/5. No translator is implemented and no schema is activated.
+
+**Stage 4B.4.5 checkpoint:** the missing PSP lobby overlay code was recovered offline, into ignored local storage, from an existing PPSSPP savestate. Details are in [Stage 4B.4.5 overlay acquisition](#stage-4b45-psp-overlay-acquisition). Semantic analysis of it has not started.
 
 **Stage 4B.4.4 checkpoint:** offline semantic research for 0x6402/type 10 and 0x6101 is complete. Results are in [Stage 4B.4.4 semantic research](#stage-4b44-semantic-research). **0x6402 type 10 is conditionally ready, for the PSP-to-native direction only. Native-to-PSP and 0x6101 are not ready.** No translator was implemented and no schema was activated.
 
@@ -355,3 +357,104 @@ Reject when any of these holds:
 An alternative is PPSSPP's Debug → Memory View "Dump" of `0x09A5F300` length `0xC4980` to a file under `multiplayer/local/`. Both are read-only with respect to the game image.
 
 **Next checkpoint: Stage 4B.4.6 (offline/static).** Import the recovered overlay into a separate ignored Ghidra program at `0x09A5F300` (MIPS LE, resident EBOOT symbols as a reference). Analyse `0x09AB0C10` and the type-10 producer at `0x09AB0BF8`, the requestEnterLobby callers (descriptor and minidata source/size), and payload bytes 0xA/0xD.
+
+## Stage 4B.4.6 overlay semantic analysis
+
+**Method and provenance.**
+- I verified the SHA-256 of `local/stage4b45/lobby_task_candidate_0x09a5f300.bin` against `PROVENANCE.json` (`6477ebc9…f469c0`).
+- From the same decompressed savestate I built a combined RAM image, `local/stage4b46/ram_08804000_09b23c80.bin`, covering resident EBOOT plus overlay over `0x08804000`–`0x09B23C80`. Its overlay slice is asserted byte-identical to the recovered artifact.
+- I imported it into a **new** ignored Ghidra project `local/stage4b46/ghidra/Ovl46` (MIPS LE 32, base `0x08804000`, no auto-analysis). The existing Stage 3C/3A projects were not touched.
+- In this image, overlay→resident calls resolve directly. Helpers are `img.py` (prologue finding, call scans) and `OvlFocus.java`, and the decompilation exports are `local/stage4b46/d*.txt`. All of these are ignored.
+- **Code vs data.** Only instructions and call/branch targets are relied on. Global and object *values* in the image are snapshot state (for example pointers such as `0x09A0FF04`). They are used only to identify which object a code path addresses, never as initial values.
+- **Tool limit.** Allegrex VFPU instructions are not supported by generic MIPS. In particular the PSP interpolation helper `0x088D64E0` decompiles only partially. Its inputs (current position obj+0x200, target obj+0x650, 20 steps) are still visible.
+
+### B. Type 10 (PSP overlay vs native)
+
+| Role | PSP | Native |
+|---|---|---|
+| Producer | `0x09AB0B58`: skip if obj+0x1E6 ≠ 0; countdown `LbMgr+0x2A`, reset to **0x14**; `0x09AB0D50` always returns 1; then `0x0889D8A8(…, 0, 10, &buf)` at `0x09AB0BF8` | `0x1002A2194`: skip if obj+0x2DA ≠ 0; countdown `LbManager+0x3A`, reset to **0x14**; unconditional send |
+| Payload 0x0 (f32) | obj+0x200 (position X) | obj+0x2F0 |
+| Payload 0x4 (f32) | obj+0x208 (position Z; Y at +0x204 not sent) | obj+0x2F8 (Y at +0x2F4 not sent) |
+| Payload 0x8 (u16) | low half of u32 obj+0x1F4 | u16 obj+0x2E4 |
+| Payload 0xA | **not written** (`uStack_8` is 16-bit) | not written |
+| Payload 0xB (u8) | obj+0x298 (state category) | obj+0x388 |
+| Payload 0xC (u8) | obj+0x299 (motion id) | obj+0x389 |
+| Payload 0xD | **not written** (the generic copier reads a stack residue byte) | not written |
+| Payload 0xE–0xF | not written | not written |
+| Consumer | `0x09AB0C10(player, X)` reads X+0xC → obj+0x650, X+0x10 → obj+0x658, X+0x14 (u16) → obj+0x320 if `0x08838AB4(Cockpit, st, mo)` passes, X+0x17 state, X+0x18 motion. Then `0x088D64E0(obj, 0x14)` interpolates | `0x1002A8590(player, X)` reads X+0x14 → +0x770, X+0x18 → +0x778, X+0x1C → +0x420 if `0x100380124` passes, X+0x1F state, X+0x20 motion. 20-step interpolation or snap |
+| State/motion logic | state 6 or motion change → `0x09AAEFA8` (setState); "normal" motion set {0, 1, 2, 3, 4, 12} via `0x09AB1AA8` | Same transitions via `0x1002A2B24`; same set {0–4, 12} via mask 0xFE0 |
+| Player selection | Event-9 handler: sender MAC in LobbyTask+0x50 (4 × 8-byte slots) → `0x088DCEBC(PlayerMgr, slot)` | Sender identity in LobbyTask+0x60 (4 × 16-byte slots) → PlayerManager slot |
+
+All field offsets above are CONFIRMED from the instructions.
+
+**Unresolved bytes resolved (CONFIRMED).** Payload bytes **0xA, 0xD, 0xE and 0xF are written by neither producer and read by neither consumer**. The nonzero 0xA/0xD values in the capture were stack residue. Required treatment: zero-fill all four in both directions. There is no player index or identity in the payload; the sender is identified only by its transport identity.
+
+**Semantics.** Native and PSP agree on the producer source fields (position X/Z, heading, state, motion), the 20-frame cadence, the 20-step interpolation, the state-transition logic and the motion classification set. This is **behavioural equivalence of code**, not just matching layouts.
+
+**Remaining INFERRED item.** That world units (f32 coordinates) and the heading unit are numerically identical across builds. Both read the same object position fields and feed identical interpolation, but no shared constant was compared because the VFPU code is opaque. This is the one assumption a runtime check should confirm.
+
+**Contract.** The 74 ↔ 92-byte table in [Stage 4B.4.4 §C](#c-0x6402--type-10-translation-contract) stands, with payload bytes 0xA and 0xD now **zero-filled in both directions** instead of "unresolved".
+
+### C. Descriptor
+
+| Item | PSP | Native | Status |
+|---|---|---|---|
+| Source | Overlay callers `0x09A6CC48` (in `0x09A6C768`) and `0x09A6D784` (in `0x09A6D640`) call `requestEnterLobby(LobbyNet, GameSys+0x4A0, GameSys+0x40, 0x7C)` | `requestEnterLobby(LobbyNet, GameSys+0x4A4, GameSys+0x40, 0x7C)` | CONFIRMED |
+| Field | 0x12 bytes at the start of the save block. The save-ID generator `0x08853C88` copies the same 0x12 bytes to GameSys+0x67758 | 0x12 bytes at the save-block start (`0x1001FF3BC` copies them to GameSys+0x64ED8/+0x64EE8) | CONFIRMED; same relative position. The builders read minidata bytes from name+0x13 on both builds |
+| Meaning / encoding | 16-bit units, NUL-terminated (INFERRED from the native counterpart) | UTF-16 code units, passed to NSString (Lobi account name) | **PSP encoding still UNKNOWN** |
+| Update | Copied only at `requestEnterLobby` | Same | CONFIRMED |
+| Consumers | Type 10: **not read** (PSP consumer reads only X). Roster records store it at record+8 (participant add `0x0889C914`), and it is shown through Cockpit notices (`0x0883D184`, record+8) | Record+0x10, Cockpit `0x10038598C` | CONFIRMED |
+
+Unchanged copy is valid for type 10. **Hall-entry rows that carry D (rows 4/5, below) need a decided name conversion**, which depends on the PSP character encoding.
+
+### D. 0x6101 minidata
+
+**Builders mirror each other.** PSP `0x08852A60` and native `0x1001FDCCC` write the same 0x79 bytes (offsets 0x00–0x78) from save fields at identical positions relative to the name. PSP copies some groups as u8/u16 where native uses u32/u64; the resulting little-endian bytes are identical. Both callers pass **0x7C bytes** (CONFIRMED on both). The PSP side has no 0x82 check, but its only callers pass 0x7C.
+
+| Offset (PSP / native) | Owner | Content | PSP → native | Native → PSP |
+|---|---|---|---|---|
+| 0x00–0x78 | Game (builder) | Save-derived hunter fields (layout above) | Copy verbatim | Copy verbatim |
+| 0x71–0x78 (inside the above) | Game | **64-bit save ID.** PSP `0x08853C88`: bytes 0–2 = WLAN MAC bytes 3–5 (`sceWlanGetEtherAddr`), bytes 3–7 = RTC date/time and system bits. Native `0x1001FF3BC`: bytes 0–2 = bytes 3–5 of the 16-byte local GameKit identity string, the rest RTC-derived. Generated once at save creation | Preserve opaquely; **never** rewrite through the transport registry | Preserve |
+| 0x79–0x7B | Caller copy of GameSys+0xB9..BB (not written by builder) | Undefined | Zero-fill | Zero-fill |
+| **0x8C** / native none found | **Lobby overlay** | **Hall spot/seat claim = index + 1** (`0x09AAF970` writes it after checking that no other roster record holds the same value; `0x09AAA788`, `0x09AAC0A8` and `0x09AB0FF8` clear it to 0; each is followed by a resend via `0x0889D6EC`) | Drop (no native field located) | Synthesize 0 (= no claim) |
+| other gap bytes | — | Zero (memset at enter) | Zero | Zero |
+| 0x9E / 0xB8 | Lobby | 0 at enter (PSP LobbyNet+0x12D6) | Copy | Copy |
+| **0x9F / 0xB9** | Lobby | **Lobby status**, same enum on both builds (syncSlots accepts 2–4, 5 conditionally; 5 triggers the quest notice) | Relocate | Relocate |
+| size field | — | PSP 0xA0, native 0xBA, always full capacity | Body 162 → 188; datagram 186 → **222** | Reverse |
+
+The value domains of the game fields (equipment and appearance IDs) are INFERRED identical, because both builders read the same relative save layout.
+
+### E. Hall-entry dependency map (resident code CONFIRMED on PSP; the native counterparts traced are mirrored)
+
+```mermaid
+flowchart TD
+    A["PRO join + peer CONNECT"] --> B["Rows 4 (0x6005) / 5 (0x6201): D + B participant record"]
+    B -->|"receivers 0x088AF454 / 0x088AF500 → 0x088B1350 / 0x088B12E8 → event 5"| C["Roster record add 0x0889C914: identity8, descriptor, minidata"]
+    C --> D["0x6101 updates the record (event 0x12, existing records only)"]
+    C --> E["syncSlots PSP 0x088994AC / native 0x100229F10: assign first free LobbyTask slot when minidata status ∈ {2,3,4}"]
+    D --> E
+    E --> F["Overlay spawns a hunter for new slot bits (caller 0x09A6E0FC) using record minidata"]
+    F --> G["Type 10 (event 9) moves it via slot-table lookup"]
+```
+
+- **Peer to participant.** A PRO peer becomes a lobby participant only through an event-5 record add, delivered by rows **4 (0x6005)** or **5 (0x6201)**. Both are D+B and both are UNKNOWN/unsupported. 0x6101 alone cannot create a record.
+- **Slot assignment.** Slots are assigned **locally**, first-free, on each receiver. There is no network-assigned hall index and no authority dependency for movement. Local slot 0 is self (`0x0889942C` / `0x100229EE8`).
+
+### F. Readiness (Stage 4B.4.6)
+
+| Item | Classification | Prerequisites / blockers |
+|---|---|---|
+| 0x6402 type 10, PSP → native | **Conditionally ready** for a separately authorized implementation | Contract complete (zero-fill 0xA, 0xD, 0xE–0xF). Remaining: one runtime confirmation of coordinate/heading unit equivalence. Any visible effect needs hall entry (rows 4/5) |
+| 0x6402 type 10, native → PSP | **Conditionally ready** (newly) | Same as above; PSP consumer now CONFIRMED to ignore the undefined bytes |
+| 0x6101, PSP → native | **Conditionally ready** | Field contract above. Native seat counterpart not located, so 0x8C is dropped. Requires existing roster records (rows 4/5). Value-domain equality INFERRED |
+| 0x6101, native → PSP | **Conditionally ready** | 0x8C synthesized as 0. Same record prerequisite |
+| Minimum hall entry (rows 4 0x6005, 5 0x6201) | **Not ready** | D+B body schemas not yet compared (the record buffer is 0xC8 bytes including 4 trailing bytes at 0xC4–0xC7); PSP name encoding for D; row selection and response sequencing |
+
+### Exact remaining blockers
+
+1. Static: rows 4/5 receivers and producers (PSP `0x088AF454`/`0x088AF500`, native `0x10000DBA4`/`0x10000DCEC`) and their D+B plus trailing-field layout.
+2. Static: PSP name character encoding.
+3. Static: whether native has any minidata seat field.
+4. Runtime (separately authorized, receive-only): move and turn the PSP hunter to confirm coordinate/heading units.
+
+**Recommended next checkpoint: Stage 4B.4.7 (offline/static).** Analyse hall-entry rows 4/5 (0x6005/0x6201) on both builds and the PSP name encoding. Implementation of type 10 and 0x6101 contracts, disabled by default, remains a separately authorized step.

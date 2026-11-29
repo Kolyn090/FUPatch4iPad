@@ -220,3 +220,16 @@ A disabled-by-default 0x6402/type-10 schema is a later, separately approved step
 ## Stage 4B.4.5 PSP overlay acquired offline
 
 The lobby overlay (`0x09A5F300`, `0xC4980` bytes, INFERRED `lobby_task.ovl`) was recovered from the user's existing PPSSPP savestate into ignored `multiplayer/local/stage4b45/`. It contains the type-10 consumer `0x09AB0C10`, the type-10 producer call site and the `requestEnterLobby` callers. DATA.BIN is encrypted, and no plaintext copy exists in the ISO. [Details](STAGE4B_LOBBY_SCHEMAS.md#stage-4b45-psp-overlay-acquisition). **Next: Stage 4B.4.6**, offline static analysis of the overlay.
+
+## Stage 4B.4.6 overlay semantics complete
+
+[Stage 4B.4.6](STAGE4B_LOBBY_SCHEMAS.md#stage-4b46-overlay-semantic-analysis) confirmed that the type-10 producers and consumers behave identically on both builds. Payload bytes 0xA, 0xD and 0xE–0xF are unwritten and unread, so they are zero-filled. Type 10 is conditionally ready in both directions; only the coordinate/heading units still need runtime confirmation.
+
+0x6101 has a full field contract and is conditionally ready:
+
+- Builders mirror each other.
+- 0x8C is a PSP hall-seat claim.
+- The 64-bit save ID is seeded from the MAC (PSP) or the GameKit identity (native) and must be preserved opaquely.
+- The status byte relocates.
+
+**Hall presence requires the unsupported D+B participant rows 4/5 (0x6005/0x6201), so it is not ready.** **Next: Stage 4B.4.7 (offline):** hall-entry rows 4/5 and the PSP name encoding.
