@@ -1,6 +1,8 @@
-# Stage 4B.4.3–4B.4.6 — runtime-driven lobby schema and semantic research
+# Stage 4B.4.3–4B.4.7 — runtime-driven lobby schema and semantic research
 
-**Current checkpoint (Stage 4B.4.6):** the recovered PSP lobby overlay has been analysed; see [Stage 4B.4.6 overlay semantic analysis](#stage-4b46-overlay-semantic-analysis). **Type 10 is fully characterized on both builds, and the PSP payload bytes 0xA, 0xD and 0xE–0xF are unwritten residue that no consumer reads.** The contract is conditionally ready in both directions, subject to one runtime units check. 0x6101 has a complete structural contract and is conditionally ready. Visible hall presence is **not ready**: it requires the unsupported D+B participant rows 4/5. No translator is implemented and no schema is activated.
+**Current checkpoint (Stage 4B.4.7):** the hall-entry participant records are resolved statically; see [Stage 4B.4.7 hall entry](#stage-4b47-hall-entry-participant-records-and-name-encoding). Rows 4/5/6 (0x6005/0x6201/0x6202) are the same D+B record and carry no nested identities or indices. The hunter name is 16-bit little-endian, ASCII-compatible code units. The minimum Gathering Hall message set is identified, and every member is either already supported or conditionally ready. **One lifecycle path, how a joiner's game roster learns members that were already present, is not explained by static evidence and needs a runtime trace.** No schema is activated.
+
+**Stage 4B.4.6 checkpoint:** the recovered PSP lobby overlay has been analysed; see [Stage 4B.4.6 overlay semantic analysis](#stage-4b46-overlay-semantic-analysis). **Type 10 is fully characterized on both builds, and the PSP payload bytes 0xA, 0xD and 0xE–0xF are unwritten residue that no consumer reads.** The contract is conditionally ready in both directions, subject to one runtime units check. 0x6101 has a complete structural contract and is conditionally ready. Visible hall presence is **not ready**: it requires the unsupported D+B participant rows 4/5. No translator is implemented and no schema is activated.
 
 **Stage 4B.4.5 checkpoint:** the missing PSP lobby overlay code was recovered offline, into ignored local storage, from an existing PPSSPP savestate. Details are in [Stage 4B.4.5 overlay acquisition](#stage-4b45-psp-overlay-acquisition). Semantic analysis of it has not started.
 
@@ -458,3 +460,101 @@ flowchart TD
 4. Runtime (separately authorized, receive-only): move and turn the PSP hunter to confirm coordinate/heading units.
 
 **Recommended next checkpoint: Stage 4B.4.7 (offline/static).** Analyse hall-entry rows 4/5 (0x6005/0x6201) on both builds and the PSP name encoding. Implementation of type 10 and 0x6101 contracts, disabled by default, remains a separately authorized step.
+
+## Stage 4B.4.7 hall-entry participant records and name encoding
+
+**Method.** Static analysis only. It used the Stage 4B.4.6 combined RAM project (`local/stage4b46/ghidra/Ovl46`), the existing native Focused project and the Stage 3D exports. New exports are `local/stage4b46/e*.txt` (ignored).
+
+### A. Participant records: rows 4, 5 and 6
+
+| Row / key | PSP producer → caller | Native producer | Destination | Body | Receiver (PSP / native) |
+|---|---|---|---|---|---|
+| 5 / **0x6201** "join announce" | `0x088B1204` ← `0x088B0FF8` (join start, lobby state 1: clear table, add self, send) | `0x10000FBC4` | Broadcast | D (self record `0x09A289C4` / `0x1007558DC`) + B (`0x09A289DC` / `0x1007558F4`) | `0x088AF500` / `0x10000DCEC` |
+| 6 / **0x6202** "join reply" | `0x088AF5E4`, always sent by the 0x6201 receiver | Called from `0x10000DCEC` | Unicast to the joiner | D + B (second self copy `0x09A20338/0x09A20350` / `0x10074D0D0/0x10074D0E8`); **header status** 0 = accepted, **0x8072 = hall full** (≥ 4 entries, `0x088AFBC0`) | `0x088B13B8` / `0x10000FD00` |
+| 4 / **0x6005** "identify reply" | `0x088AF364` ← `0x088AF32C` (the row-3 0x6004 receiver) | `0x10000DB0C` | Unicast to the 0x6004 sender | D + B (second self copy) | `0x088AF454` / `0x10000DBA4` |
+
+All CONFIRMED. The native receivers mirror the PSP ones call for call, including event codes 0x14/7.
+
+**Note on the earlier matrix.** [LOBBY_MESSAGE_MATRIX](../analysis/protocol/LOBBY_MESSAGE_MATRIX.md) lists `0x10000DCEC` as both the row-5 receiver and the row-6 constructor. It is the row-5 receiver, which emits row 6.
+
+**Serialized layout (identical for all three rows; CONFIRMED).**
+- Body = `BE16(0x12) + 18-byte descriptor` + `BE16(n) + n minidata bytes`.
+- PSP n = 0xA0, so the body is **182** bytes and the datagram **206** bytes.
+- Native n = 0xBA, so the body is **208** bytes and the datagram **242** bytes.
+- **No nested identity, participant count or index is serialized.**
+- The receiver builds a 0xC8-byte local record: sender identity (8 bytes from the lobby-header source, `0x088AEF64`), descriptor at +8, minidata at +0x20. Bytes +0xC6/+0xC7 are local refresh flags set by `0x088AFAD0` and are not serialized.
+- The minidata is the **same object and encoder as 0x6101** (`0x088B02C8` / `0x10000E928`), so the Stage 4B.4.6 field contract applies unchanged.
+- The two 206-byte PDP broadcasts in the 4B.4.2 PPSSPP log match 0x6201 sent with its repeat count of 2. This is INFERRED from length and repeat; those payloads were not captured.
+
+**Receiver behaviour (PSP; native mirrors it).**
+- **0x6201:** if the hall is full, reply 0x6202 with status 0x8072. Otherwise add or update the sender in the low-level table (`0x088AF848`, 4 × 200 bytes at `0x09A1FFD8`). If the sender is new and lobby state ≠ 2, raise **event 5**, which makes the game add a roster record (`0x0889C914`). Always reply 0x6202.
+- **0x6202:** add to the low-level table. A new entry raises **event 7, which no build registers a handler for** (CONFIRMED on both builds), so no game roster record is created.
+- **0x6005:** add the sender. If it is new, the add succeeds and state ≠ 2, raise event 5.
+- **Discovery gate:** the 0x6003 receiver (`0x088AF1D4`) sends 0x6004 only when the sender is in the **PRO/adhocctl peer list** (`0x09A1FF48`, 18 × 8, filled via `0x088B0604`) and *not* in the low-level table. Otherwise it refreshes the entry.
+
+### B. Hunter-name encoding
+
+| Item | Finding | Status |
+|---|---|---|
+| Field | 18 bytes = 9 little-endian 16-bit units; PSP GameSys+0x4A0, native GameSys+0x4A4 | CONFIRMED |
+| Runtime identity | The name in the savestate (`GameSys = *0x089CC558`, +0x4A0) is **byte-identical** to the captured 0x6402 descriptor | VERIFIED (snapshot plus capture) |
+| PSP character set | The PSP's runtime UI text buffers hold UTF-16LE strings (for example the "Offline Gathering Hall" menu text at RAM `0x09994116`). The captured name units are ASCII-range values | INFERRED: UCS-2/UTF-16LE with ASCII-compatible code points for Latin text |
+| Native | NUL-terminated 16-bit units passed to `NSString` (`0x10000CEA4` counts them) | CONFIRMED (UTF-16) |
+| Terminator / length | NUL-terminated within 9 units, so at most **8 characters** | INFERRED. The name-entry code is in the absent `edit_task.ovl` |
+| Repertoire | PSP name-entry and font repertoire not recovered | UNKNOWN |
+
+**Conversion contract.**
+- Copy all 18 bytes unchanged in both directions.
+- **Reject** (do not forward) any descriptor without a NUL in its first 9 units.
+- Native → PSP: accept only units 0x0020–0x007E. Anything else would need a repertoire policy, so reject it (or, if later approved, substitute a placeholder). PSP → native is safe for any unit, because NSString accepts all UTF-16 code units.
+
+### C. Minimum hall-entry lifecycle (from an established PRO group and an active peer)
+
+1. **Joiner** (lobby state 1) adds itself to its table and broadcasts **0x6201** (D+B), repeated.
+2. **Each member** adds the joiner (event 5 → game roster record, with descriptor and minidata) and replies **0x6202** (status 0 or 0x8072).
+3. **Joiner** records the members in its low-level table from 0x6202. **No game roster event results (event 7 is unregistered).** Through 0x6003 polling, the identify exchange 0x6004 → **0x6005**, which raises event 5, happens only for PRO peers *not* in the table. *How the joiner's game roster gets members who were present before it joined is therefore not explained by static evidence. This is the open item.*
+4. On enter completion (`0x0889A290`), the joiner sets status 2 (`0x0889CF34`) and **re-broadcasts 0x6101**. Members already hold its record, so event 0x12 updates the status byte.
+5. **syncSlots** (`0x088994AC` / `0x100229F10`) runs when the local status is 2–5. It gives each record whose minidata status is 2–4 (5 conditionally) the first free LobbyTask slot. This is local and first-free, with no network index.
+6. The **overlay spawns** the hunter for the new slot bits (caller `0x09A6E0FC`), using the record's minidata.
+7. **Type 10** (event 9) finds the hunter through the slot's identity (LobbyTask+0x50 / +0x60).
+8. **Leave:** **0x6205** (row 7, supported) removes the participant from the table → `0x088B7350` → **event 6** → `0x0889AFAC` shows a Cockpit leave notice (code 3, name) and removes the roster record (`0x0889CC34`). Disappearance from the PRO peer list has the same effect (`0x088AEC3C`), and so does an inactivity timeout via the refresh flags.
+9. **Authority and ordering:** none beyond the above. Acknowledgement is limited to the 0x6202 status and the repeat counts.
+
+### D. Remaining minidata findings
+
+- **Native seat claim:** no native code accesses roster minidata offset 0x8C (record+0xB4 / LobbyNet+0x7F4) through a constant offset. PSP accesses it at `0x09AAF970` and elsewhere. **INFERRED: native has no equivalent**, so keep the 4B.4.6 rule (drop PSP → native; 0 native → PSP).
+- **Lobby-owned bytes:** 0x9E/0xB8 (0 at enter) and 0x9F/0xB9 (status). Their treatment is unchanged.
+- **Embedding:** the participant records embed the identical minidata representation as 0x6101.
+- **Save ID:** the 64-bit save ID at 0x71 is preserved opaquely.
+- **Unused bytes:** 0x79–0x7B and the zero gap.
+
+### E. Minimum two-participant Gathering Hall message set
+
+| Purpose | Messages | Status |
+|---|---|---|
+| Participant creation | 0x6201 (row 5), 0x6202 (row 6), 0x6004 (row 3), 0x6005 (row 4) | Rows 4/5/6 conditionally ready (below); row 3 supported |
+| Presence / discovery | 0x6003 (row 2) | Supported, VERIFIED at runtime |
+| Participant updates | 0x6101 (row 8) | Conditionally ready |
+| Movement | 0x6402 type 10 (row 10) | Conditionally ready |
+| Voluntary removal | 0x6205 (row 7), plus PRO DISCONNECT | Supported |
+| Optional / unknown | Other 0x6402 X types; the 810-byte pre-join broadcast (**HYPOTHESIS:** 0x6402 with a 0x2FC-byte X, since 4+20+2+18+2+0x2FC = 810, uncaptured); 0x6001/0x6002 | Not required by the traced path |
+
+Assuming the joiner-roster item is resolved by the same messages, no further unsupported schema appears on the traced creation/update/movement/removal path. Because both builds run the identical lobby state machine, translating this whole set should reproduce the PSP↔PSP behaviour.
+
+### F. Readiness (Stage 4B.4.7; static translation, separate from runtime compatibility)
+
+| Schema | PSP → native | Native → PSP | Contract |
+|---|---|---|---|
+| 0x6201 / 0x6005 / 0x6202 | **Conditionally ready** | **Conditionally ready** | Header per the existing rules (0x6201 broadcast; 0x6005/0x6202 unicast via registry). Copy transaction; copy status (0x0000 / 0x8072). D: 18-byte copy with the NUL and repertoire rules (§B). B: the 0x6101 contract (§4B.4.6 D). Size 206 ↔ 242. Reject on D count ≠ 18, wrong B size, or a non-current sender |
+| 0x6101 | Conditionally ready | Conditionally ready | Unchanged (4B.4.6) |
+| 0x6402 type 10 | Conditionally ready | Conditionally ready | Unchanged (4B.4.4 §C with 4B.4.6 zero-fill) |
+| Hall entry as a whole | **Conditionally ready statically** | Same | Prerequisite: resolve the joiner-roster item (§C step 3) |
+
+**Smallest runtime experiments** (each needs separate authorization):
+
+1. **Join trace.** Run two owned PPSSPP instances on loopback with SCENET debug logs, MHNet as a passive receive-only observer. Have the second instance enter a hall the first already occupies. Record the full message sequence on both sides. This resolves §C step 3 and confirms the 206-byte 0x6201.
+2. **Units check.** Receive-only type-10 capture while moving and turning the PSP hunter along a known hall path, compared with native hall geometry. A static alternative is comparing hall spawn/collision constants in both binaries.
+
+**Recommended next checkpoint:**
+- **Stage 4B.5 (separately authorized):** implement the minimum hall message set as disabled-by-default schemas with corpus and synthetic golden fixtures. The covered set is rows 4/5/6/8/10-type-10 plus the already supported 2/3/7.
+- **In parallel (runtime, authorized):** the join-trace experiment.

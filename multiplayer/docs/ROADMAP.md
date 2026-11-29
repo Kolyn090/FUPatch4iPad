@@ -233,3 +233,9 @@ The lobby overlay (`0x09A5F300`, `0xC4980` bytes, INFERRED `lobby_task.ovl`) was
 - The status byte relocates.
 
 **Hall presence requires the unsupported D+B participant rows 4/5 (0x6005/0x6201), so it is not ready.** **Next: Stage 4B.4.7 (offline):** hall-entry rows 4/5 and the PSP name encoding.
+
+## Stage 4B.4.7 hall entry resolved statically
+
+[Stage 4B.4.7](STAGE4B_LOBBY_SCHEMAS.md#stage-4b47-hall-entry-participant-records-and-name-encoding) found that rows 4/5/6 (0x6005/0x6201/0x6202) share one D+B layout with no nested identities: 206 bytes on PSP, 242 on native. The hunter name is 16-bit LE, ASCII-compatible: copy it with NUL and repertoire checks. It also traced the minimum hall lifecycle and message set (rows 2–8 and row 10 type 10).
+
+One static gap remains: how a joiner's game roster learns pre-existing members (event 7 is unregistered). **Next:** Stage 4B.5, a disabled-by-default implementation of the minimum set (separately authorized), plus the authorized two-PPSSPP join-trace and units-check experiments.
