@@ -254,3 +254,14 @@ One static gap remains: how a joiner's game roster learns pre-existing members (
 1. Wire the gate into an owned transport bridge: real PDP send and receive for ports 10000/20001, with the bridge handling translation and loopback-safe routing. The bridge must validate local recipient routing independently of codec membership validation.
 2. Establish a native endpoint, which requires the native ABI/hook prerequisites.
 3. Run the bridged acceptance test in the schemas document.
+
+## Stage 4B.6 owned real PDP bridge implemented
+
+[Stage 4B.6](TRANSPORT_ADAPTATION.md#stage-4b6-owned-real-pdp-bridge) adds real UDP endpoints (10000/20001) under the existing Session/PdpTransport authority, a pump-driven bridge with a native-format lobby interface, the explicit `experimental_hall` configuration opt-in, local-recipient validation and per-destination send reporting. It is verified with scripted and actual-loopback tests.
+
+**Proposed next diagnostic (separately authorized; not executed):** a one-sided bridged receive and transmit test against owned PPSSPP.
+1. Join MHP2Q0nn from the bridge (127.0.0.2) using the existing probe control flow.
+2. Open the bridge with `experimental_hall` on.
+3. Log translated 0x6101/0x6201/0x6402 traffic received from PPSSPP.
+4. Send one synthetic native 0x6201 announce plus 0x6101 status 2.
+5. Observe in the PPSSPP debug log whether the game sends 0x6202 and a roster event. No native game is involved.

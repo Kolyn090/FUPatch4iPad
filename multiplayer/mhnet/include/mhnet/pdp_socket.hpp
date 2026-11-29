@@ -1,0 +1,132 @@
+#pragma once
+// Stage 4B.6 owned real PDP backend (POSIX only, outside the platform-neutral core).
+// PdpSocketIo implements the existing transport I/O seam with real nonblocking IPv4 UDP
+// sockets; PdpBridge drives the existing Session/PdpTransport data plane through them.
+// Membership, routing and translation authority stay in Session/PdpTransport/lobby codec.
+#include "mhnet/session.hpp"
+
+namespace mhnet {
+struct PdpSocketCall { std::int64_t value{-1}; int error{}; };
+struct PdpSocketRead { PdpSocketCall call{}; TransportEndpoint source{}; bool source_valid{}, truncated{}; };
+
+// Syscall seam for deterministic tests. No connect, no broadcast option, no reuse option.
+class PdpSocketSyscalls {
+public:
+    virtual ~PdpSocketSyscalls() = default;
+    virtual PdpSocketCall open() noexcept = 0;
+    virtual PdpSocketCall configure(int fd) noexcept = 0;               // O_NONBLOCK + FD_CLOEXEC only.
+    virtual PdpSocketCall bind(int fd, TransportEndpoint local) noexcept = 0;
+    virtual PdpSocketCall local(int fd, TransportEndpoint& out) noexcept = 0;
+    virtual PdpSocketCall send(int fd, TransportEndpoint remote, const std::uint8_t* data, std::size_t size) noexcept = 0;
+    virtual PdpSocketRead receive(int fd, std::uint8_t* data, std::size_t capacity) noexcept = 0;
+    virtual PdpSocketCall close(int fd) noexcept = 0;
+};
+PdpSocketSyscalls& posix_pdp_socket_syscalls() noexcept;
+
+struct PdpSocketStats {
+    std::uint64_t opened{}, close_calls{}, confirmed_closes{}, uncertain_closes{};
+    std::size_t live{};
+    int last_error{};
+};
+
+// Datagram resources only (PTP/stream, listen, connect and accept are unsupported here).
+// bind() requires the exact requested IPv4 address and port to be confirmed by getsockname.
+class PdpSocketIo final : public SimulatedTransportIo {
+public:
+    explicit PdpSocketIo(PdpSocketSyscalls& calls = posix_pdp_socket_syscalls()) noexcept : calls_(calls) {}
+    ~PdpSocketIo() override;
+    PdpSocketIo(const PdpSocketIo&) = delete;
+    PdpSocketIo& operator=(const PdpSocketIo&) = delete;
+    Status create(SimResourceKind kind, SimResource& out) noexcept override;
+    Status bind(SimResource resource, TransportEndpoint local) noexcept override;
+    Status listen(SimResource) noexcept override { return Status::unsupported_profile; }
+    Status request_connect(SimResource, TransportEndpoint) noexcept override { return Status::unsupported_profile; }
+    Status request_accept(SimResource) noexcept override { return Status::unsupported_profile; }
+    Status accept(SimResource, SimResource&) noexcept override { return Status::unsupported_profile; }
+    void close(SimResource resource) noexcept override;
+    // Bridge access; never exposes descriptors outside the bridge/io pair.
+    Status send(SimResource resource, TransportEndpoint remote, const TransportBytes& bytes, TransportWriteResult& out) noexcept;
+    Status receive(std::uint16_t local_port, TransportBytes& buffer, PdpSocketRead& out) noexcept;
+    bool bound(std::uint16_t local_port) const noexcept;
+    PdpSocketStats stats() const noexcept;
+private:
+    struct Socket { SimResource id{}; int fd{-1}; TransportEndpoint local{}; bool bound{}; };
+    Socket* find(SimResource id) noexcept;
+    PdpSocketSyscalls& calls_;
+    std::array<std::optional<Socket>, 2> sockets_{};
+    SimResource next_{};
+    PdpSocketStats stats_{};
+};
+
+struct PdpBridgeOptions {
+    bool experimental_hall{};          // Must equal the Session configuration; checked at open().
+    std::size_t pending_sends{32};     // 1..32 accepted physical send operations awaiting transmission.
+    std::size_t completions{64};       // pending_sends..64 retained terminal results (pending + undrained).
+    std::size_t receive_budget{8};     // 1..64 datagrams read per endpoint per pump.
+};
+// Exactly one terminal result per accepted physical send operation. status ok means local UDP
+// send completion only, never remote receipt. bookkeeping reports a later Session report failure
+// without discarding the actual local send result.
+struct PdpBridgeSend {
+    TransportOperation operation{}; MacAddress destination{}; TransportEndpoint remote{};
+    Status status{Status::ok}; std::int32_t error{}; Status bookkeeping{Status::ok};
+};
+struct PdpBridgeSubmit {
+    std::vector<TransportOperation> operations{}; // One per physical destination after preflight.
+};
+// Native-facing translated lobby datagram (native lobby format; no GameKit envelope).
+struct NativeLobbyDatagram {
+    MembershipGeneration generation{}; MacAddress source{}; NativePeerAlias source_alias{};
+    std::uint16_t source_port{}, destination_port{};
+    TransportBytes bytes{};
+};
+struct PdpBridgeStats {
+    std::uint64_t received{}, rejected_source{}, rejected_endpoint{}, rejected_truncated{}, rejected_other{};
+    std::uint64_t gameplay_dropped{}, lobby_rejected{}, sends_completed{}, sends_failed{}, sends_finalized{};
+    std::size_t pending{}, completions{};
+};
+// closed: no owned endpoints. open: both endpoints bound in the current generation. degraded: an
+// endpoint or the membership generation was lost; close() is required. closure_uncertain: a socket
+// close was ambiguous; never retried and the bridge refuses to reopen (fail-closed reuse).
+enum class PdpBridgeState : std::uint8_t { closed, open, degraded, closure_uncertain };
+
+// Single-threaded driver; Session and io must outlive it. No background execution or clock.
+// Required ordering per tick: Session control processing -> Session::advance_time(now) ->
+// PdpBridge::pump() -> receive_lobby()/drain_sends().
+class PdpBridge {
+public:
+    PdpBridge(Session& session, PdpSocketIo& io, PdpBridgeOptions options = {}) noexcept;
+    ~PdpBridge();
+    PdpBridge(const PdpBridge&) = delete;
+    PdpBridge& operator=(const PdpBridge&) = delete;
+    Status open() noexcept;   // Acquires logical ports 10000 (lobby) and 20001 (gameplay) in the joined generation.
+    Status close() noexcept;  // Finalizes pending sends, releases owners; ok only if every socket close was confirmed.
+    PdpBridgeState state() const noexcept { return state_; }
+    bool is_open() const noexcept { return state_ == PdpBridgeState::open; }
+    // Native -> PSP: lobby datagram in native format; destination is a peer MAC or broadcast.
+    Status submit_lobby(const MacAddress& destination, LobbyInput native_datagram, PdpBridgeSubmit& out) noexcept;
+    Status cancel(TransportOperation operation) noexcept;
+    // Performs pending physical sends, then bounded receives. Returns invalid_state (and finalizes
+    // pending sends) once the required endpoints or generation are no longer available.
+    Status pump() noexcept;
+    // PSP -> native: next translated lobby datagram, or would_block. Rejections are consumed.
+    Status receive_lobby(NativeLobbyDatagram& out) noexcept;
+    Status drain_sends(std::vector<PdpBridgeSend>& out) noexcept;
+    PdpBridgeStats stats() const noexcept;
+private:
+    struct Pending { TransportOperation operation{}; MacAddress destination{}; TransportEndpoint remote{}; TransportTime queued{}; };
+    bool healthy() noexcept;
+    void degrade(Status reason) noexcept;
+    void flush_sends() noexcept;
+    void read_endpoint(TransportHandle handle, std::uint16_t port) noexcept;
+    void finalize(std::size_t slot, Status status, std::int32_t error = 0, Status bookkeeping = Status::ok) noexcept;
+    std::size_t pending_count() const noexcept;
+    Session& session_; PdpSocketIo& io_; const PdpBridgeOptions options_;
+    TransportHandle lobby_{}, gameplay_{}; PdpBridgeState state_{PdpBridgeState::closed};
+    TransportTime timeout_ms_{}; std::uint64_t uncertain_baseline_{};
+    std::array<std::optional<Pending>, 32> pending_{};
+    std::array<PdpBridgeSend, 64> completed_{}; std::size_t completed_count_{};
+    TransportBytes buffer_{};
+    PdpBridgeStats stats_{};
+};
+} // namespace mhnet

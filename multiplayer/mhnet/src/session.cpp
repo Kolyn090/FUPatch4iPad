@@ -465,7 +465,8 @@ Status Session::ptp_close(TransportHandle h) noexcept {
 }
 LobbyContext Session::lobby_context(const MacAddress& source, LobbyDirection direction) const noexcept {
     LobbyContext c; c.source = source; c.direction = direction; c.generation = membership_;
-    c.allow_local_source = source == config_.local.mac && direction == LobbyDirection::native_to_psp; return c;
+    c.allow_local_source = source == config_.local.mac && direction == LobbyDirection::native_to_psp;
+    c.experimental_hall = config_.experimental_hall; return c;
 }
 bool Session::lobby_owner(TransportHandle h) const noexcept {
     for (const auto& o : pdp_owners_) if (o && same_handle(o->handle, h)) return o->port == 10000;
@@ -496,6 +497,18 @@ SessionLobbyReceiveResult Session::receive_lobby(TransportHandle h, PdpDatagram&
     s = translate_lobby_datagram(*registry_, lobby_context(received.source, LobbyDirection::psp_to_native), input, converted).status;
     trace(SessionLayer::codec, s, 0, 0, h.incarnation, received.destination_port, input.size, false, key(input, true));
     if (s != Status::ok) return {s, true}; // Explicitly consumed, including allocation/schema failure.
+    // Local recipient check, independent of codec membership (conservative, atomic): accept a datagram
+    // whose records are all broadcast, or all addressed to this local identity. Mixed broadcast/unicast,
+    // foreign or conflicting recipients are consumed and never delivered (no evidence of mixed datagrams).
+    LobbyRoute route{};
+    const auto routed = inspect_lobby_route(lobby_context(received.source, LobbyDirection::psp_to_native), input, route).status;
+    const bool local_unicast = route.unicast == route.records &&
+        std::equal(config_.local.mac.begin(), config_.local.mac.end(), route.destination.begin());
+    if (routed != Status::ok || route.records == 0 || route.conflicting_unicast ||
+        !(route.broadcast == route.records || local_unicast)) {
+        trace(SessionLayer::codec, Status::invalid_endpoint, 0, 0, h.incarnation, received.destination_port, input.size, false);
+        return {Status::invalid_endpoint, true};
+    }
     received.bytes = std::move(converted); out = std::move(received); return {Status::ok, true};
 }
 Status Session::synthetic_lobby_feed(const MacAddress& source, LobbyDirection direction, LobbyInput input, LobbyBytes& out) noexcept {

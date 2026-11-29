@@ -124,3 +124,7 @@ Required negative variants: claim body 4 but provide3; identity-container length
 ## Stage 4B.5 experimental extension
 
 Beyond the 17-row profile above, the standalone codec implements the minimum Gathering Hall set behind the disabled-by-default `experimental_hall` context flag: rows 4/5/6/8, row 10 types 10/14 and row 12 type 15. The field rules are in [STAGE4B_LOBBY_SCHEMAS.md](../../docs/STAGE4B_LOBBY_SCHEMAS.md#stage-4b5-experimental-implementation). The default profile described here is unchanged.
+
+## Stage 4B.6 routing inspection
+
+`inspect_lobby_route(context, input, route)` reports per-datagram record counts plus broadcast/unicast destinations, from the same validated header and boundary parser as translation (same allowlist and `experimental_hall` gate; no registry checks). The PDP bridge and `Session::receive_lobby` use it for routing and local-recipient checks, so routing cannot disagree with translation. Translation output is unchanged.

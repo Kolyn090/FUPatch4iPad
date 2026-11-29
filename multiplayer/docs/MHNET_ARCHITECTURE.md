@@ -72,3 +72,7 @@ The probe owns group eligibility and expected-peer experiment policy, including 
 The tool-only `PdpCapture` is the sole diagnostic UDP descriptor owner; ControlSocket remains the sole TCP owner and Session's PeerRegistry remains membership authority. The probe passes immutable current snapshots to the existing pure IPv4 resolver, with additional connection/generation/incarnation/local/active checks. No second registry or simulated-to-real backend is introduced. The small pure lobby layout inspector reuses codec checks but neither translates nor validates body semantics or delivers data.
 
 Capture opens before CONNECT, flushes uncertain queued datagrams on membership/active-roster changes, and closes on explicit budgets, invalidation, departure or cancellation. Raw observations are separate from member acceptance and structural inspection. The POSIX seam has no send operation; Session/native/data sends and PTP remain disabled. [Ownership, packet format and limits](STAGE4B_PDP_EXPERIMENT.md); no new dependency or worker.
+
+## Stage 4B.6 real PDP bridge
+
+The real data plane reuses `Session`/`PdpTransport` unchanged in authority. A POSIX-only `PdpSocketIo` supplies real UDP resources, and `PdpBridge` pumps sends and receives, exposing a native-format lobby interface. Session gained one configuration flag (`experimental_hall`) and a local-recipient check in `receive_lobby`. The full contract is in [TRANSPORT_ADAPTATION.md](TRANSPORT_ADAPTATION.md#stage-4b6-owned-real-pdp-bridge).

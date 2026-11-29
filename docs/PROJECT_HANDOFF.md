@@ -2,7 +2,7 @@
 
 **Last reviewed:** November 28, 2026
 **Active branch:** `experimental/ppsspp-multiplayer` (iPad work merged to `origin/main` via PRs #1/#2; local `main` may lag `origin/main`)
-**Current checkpoint:** iPad patch production-validated (Phase 15-A). Multiplayer work is at **Stage 4B.5 (implemented, uncommitted)**. The minimum hall set (rows 4/5/6/8, 0x6402 types 10/14, 0x6404 type 15) is implemented in the codec behind the disabled-by-default `LobbyContext::experimental_hall` gate and verified offline. The next checkpoint is transport bridging and native integration, each separately authorized.
+**Current checkpoint:** iPad patch production-validated (Phase 15-A). Multiplayer work: Stage 4B.5 (experimental hall codec, committed `7734a6f`) and **Stage 4B.6 owned real PDP bridge (implemented, uncommitted)**: real UDP endpoints 10000/20001 under Session authority, with a native-format lobby interface and the opt-in `experimental_hall`. Verified with scripted and actual-loopback tests. The next checkpoint is a bridged diagnostic against owned PPSSPP, then the native ABI shim, each separately authorized.
 
 The previous handoff (hamburger-relocation era, November 24) is preserved at [archive/PROJECT_HANDOFF-2026-11-24.md](archive/PROJECT_HANDOFF-2026-11-24.md). This file is the concise current-state entry point for future agents. Canonical details live in the linked documents; do not duplicate them here.
 
@@ -48,7 +48,7 @@ Not established: outbound PDP, real PTP, translation delivery, native integratio
 - **0x6003:** supported HEADER_ONLY reference case; runtime framing confirmed.
 - **0x6402 (D + X):** containers are identical. The X block header is 12 bytes on PSP vs 20 natively. The observed type 10 uses an identical 16-byte slot, which makes it a **conditional** future candidate. It is blocked on descriptor equivalence and on the game-side consumer.
 - **0x6101 (minidata):** **not ready**. The containers are 160 vs 186 bytes, native caps game data at 0x82, and the lobby-owned tail is unknown.
-- No schema has been activated. Stage 4B.3 through 4B.4.3 work is committed at `2f6a3fd`; the Stage 4B.4.4 documentation is uncommitted.
+- No experimental schema is active by default. Stage 4B.3–4B.4.8 research and the Stage 4B.5 codec are committed (latest `7734a6f`).
 
 ## 5. Stage 4B.4.4 result and next checkpoint
 
@@ -60,7 +60,7 @@ Not established: outbound PDP, real PTP, translation delivery, native integratio
 - **Readiness.** 0x6402 type 10 is **conditionally ready for PSP → native only** (disabled by default; no visible effect until hall-membership flows exist). Native → PSP and 0x6101 are **not ready**.
 - **Main blocker.** The PSP game-level producers and consumers live in an **overlay module (`0x09AB0000+`) absent from local artifacts**.
 
-**Stage 4B.4.5 (done):** the overlay was recovered from an existing PPSSPP savestate ([acquisition](../multiplayer/docs/STAGE4B_LOBBY_SCHEMAS.md#stage-4b45-psp-overlay-acquisition)). **Stage 4B.4.6 (done):** [overlay semantics](../multiplayer/docs/STAGE4B_LOBBY_SCHEMAS.md#stage-4b46-overlay-semantic-analysis). **Stage 4B.4.7 (done):** [hall entry](../multiplayer/docs/STAGE4B_LOBBY_SCHEMAS.md#stage-4b47-hall-entry-participant-records-and-name-encoding). **Stage 4B.4.8 (done):** [two-player reference](../multiplayer/docs/STAGE4B_LOBBY_SCHEMAS.md#stage-4b48-two-player-reference-capture). **Stage 4B.5 (implemented):** [experimental codec](../multiplayer/docs/STAGE4B_LOBBY_SCHEMAS.md#stage-4b5-experimental-implementation). **Next:** owned PDP bridge plus native endpoint prerequisites, then the bridged acceptance test.
+**Stage 4B.4.5 (done):** the overlay was recovered from an existing PPSSPP savestate ([acquisition](../multiplayer/docs/STAGE4B_LOBBY_SCHEMAS.md#stage-4b45-psp-overlay-acquisition)). **Stage 4B.4.6 (done):** [overlay semantics](../multiplayer/docs/STAGE4B_LOBBY_SCHEMAS.md#stage-4b46-overlay-semantic-analysis). **Stage 4B.4.7 (done):** [hall entry](../multiplayer/docs/STAGE4B_LOBBY_SCHEMAS.md#stage-4b47-hall-entry-participant-records-and-name-encoding). **Stage 4B.4.8 (done):** [two-player reference](../multiplayer/docs/STAGE4B_LOBBY_SCHEMAS.md#stage-4b48-two-player-reference-capture). **Stage 4B.5 (committed `7734a6f`):** [experimental codec](../multiplayer/docs/STAGE4B_LOBBY_SCHEMAS.md#stage-4b5-experimental-implementation). **Stage 4B.6:** [owned real PDP bridge](../multiplayer/docs/TRANSPORT_ADAPTATION.md#stage-4b6-owned-real-pdp-bridge). **Next:** bridged PPSSPP diagnostic, then the native ABI shim and the bridged acceptance test.
 
 ## 6. Unresolved problems
 

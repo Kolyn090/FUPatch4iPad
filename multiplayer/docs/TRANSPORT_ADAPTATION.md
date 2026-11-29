@@ -64,3 +64,72 @@ Original PSP game normalizer0x088AA14C maps platform values to game-local errors
 ## Stage 4B.4.1 diagnostic receive policy
 
 The [receive-only owner](STAGE4B_PDP_EXPERIMENT.md) is a tool boundary, not completion of the real PDP backend described above. It requires explicitly confirmed zero offsets/direct mode, binds127.0.0.2 before CONNECT, retains bounded raw datagrams and rejects uncertain pre-membership/roster-boundary traffic before current-member resolution. Physical source ports are recorded independently of TCP; no source-port10000 assumption is imposed. No reuse/fallback, UDP send, PTP or application/native delivery is added. Unknown/truncated/oversized/budget-clipped payloads are reported honestly. Actual installed routing/ports and reception remain separately gated.
+
+## Stage 4B.6 owned real PDP bridge
+
+**Architecture (implemented).** No new coordinator or registry was added. The existing `Session` → `PdpTransport` data plane, which already owns membership gating, generation/incarnation tokens, fan-out admission, bounded queues, timeouts and the lobby codec calls, is now driven by real sockets:
+
+- **`PdpSocketIo`** ([pdp_socket.hpp](../mhnet/include/mhnet/pdp_socket.hpp)) implements the existing transport I/O seam (`SimulatedTransportIo`, a historical name) with real nonblocking, close-on-exec IPv4 UDP sockets.
+  - Datagram resources only; stream, listen, connect and accept return `unsupported_profile`, so there is no real PTP.
+  - `bind` uses the exact local IPv4 (the Session's local peer) and logical port, with zero offset. It sets no `SO_REUSEADDR`, `SO_REUSEPORT` or `SO_BROADCAST`, and confirms the result with `getsockname`.
+  - Any mismatch or bind error fails with the errno recorded. There is no fallback address or port.
+  - Close is counted and never retried; an ambiguous close is reported.
+- **`PdpBridge`** is a single-threaded pump in the POSIX library `mhnet_pdp_socket`, outside the platform-neutral core. It acquires logical ports **10000** (lobby) and **20001** (gameplay) through `Session::pdp_acquire`.
+- **Why not reuse the diagnostic tool:** `tools/pdp_capture` stays a receive-only diagnostic. It has no send path and owns its own lifetime, so it was not promoted to production owner.
+
+**Incoming path.** For each endpoint, `recvmsg` reads at most `receive_budget` datagrams per pump into a 65,507-byte buffer, which detects oversize exactly. A datagram is rejected when:
+- the source address is invalid;
+- the source port differs from the destination port (zero offset: logical equals physical on both ends);
+- it is OS-truncated or larger than 8,192 bytes.
+
+Surviving datagrams pass to `Session::pdp_incoming`. That resolves the source IPv4 against the *current* active remote roster and rejects unknown, local, removed and stale peers.
+
+- **Lobby (10000):** `Session::receive_lobby` translates PSP → native through the codec, honouring `experimental_hall`. It then applies the **local-recipient contract**, which is independent of codec membership and **conservative**. It uses `inspect_lobby_route`, the codec's own validated header/boundary parser.
+  - **Accepted:** a datagram whose records are all broadcast, or all addressed to the local identity.
+  - **Rejected atomically and consumed, never delivered:** mixed broadcast and local-unicast records; records for another peer; mixed local and foreign recipients.
+  - **Why mixed datagrams are rejected:** both captures contain only single-record datagrams, and production constructors enqueue one record per datagram. So there is no evidence that mixed datagrams occur. The result is `NativeLobbyDatagram`: generation, source MAC and alias, logical source/destination ports, native-format bytes, and **no GameKit envelope**.
+- **Gameplay (20001):** no gameplay schema translation is established, so datagrams are accepted for accounting and then **dropped** (`gameplay_dropped`). They are never translated or delivered, and there is no outbound gameplay API.
+
+**Outgoing path.** `PdpBridge::submit_lobby(destination, native datagram)` runs in two phases:
+1. **Preflight** (no physical I/O):
+   - The pointer and size are validated before any dereference: a null pointer with nonzero size is `invalid_argument`; more than 8,192 bytes is `too_large`.
+   - Routing is inspected with `inspect_lobby_route`, the same parser, allowlist and gate as translation, so it cannot disagree with the codec.
+   - Mixed broadcast/unicast records and conflicting unicast destinations are rejected (`invalid_endpoint`).
+   - A unicast request must match its records' unicast destination. A broadcast request may carry one unicast destination, which is the existing PSP-style targeted inner broadcast.
+   - `Session::send_lobby` then checks membership, translates native → PSP, and admits one operation per physical destination. A broadcast expands to the current remote peers and never to the local endpoint.
+2. **Physical send:** `pump()` sends each operation with `sendto` from the owned 10000 socket, and the local completion is reported to `PdpTransport`.
+
+Further rules:
+- `would_block` is retried on later pumps until the existing write timeout.
+- A failure or a short send is a per-destination failure.
+- **A broadcast is not atomic on the wire.** If a later destination fails after an earlier one was sent, `drain_sends()` reports each destination separately. Success means local completion only, never remote receipt.
+- A translation rejection is returned to the caller. Nothing is ever sent raw, and no acknowledgement is synthesized.
+- **Bounded terminal results.** `pending_sends` (≤ 32) and `completions` (from `pending_sends` up to 64) are fixed arrays.
+  - Admission reserves a full fan-out of pending slots *and* terminal-result capacity, keeping pending plus undrained results within `completions`. When results can't be retained, the submit fails with `capacity_reached`.
+  - Every accepted operation gets **exactly one** `PdpBridgeSend` result, carrying destination and remote metadata captured at admission. The possible results are: sent, transport failure, cancelled, timeout, peer removal, stale generation or invalidation.
+  - A successful local send is kept even if a later Session report fails; the `bookkeeping` field records that failure.
+  - `drain_sends` keeps the results if allocation fails.
+- `cancel()` finalizes before transmission.
+
+**Capability gate.** `SessionConfiguration::experimental_hall` (default `false`) is the opt-in, and the bridge's `PdpBridgeOptions::experimental_hall` must equal it or `open()` fails. Joining a PRO group never enables it. With it off, only the original 17 schemas translate. With it on, the seven Stage 4B.5 variants are added, with all their validation (UTF-16, ASCII, finite coordinates) and documented losses. Guild-card and all other variants stay rejected.
+
+**State and closure.** `PdpBridgeState` is one of `closed`, `open`, `degraded` or `closure_uncertain`.
+- `pump()`, `submit_lobby()` and `receive_lobby()` return `invalid_state` once the joined membership, the generation or either bound endpoint is gone (for example after invalidation, a generation change or a socket failure). All pending sends are then finalized, so the bridge never reports a healthy pump without its endpoints.
+- `close()` cancels and finalizes pending sends and releases both owners. It returns `ok` only when every socket close since `open()` was **confirmed**. Any ambiguous close, including during a partial open, moves the bridge to `closure_uncertain`, which never retries a close and refuses to reopen (fail-closed reuse).
+- A degraded bridge must be `close()`d before reopening.
+
+**Clock contract.** The bridge has no clock. Each tick must run in this order:
+1. Session control processing (`receive_control` and related calls).
+2. `Session::advance_time(now)`, which forwards the deadline to PdpTransport.
+3. `PdpBridge::pump()`.
+4. `receive_lobby()` / `drain_sends()`.
+
+A send that stays would-block finalizes as `timeout` at the configured `write_timeout_ms`, without physical transmission. The reason for a transport-finalized operation is derived from the Session clock and that configured timeout.
+
+**Lifecycle.**
+- Peer removal finalizes that peer's queued sends, via PdpTransport synchronization, before any transmission.
+- Session invalidation closes both sockets. Later pumps send and deliver nothing, and stale operations are drained as failures.
+- `close()` releases both owners and can be reopened with fresh sockets in a new generation.
+- **UDP source validation limit:** the datagram carries no membership generation. A delayed packet from an earlier session whose sender still holds the same IPv4 address in the current roster cannot be distinguished by local bookkeeping. Source validation is IP-based, not cryptographic.
+
+**Native integration still required:** a native ABI shim at the game's PDP facade, mapping native buffers and status codes onto `submit_lobby`/`receive_lobby`; GameKit replacement; thread affinity; and actual native acceptance. None is established.

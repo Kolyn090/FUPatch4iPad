@@ -47,6 +47,16 @@ struct LobbyResult {
 // checks. Does not validate embedded identities/body semantics or grant forwarding.
 LobbyResult inspect_lobby_datagram_layout(LobbyDirection direction, LobbyInput input) noexcept;
 
+// Routing view of a datagram, from the same validated header/boundary parser as translation
+// (allowlist and experimental gate follow context; no registry checks). Destinations are in the
+// source form of context.direction: PSP MAC6 or native peer16.
+struct LobbyRoute {
+    std::size_t records{}, broadcast{}, unicast{};
+    bool conflicting_unicast{}; // At least two different unicast destinations.
+    std::array<std::uint8_t, 16> destination{}; // First unicast destination, zero padded.
+};
+LobbyResult inspect_lobby_route(const LobbyContext& context, LobbyInput input, LobbyRoute& out) noexcept;
+
 // Complete input only. On failure out is unchanged; registry is never mutated.
 LobbyResult translate_lobby_record(const PeerRegistry& registry, const LobbyContext& context,
                                    LobbyInput input, LobbyBytes& out) noexcept;

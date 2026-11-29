@@ -447,6 +447,29 @@ LobbyResult inspect_lobby_datagram_layout(LobbyDirection direction, LobbyInput i
     return {Status::ok, input.size, records};
 }
 
+LobbyResult inspect_lobby_route(const LobbyContext& context, LobbyInput input, LobbyRoute& out) noexcept {
+    if (!valid_direction(context.direction)) return error(Status::invalid_argument);
+    const auto status = input_status(input, kMaxLobbyDatagramBytes);
+    if (status != Status::ok) return error(status);
+    if (input.size < 4 + source_header(context)) return error(Status::truncated, input.size);
+    const std::size_t width = from_psp(context) ? 6 : 16;
+    LobbyRoute route{};
+    std::size_t cursor = 4;
+    while (cursor < input.size) {
+        RecordInfo info{};
+        auto result = inspect_header(context, {input.data + cursor, input.size - cursor}, info);
+        if (result.status != Status::ok) return error(result.status, cursor + result.offset);
+        if (info.source_size > input.size - cursor) return error(Status::truncated, input.size);
+        const auto* destination = input.data + cursor + 10;
+        if (is_broadcast_destination(context, destination)) ++route.broadcast;
+        else if (route.unicast++ == 0) std::copy_n(destination, width, route.destination.begin());
+        else if (!std::equal(destination, destination + width, route.destination.begin())) route.conflicting_unicast = true;
+        cursor += info.source_size; ++route.records;
+    }
+    out = route;
+    return {Status::ok, input.size, route.records};
+}
+
 LobbyResult translate_lobby_datagram(const PeerRegistry& registry, const LobbyContext& context,
                                      LobbyInput input, LobbyBytes& out) noexcept {
     try {

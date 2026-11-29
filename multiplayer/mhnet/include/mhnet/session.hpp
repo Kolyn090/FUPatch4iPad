@@ -18,6 +18,9 @@ struct SessionConfiguration {
     ProControlOptions control{}; PdpOptions pdp{}; PtpOptions ptp{};
     std::size_t events{128}, diagnostics{64}; // Hard ceilings 256 / 128; event minimum 8.
     bool synthetic_transport_io{}; // Explicit fixture I/O, never a title forwarding permission.
+    // Stage 4B.5/4B.6 opt-in, default off: experimental minimum Gathering Hall lobby schemas.
+    // Never enabled implicitly by joining; grants no gameplay (port 20001) translation.
+    bool experimental_hall{};
 };
 struct SessionControlResult { ProOutcome original{}; Status status{Status::ok}; SessionLayer layer{SessionLayer::control}; std::optional<PeerSnapshot> joined_roster{}; };
 struct SessionMembershipChange { MembershipGeneration generation{}; SessionPeerChange change{}; MacAddress peer{}; PeerSnapshot roster{}; };

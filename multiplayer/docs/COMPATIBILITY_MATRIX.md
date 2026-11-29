@@ -96,3 +96,7 @@ Runtime two-player PSP traffic plus static analysis of both builds show that the
 ## Stage 4B.5 experimental codec status
 
 The minimum hall set is implemented offline behind `experimental_hall`. Native-game compatibility of these translations is **not** verified.
+
+## Stage 4B.6 transport status
+
+Real UDP PDP transport for logical ports 10000/20001 is implemented and loopback-verified with synthetic data. Lobby translation can run over it behind the opt-in. Gameplay port 20001 traffic is dropped, because no gameplay translation exists. No native or PPSSPP interoperability is verified.

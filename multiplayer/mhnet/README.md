@@ -1,4 +1,4 @@
-# MHNet standalone core, receive-only PDP diagnostics and experimental hall codec — Stage 4B.5
+# MHNet standalone core, experimental hall codec and owned real PDP bridge — Stage 4B.6
 
 Implemented: dependency-free C++17 values, identity/room/registry services, a 17-schema lobby codec, offline PRO control, simulated PDP/PTP, diagnostic framing, a single-owner session coordinator and a test-only multi-participant integration harness. CMake builds the platform-neutral static core and ten original test executables; supported POSIX builds also add a separate TCP control library and one test executable with scripted and loopback CTest entries. This is separate from the Python patcher and TypeScript GUI; no repository-wide build system or package dependency was added.
 
@@ -522,3 +522,17 @@ Set `LobbyContext::experimental_hall = true` to allow, in both directions:
 The default is `false`, which keeps all earlier behaviour. Session never enables it, and no transport, native or gameplay path uses it. All other schemas and nested types, including the guild-card types 2/3/16, stay rejected. Conversion rules, losses and rejections are in [STAGE4B_LOBBY_SCHEMAS.md](../docs/STAGE4B_LOBBY_SCHEMAS.md#stage-4b5-experimental-implementation).
 
 New suite `mhnet.hall_codec` (`tests/hall_codec_tests.cpp`, synthetic fixtures only). **16 CTest entries** pass normally and under ASan+UBSan, with no compiler warnings or sanitizer findings. That includes the real TCP/UDP loopback entries on this macOS host.
+
+## Stage 4B.6 owned real PDP bridge
+
+`mhnet_pdp_socket` (POSIX only) provides two pieces:
+- `PdpSocketIo`: real nonblocking UDP resources for the existing transport seam, with exact bind and confirmed close.
+- `PdpBridge`: `open()` acquires 10000/20001; `submit_lobby()` accepts native lobby datagrams; `pump()` performs sends and bounded receives; `receive_lobby()` returns translated native lobby datagrams; `drain_sends()` gives per-destination local send results; plus `cancel()` and `close()`.
+
+The opt-in is `SessionConfiguration::experimental_hall`, mirrored in `PdpBridgeOptions`. Gameplay datagrams on 20001 are dropped. Contract: [TRANSPORT_ADAPTATION.md](../docs/TRANSPORT_ADAPTATION.md#stage-4b6-owned-real-pdp-bridge). Tests: `mhnet.pdp_bridge` (scripted) and `mhnet.pdp_bridge_loopback` (actual sockets, skip code 77).
+
+Review refinements (Stage 4B.6):
+- validated routing via `inspect_lobby_route`;
+- bounded terminal results (`completions`) with admission-time reservation and exactly one result per operation;
+- `PdpBridgeState` (`closed`/`open`/`degraded`/`closure_uncertain`) with confirmed-closure reporting and no reopen after an ambiguous close;
+- a documented clock ordering, with would-block sends timing out.

@@ -739,7 +739,7 @@ All other X types stay rejected. Use golden fixtures from both local corpora. Th
   - Guild-card datagrams (24) are rejected.
   - This shows codec consistency on real PSP bytes. **It is not native game acceptance.**
 
-**Requirement for the future PDP bridge.** Codec membership checks validate that the source and destination identities are current registry members. They do **not** establish that a translated datagram should be delivered to a particular local recipient. The bridge must validate local recipient routing independently: whether the converted destination identity is the locally bridged endpoint, broadcast fan-out targets, and that nothing is echoed back to its own source. Only then may it deliver.
+**Requirement for the PDP bridge (implemented in Stage 4B.6 as the `receive_lobby` local-recipient check and the bridge's unicast destination check).** Codec membership checks validate that the source and destination identities are current registry members. They do **not** establish that a translated datagram should be delivered to a particular local recipient. The bridge must validate local recipient routing independently: whether the converted destination identity is the locally bridged endpoint, broadcast fan-out targets, and that nothing is echoed back to its own source. Only then may it deliver.
 
 **Remaining runtime assumptions.**
 - Coordinate and heading units are identical on both builds.

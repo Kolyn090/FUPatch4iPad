@@ -211,3 +211,40 @@ The new `mhnet.hall_codec` adds 453 checks (after the final validation refinemen
 - control socket 20,171; probe 811; PDP capture 91.
 
 Real-corpus translation was run locally against both gitignored captures; the results are in [STAGE4B_LOBBY_SCHEMAS.md](STAGE4B_LOBBY_SCHEMAS.md#stage-4b5-experimental-implementation). Fixture verification, real-corpus codec consistency and actual game acceptance are separate layers. Only the first two are established.
+
+## Stage 4B.6 PDP bridge coverage
+
+**VERIFIED on this macOS host:** 18/18 CTest entries pass in both the normal and ASan+UBSan builds, with no warnings and no sanitizer reports. All earlier suite counts are unchanged.
+
+| Suite | Kind | Result |
+|---|---|---|
+| `mhnet.pdp_bridge` | **Scripted syscall seam, no OS sockets** | 563 checks (after review refinements) |
+| `mhnet.pdp_bridge_loopback` | **Actual UDP sockets** (127.0.0.2 bridge, 127.0.0.1 fixture) | Passes (≈50 checks; varies with poll iterations); 2 sockets opened, 2 confirmed closes, also under sanitizers |
+
+**What the scripted suite covers:**
+- the gate's default-off behaviour and the mismatch rejection;
+- exact local binding on both ports, bind conflict (`EADDRINUSE`) and wrong bound address, each with confirmed closure;
+- PSP → native delivery with source metadata;
+- rejection of unknown, local, removed and wrong-port sources, OS truncation and oversize;
+- gameplay drop;
+- wrong local recipient, unsupported/guild-card rejection without raw fallback;
+- broadcast fan-out with no local echo, unicast routing, unicast destination mismatch;
+- partial broadcast failure reported per destination;
+- would-block retry, cancellation, queue bounds;
+- peer removal before transmission;
+- invalidation closing sockets and stopping delivery;
+- reopening with fresh descriptors.
+
+Added by the review refinements:
+- null, oversized, truncated-header and invalid-length inputs before any dereference;
+- outbound and inbound routing for all-broadcast, all-local, mixed broadcast/local, foreign, and mixed local/foreign datagrams;
+- sustained submit/pump without draining, with backpressure and later drain;
+- invalid completion capacity;
+- ambiguous close (`closure_uncertain`, no retry, no reopen), ambiguous close during partial open;
+- socket receive failure leading to degraded, close and reopen;
+- close with pending sends (cancelled results with metadata);
+- invalidation (an unhealthy pump, one invalid-state result);
+- a perpetually would-block send reaching its timeout without transmission;
+- a generation change through leave.
+
+**What the loopback test covers:** real PSP → native receive and translation, gameplay drop on 20001, native → PSP translation and real transmission, unsupported inbound rejection, and confirmed cleanup. It exits 77 (skip) when loopback binding is unavailable, for example in a restricted sandbox or when port 10000 is held by another process. The bridge was not re-run against the gitignored real corpora, because it calls the same codec entry points already validated in Stage 4B.5.
