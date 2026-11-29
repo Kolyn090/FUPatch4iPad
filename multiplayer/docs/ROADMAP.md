@@ -207,3 +207,12 @@ Recommended next checkpoint, **Stage 4B.4.4 (offline/static):**
 3. Locate the PSP minidata size limit and the lobby-owned minidata tail writer.
 
 A disabled-by-default 0x6402/type-10 schema is a later, separately approved step that depends on those results. A larger capture that includes lobby actions needs separate authorization. Outbound PDP, real PTP, native integration, shared hall and gameplay gates are unchanged.
+
+## Stage 4B.4.4 semantic research complete
+
+[Stage 4B.4.4](STAGE4B_LOBBY_SCHEMAS.md#stage-4b44-semantic-research) traced `requestEnterLobby`, the descriptor and minidata writers, and the event 9 / 0x12 consumers on both builds. Native type 10 is a 20-frame remote-hunter position/heading/motion update, and its consumer never reads the descriptor.
+
+- **0x6402 type 10, PSP → native:** conditionally ready for a separately authorized, disabled-by-default implementation checkpoint. It has no visible effect until hall-membership flows populate the native LobbyTask table.
+- **Native → PSP and 0x6101:** not ready. The PSP game-level producers and consumers are in an overlay module (`0x09AB0000+`) that is absent from the local artifacts, and PSP minidata has a field with no native counterpart.
+
+**Next recommended checkpoint, Stage 4B.4.5 (offline/static):** analyse the PSP overlay containing `0x09AB0C10` from the user's own game dump, if available. A receive-only capture with hall movement and an equipment change is the smallest runtime follow-up, and it needs separate authorization.

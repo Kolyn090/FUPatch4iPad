@@ -1,6 +1,8 @@
-# Stage 4B.4.3 — runtime-driven lobby schema research
+# Stage 4B.4.3–4B.4.4 — runtime-driven lobby schema and semantic research
 
-**Current checkpoint:** Stage 4B.4.2 actual receive-only capture is complete (user-executed, logs re-verified offline). Stage 4B.4.3 offline schema research for the three observed message keys is complete within the limits below. No translation was implemented or enabled. The 21 unsupported lobby rows remain unsupported.
+**Current checkpoint (Stage 4B.4.4):** offline semantic research for 0x6402/type 10 and 0x6101 is complete. Results are in [Stage 4B.4.4 semantic research](#stage-4b44-semantic-research). **0x6402 type 10 is conditionally ready, for the PSP-to-native direction only. Native-to-PSP and 0x6101 are not ready.** No translator was implemented and no schema was activated.
+
+**Stage 4B.4.3 checkpoint (preserved):** Stage 4B.4.2 actual receive-only capture is complete (user-executed, logs re-verified offline). Stage 4B.4.3 offline schema research for the three observed message keys is complete within the limits below. No translation was implemented or enabled. The 21 unsupported lobby rows remain unsupported.
 
 Evidence labels follow the [multiplayer README](../README.md#evidence-conventions-and-limits): **CONFIRMED** is static binary evidence; **VERIFIED** is independently observed runtime evidence; **INFERRED** is an evidence-supported interpretation; **UNKNOWN** is insufficient evidence. This report additionally uses **HYPOTHESIS** for a plausible reading that the evidence does not yet support well enough to rely on.
 
@@ -175,3 +177,137 @@ If the descriptor and type-10 consumer match, a later separately approved stage 
 ## Changed files
 
 Documentation only: this report; [STAGE4B_PDP_EXPERIMENT.md](STAGE4B_PDP_EXPERIMENT.md); checkpoint banners in the multiplayer README and design docs; [ROADMAP.md](ROADMAP.md); [TEST_SPECIFICATION.md](TEST_SPECIFICATION.md); [FINDINGS.md](FINDINGS.md); [LOBBY_MESSAGE_MATRIX.md](../analysis/protocol/LOBBY_MESSAGE_MATRIX.md); [mhnet/README.md](../mhnet/README.md); and the repository [PROJECT_HANDOFF.md](../../docs/PROJECT_HANDOFF.md). No executable code, test, build file or production patch changed.
+
+## Stage 4B.4.4 semantic research
+
+**Scope and method.** Offline static analysis only, reusing the existing projects read-only: native `local/stage3a/ghidra-project` (Focused) and PSP `local/stage3c/project`, Ghidra 12.2 headless with `-readOnly`. Native xrefs were scanned over the existing otool listing `local/stage3a/disassembly.txt`. PSP `.text` was scanned with a small offline MIPS decoder (`local/stage4b43/mips_scan.py`), because the installed LLVM has no MIPS target. New decompilation exports are `local/stage4b43/{native,psp}-4b44*.txt`, and the helper scripts are `arm_xref.py` and `mips_scan.py`. All of these are ignored. No binary was modified, executed or networked.
+
+**Key structural finding (CONFIRMED).** PSP `0x08899954` and native `0x10022A668` are the same `requestEnterLobby` routine. The native copy carries assertion strings `requestEnterLobby` / `lobby_net.cpp`. Both build the same 0xBC/0xD8-byte enter-lobby block, call the lobby init (`0x088B0B14` / `0x10000F560`), and register the same 17 event callbacks in the same order (PSP registrar `0x088B0C3C`, native `0x10000F688`). The callbacks are event 9 → `0x0889B1A4` / `0x10022AAF0` and event 0x12 → `0x0889C2F0` / `0x10022B814`.
+
+**PSP overlay limit (CONFIRMED).** An exhaustive scan of resident PSP `.text` (direct `jal`/`j` plus raw pointer words) found **no caller** of `requestEnterLobby` `0x08899954` or the minidata sender `0x0889D0E0`, and **no resident call to `0x0889D8A8` with type 10**. Its 17 direct call sites pass types 0, 1, 2, 3, 4, 5, 7, 8, 0x10, 0x11 and 0x12, or a computed type from the request-retry queue. The PSP type-10 consumer is `0x09AB0C10`, called from the event-9 handler, and it lies outside the file-backed EBOOT image, which ends at VA `0x089CBBB0` ([PSP identity](../analysis/psp/BINARY_IDENTITY.md)). The PSP game-level producers and consumer for these paths therefore live in an **overlay module that is not among the local artifacts**. Native equivalents are resident and were traced fully.
+
+### A. Descriptor D (0x6402 row 10)
+
+| Property | PSP | Native | Status |
+|---|---|---|---|
+| Lobby copies | Self record `0x09A289BC`: identity 8 @0, descriptor @8 (`0x09A289C4`), minidata @0x20. A second copy is at `0x09A20330`. Both are written by `0x088B0B14` (0x16 bytes from the argument, then minidata from argument+0x18) | Self record `0x1007558CC`: identity 16 @0, descriptor @0x10 (`0x1007558DC`), minidata @0x28. A second copy is at `0x10074D0C0`. Both are written by `0x10000F560` (`str q0` at `0x10000F648` plus `str x9` at `0x10000F63C` = 0x16 bytes) | CONFIRMED; earlier locations verified |
+| Descriptor object | 0x12 data bytes + BE16-source count at +0x12; count forced to 0x12 by `requestEnterLobby` (+0x32) | Same: 0x12 data + count at +0x12, forced to 0x12 (+0x3A) | CONFIRMED identical container; serialized as BE16(18) + 18 bytes |
+| Caller source | `requestEnterLobby` argument 2; **caller in absent overlay** | `requestEnterLobby` argument 2 = **GameSys+0x4A4** at all three call sites (`0x10022EBD4`, `0x10022F84C`, `0x10042A038`) | Native CONFIRMED, PSP UNKNOWN |
+| Meaning | X type 0x12 copies 0x12 bytes from **GameSys+0x4A0** (`0x0889D8A8` case 0x12) | X type 0x12 copies 16 + 2 bytes from **GameSys+0x4A4/+0x4B4** (`0x1002295DC`–`0x10022963C`). GameSys+0x4A4 is the start of the save block (bzero at `0x1001FB590`). It is also passed to the Lobi account-name wrapper `0x1003DF170`, which counts NUL-terminated 16-bit units (`0x10000CEA4`) and builds an NSString from them | **INFERRED: player (hunter) name, NUL-terminated 16-bit character units, 18-byte field.** The PSP field mapping to GameSys+0x4A0 is INFERRED from the parallel type-0x12 copy |
+| Endianness / encoding | Observed: 16-bit little-endian units, two nonzero units followed by zeros | Native: UTF-16 code units (NSString characters) | **PSP character encoding UNKNOWN**; equality with UTF-16 is not established |
+| Update timing | Only at lobby init (`requestEnterLobby` → `0x088B0B14`). No other resident writer of `0x09A289C4` was found | Only at `0x10000F560`; the xref scan found no other writer of `0x1007558DC` | CONFIRMED (resident code) |
+| Identity-bearing | Contains no MAC or peer identity | Same | INFERRED from structure |
+| Receiver use | Row-10 receiver `0x088AE610` stores D in the temporary receive record `0x09A29FA0`. The type-10 path passes only the sender MAC and the X pointer to its consumer | Row-10 receiver `0x10000D214` stores D at `0x1007574B8`. The event-9 handler copies the 0x32C-byte record (`0x10000D060`); the type-10 path uses only the sender identity (`0x10022E048` compares 16 bytes) and the X pointer | **CONFIRMED native: type 10 never reads D.** PSP type-10 consumer is in the overlay; it receives only the X pointer |
+
+**Descriptor conclusion.**
+- **Copy unchanged (18 bytes, BE16 count 0x12) is sufficient for type-10 semantics on native**, because no native type-10 path reads D.
+- Whether a PSP name is displayed correctly anywhere else depends on the unresolved PSP character encoding. That is outside type 10, and it blocks reusing D for any message whose consumer reads the name.
+
+### B. Type 10 producer and consumer
+
+| Item | Native (resident, CONFIRMED) | PSP |
+|---|---|---|
+| Game producer | `0x1002A2194` (player object): skips when obj+0x2DA ≠ 0. Decrements `LbManager+0x3A` and sends when it reaches 0, then resets it to **0x14 (20 frames)**. Broadcast (`x1 = 0`), type 10 | Not in resident EBOOT (overlay). Generic copier `0x0889D8A8` case 9/10/15 copies u32 @0, u32 @4, u32 @8, u8 @0xC, u8 @0xD |
+| Send cadence | 20-frame countdown | Observed 665–668 ms between type-10 sends (VERIFIED). This matches 20 frames at about 30 fps, which is INFERRED as the same cadence |
+| Consumer | Event-9 handler `0x10022AAF0`. Accepts only when GameSys+0x68624 & 0x81, X destination == self identity or the twelve-X sentinel, and type ≤ 0x17. It then looks up the sender in LobbyTask+0x60 (4 × 16-byte identities, `0x10022E048`) → PlayerManager player and calls **`0x1002A8590(player, X)`** | Event-9 handler `0x0889B1A4`: equivalent gates (GameSys+0x6AF14 & 0x81, destination == self MAC or FF×6), then looks up the sender in a 4 × 8-byte table (6-byte compare) and calls **`0x09AB0C10(player, X)` in the absent overlay** |
+
+**Native type-10 payload (the producer `0x1002A2194` and consumer `0x1002A8590` agree; offsets are within the 16-byte payload, i.e. X+0x14).**
+
+| Offset | Width / order | Producer source | Consumer effect | Semantics |
+|---|---|---|---|---|
+| 0x0 | f32 LE | obj+0x2F0 | target → obj+0x770 | **World X position** (INFERRED: the consumer interpolates position) |
+| 0x4 | f32 LE | obj+0x2F8 | target → obj+0x778 | **World Z position** (INFERRED; obj+0x2F4, likely Y, is not sent) |
+| 0x8 | u16 LE | obj+0x2E4 | → obj+0x420, only if Cockpit check `0x100380124` passes | **Heading/angle** (INFERRED) |
+| 0xA | 1 byte | **not written** (stack residue) | **not read** | Don't-care on native |
+| 0xB | u8 | obj+0x388 | compared with obj+0x388; values 0 and 6 have defined paths | Movement/state category (CONFIRMED use; name INFERRED) |
+| 0xC | u8 | obj+0x389 | compared with obj+0x389; mask 0xFE0 (values 5–11) selects transitions via `0x1002A2B24` | Motion/action id (CONFIRMED use; name INFERRED) |
+| 0xD | 1 byte | **not written** | **not read** | Don't-care on native |
+| 0xE–0xF | 2 bytes | **not written** | **not read** | Don't-care on native |
+
+Effect: when the remote player is far from the target, the consumer snaps position. Otherwise it sets a 20-step interpolation (obj+0x790 = 0x14, per-axis delta / 20.0). **Proven purpose (native): periodic remote-hunter position, heading and motion-state update in the lobby/hall.**
+
+**PSP correspondence.** The copier shape (u32 @0, @4, @8; u8 @0xC, @0xD) has the same offsets as the native fields. The observed PSP values are consistent with the native layout: finite floats at 0x0/0x4, a plausible angle at 0x8, state 0 at 0xB, and a motion id outside the 5–11 transition mask at 0xC. This is **INFERRED, not proven**. Unlike native, PSP explicitly writes bytes 0xA (as part of the u32 at 8) and **0xD**, and both were nonzero in the capture. Whether the PSP overlay consumer reads them is UNKNOWN. Nothing found contains a player index or platform identity in the payload; the sender is identified only by the transport/header identity. Coordinates are platform-independent only if both builds use the same hall coordinate frame, which is INFERRED from the shared code lineage and not proven.
+
+**Final two bytes (0xE–0xF).** The PSP copier never writes them (stack residue; observed 00 00). The native producer never writes them, and the native consumer never reads them. They are **padding with no defined value in either direction**. The required treatment is to **zero-fill them** in both directions rather than forward residue. Native bytes 0xA and 0xD are equally undefined, which matters for native → PSP below.
+
+### C. 0x6402 / type 10 translation contract
+
+**Size prediction validated:** 74 bytes PSP ↔ **92 bytes** native canonical, excluding the native 4-byte GameKit envelope.
+
+| Region | PSP (offset, bytes) | Native (offset, bytes) | PSP → native | Native → PSP |
+|---|---|---|---|---|
+| Sequence prefix | 0, 4 (BE32 = 0) | 0, 4 (BE32 = 0) | Preserve. Row 10 is single-send on both builds (`0x088B012C` / `0x1002186F8`) | Preserve |
+| Family / kind / key | 4, 4 | 4, 4 | Copy (1 / 0x10 / 0x6402) | Copy |
+| Body length | 8, 2 = 50 | 8, 2 = **58** | Rewrite | Rewrite 58 → 50 |
+| Transaction | 10, 2 | 10, 2 | Copy exactly | Copy exactly |
+| Status | 12, 2 | 12, 2 | Copy | Copy |
+| Header destination | 14, 6 (FF×6) | 14, 16 (twelve-X sentinel) | Existing broadcast rule; unicast rows are out of scope | Reverse |
+| Repeat / unassigned / sentinel | 20, 1 / 21, 1 / 22, 2 | 30 / 31 / 32–33 | Relocate (repeat 0) | Relocate |
+| D | 24, 2 + 18 | 34, 2 + 18 | Copy unchanged; require count = 18 | Copy unchanged; require count = 18 |
+| X length | 44, 2 = 28 | 54, 2 = **36** | 28 → 36 | 36 → 28 |
+| X type | 46, 4 (LE 10) | 56, 4 (LE 10) | Copy; require exactly 10 | Copy; require exactly 10 |
+| X destination | 50, 6 + 2 pad | 60, 16 | FF×6 → sentinel; a unicast MAC → registry alias (existing identity policy); drop the 2 pad bytes | Sentinel → FF×6, alias → MAC; synthesize 2 zero pad bytes |
+| Payload 0x0–0x9 (f32, f32, u16) | 58, 10 | 76, 10 | Copy verbatim (LE on both builds; no byte swap) | Copy verbatim |
+| Payload 0xA | 68, 1 | 86, 1 | Copy (native ignores it) | **Unresolved**: native leaves it undefined; the PSP consumer's use is unknown |
+| Payload 0xB–0xC | 69, 2 | 87, 2 | Copy | Copy |
+| Payload 0xD | 71, 1 | 89, 1 | Copy (native ignores it) | **Unresolved**: same as 0xA |
+| Payload 0xE–0xF | 72, 2 | 90, 2 | Zero-fill | Zero-fill |
+
+Reject when any of these holds:
+- the datagram is not exactly 74 (PSP) or 92 (native) bytes;
+- the prefix is nonzero, or the family/kind/key differ;
+- the D count is not 18, or the X length is not 28/36;
+- the X type is not 10;
+- the X destination is neither broadcast nor a current registry member;
+- the sender is not the current active member;
+- the repeat byte is not 0, or the sentinel is not FF FF.
+
+### D. 0x6101 minidata ownership
+
+| Property | PSP | Native | Status |
+|---|---|---|---|
+| Buffer capacity | 0xA0 data + size (+0xA0) | 0xBA data + size (+0xBA) | CONFIRMED |
+| Serialized size | 0xA0 whenever the caller supplies any minidata (`0x08899954` writes +0xD8 = 0xA0; observed n = 0xA0) | 0xBA whenever minidata is supplied (`0x10022A668` writes +0xFA = 0xBA) | CONFIRMED: the full capacity is always sent |
+| Caller limit | No check in `0x08899954` or `0x0889D0E0`; both callers are in the absent overlay | `assert(size ≤ 0x82)` in both `requestEnterLobby` and `sendMiniData` | Native CONFIRMED; PSP UNKNOWN |
+| Actual game data | Unknown producer (overlay). Captured nonzero bytes extend to **0x8C** | All four call sites pass **GameSys+0x40, length 0x7C** (124). Builder `0x1001FDCCC` writes offsets 0x00–0x78 only | Native CONFIRMED |
+| Lobby-owned bytes | 0x9E = LobbyNet+0x12D6 (0 at enter); **0x9F = lobby status** (+0x12D5) | 0xB8 = 0; **0xB9 = lobby status** (+0x187C, also rewritten by setStatus `0x100229268`) | CONFIRMED; both receivers compare this status byte (status 5 triggers a Cockpit notice) |
+| Zero-filled gap | Between the game data and 0x9E (memset at enter) | 0x7C–0xB7 (memset 0xD8 at enter) | CONFIRMED |
+| Event 0x12 consumer | `0x0889C2F0`: find the sender record (6-byte compare, stride 200), compare the old/new status byte, copy 0xA4 bytes to record+0x20 | `0x10022B814`: same with a 16-byte compare, stride 0x130, copy 0xBE bytes to record+0x28 | CONFIRMED equivalent. Later game readers of the stored minidata were not traced |
+
+**Native game-minidata layout (`0x1001FDCCC`, CONFIRMED offsets; field meanings UNKNOWN).**
+
+| Offsets | Source in GameSys |
+|---|---|
+| 0x00–0x04 | 5 bytes from the save block at +0x4B7 (immediately after the 18-byte name) |
+| 0x05–0x18 | 5 × u32 from +0x6834A |
+| 0x1C | u32 from +0x4C0 |
+| 0x20 | u64 from +0x4C4 |
+| 0x28 | u32 from +0x4CC |
+| 0x2C–0x67 | 5 × (u64 + u32) from +0x4D0, stride 12 |
+| 0x68 | u8 from +0x44C0 |
+| 0x69–0x6D | 5 bytes from +0x67056 |
+| 0x6E, 0x6F, 0x70 | u8 each from +0x64F72, +0x64F74, +0x64F76 |
+| 0x71–0x78 | **u64 from +0x6511C** |
+
+**Comparison with the PSP capture.** The captured PSP bytes follow the same boundaries for 0x00–0x78, notably a repeated 4-byte pattern exactly at 0x05–0x18 and fields starting at 0x1C/0x20. That is INFERRED layout agreement for the first 0x79 bytes. The PSP capture also has a nonzero byte at **0x8C**, a position the native build always leaves zero, so **the PSP game structure is larger than or different from the native 0x7C-byte structure**.
+
+**Identity-like run.** It spans 0x6E–0x76 and maps onto native fields 0x6E–0x70 (three bytes) plus the u64 at 0x71. The bytes resembling the peer MAC are the first three bytes of that u64. **HYPOTHESIS:** this is a persistent player/guild ID stored in save data, possibly seeded from the console MAC on PSP. Its native seeding is unknown, so it is a potential platform-dependent field. It is not a transport identity, and it must not be rewritten through the MAC registry.
+
+**Conversion assessment.** A mechanical rule (copy 0x00–0x7B, zero-fill the rest, move the status byte 0x9F ↔ 0xB9) is not established as valid. Resizing or zero-padding could silently drop PSP data at 0x8C, and native → PSP would omit whatever PSP expects there.
+
+### F. Translation readiness
+
+| Schema | Classification | Basis / exact remaining prerequisites |
+|---|---|---|
+| **0x6402 type 10, PSP → native** | **Conditionally ready** for a separately authorized, disabled-by-default implementation checkpoint | Native producer, consumer and every payload byte are characterized. D is unread on the native type-10 path. The contract above is complete for this direction. Prerequisites: (1) accept that the PSP field layout equals native is INFERRED from copier shape and observed values, not proven; (2) zero-fill 0xE–0xF; (3) **visible effect needs the PSP sender to already be in native LobbyTask+0x60** (filled by hall-entry flows that remain unsupported), so translated type-10 packets are dropped until those flows exist; (4) coordinate-frame equivalence remains INFERRED |
+| 0x6402 type 10, native → PSP | **Not ready** | The PSP consumer `0x09AB0C10` and producer are in the absent overlay. Native leaves payload bytes 0xA and 0xD undefined, while PSP writes both (observed nonzero), and their PSP meaning is unknown |
+| 0x6402, other X types | Not assessed | Restricted to type 10 as instructed |
+| 0x6101 | **Not ready** | (1) PSP game-structure size/layout: an extra field near 0x8C has no native counterpart; (2) PSP caller limit and producer are in the overlay; (3) the u64 ID at 0x71 may be platform-dependent; (4) later consumers of the stored minidata were not traced |
+
+### Exact blockers and smallest follow-ups
+
+1. **PSP overlay module (static, highest value).** Load the PSP overlay that maps `0x09AB0000+` from the user's own game dump into a separate ignored Ghidra project. This would resolve the PSP type-10 consumer (`0x09AB0C10`) and producer, the `requestEnterLobby` / `sendMiniData` callers (descriptor source, minidata structure and size limit), and the meaning of payload bytes 0xA/0xD. No runtime is needed.
+2. **PSP name encoding.** Identify the PSP character table for the 16-bit name units, which the same overlay work may reveal. This is needed only for messages whose consumers read D.
+3. **Smallest runtime check (separately authorized).** Repeat the receive-only capture while moving and turning the PSP hunter in the hall, plus one equipment change. Expected: payload 0x0/0x4 vary as positions, 0x8 as heading and 0xB/0xC with actions, and 0x6101 bytes change only in fields the native builder also writes.
+
+**Recommended next checkpoint: Stage 4B.4.5 (offline, static).** Import and analyse the PSP overlay containing `0x09AB0C10`, if the user can supply it. A disabled-by-default PSP → native type-10 schema remains a separately authorized implementation step, and it delivers no visible effect until hall membership flows are supported.

@@ -2,7 +2,7 @@
 
 **Last reviewed:** November 28, 2026
 **Active branch:** `experimental/ppsspp-multiplayer` (iPad work merged to `origin/main` via PRs #1/#2; local `main` may lag `origin/main`)
-**Current checkpoint:** iPad patch production-validated (Phase 15-A). Multiplayer research is at **Stage 4B.4.3 complete**. The next recommended checkpoint is Stage 4B.4.4 (offline/static).
+**Current checkpoint:** iPad patch production-validated (Phase 15-A). Multiplayer research is at **Stage 4B.4.4 complete**. The next recommended checkpoint is Stage 4B.4.5 (PSP overlay static analysis).
 
 The previous handoff (hamburger-relocation era, November 24) is preserved at [archive/PROJECT_HANDOFF-2026-11-24.md](archive/PROJECT_HANDOFF-2026-11-24.md). This file is the concise current-state entry point for future agents. Canonical details live in the linked documents; do not duplicate them here.
 
@@ -41,26 +41,30 @@ Canonical: [MHNET_ARCHITECTURE.md](../multiplayer/docs/MHNET_ARCHITECTURE.md), [
 
 Not established: outbound PDP, real PTP, translation delivery, native integration, character visibility and gameplay.
 
-## 4. Current checkpoint: Stage 4B.4.3
+## 4. Current checkpoint: Stage 4B.4.4 (builds on 4B.4.3)
 
 [STAGE4B_LOBBY_SCHEMAS.md](../multiplayer/docs/STAGE4B_LOBBY_SCHEMAS.md) records the corpus validation, runtime framing and PSP/native field correspondence. In short:
 
 - **0x6003:** supported HEADER_ONLY reference case; runtime framing confirmed.
 - **0x6402 (D + X):** containers are identical. The X block header is 12 bytes on PSP vs 20 natively. The observed type 10 uses an identical 16-byte slot, which makes it a **conditional** future candidate. It is blocked on descriptor equivalence and on the game-side consumer.
 - **0x6101 (minidata):** **not ready**. The containers are 160 vs 186 bytes, native caps game data at 0x82, and the lobby-owned tail is unknown.
-- No schema has been activated, and the working tree still holds the **uncommitted** Stage 4B.3.1 + 4B.4.1 code and doc changes plus the 4B.4.3 docs.
+- No schema has been activated. Stage 4B.3 through 4B.4.3 work is committed at `2f6a3fd`; the Stage 4B.4.4 documentation is uncommitted.
 
-## 5. Next recommended checkpoint: Stage 4B.4.4 (offline/static)
+## 5. Stage 4B.4.4 result and next checkpoint
 
-1. Trace the native self-descriptor writer (`0x1007558DC`) vs PSP `0x088B0B14`.
-2. Trace the game consumers of lobby event 9 / X type 10 on both builds.
-3. Find the PSP minidata size limit and the lobby-tail writer.
+[Stage 4B.4.4](../multiplayer/docs/STAGE4B_LOBBY_SCHEMAS.md#stage-4b44-semantic-research) found the following:
 
-Then, only with approval, add a disabled-by-default 0x6402/type-10 schema with golden fixtures from the local corpus.
+- **Matching routines.** PSP `0x08899954` and native `0x10022A668` are the same `requestEnterLobby`, with identical event registration.
+- **Type 10.** It is a 20-frame remote-hunter update: f32 X, f32 Z, u16 heading, state byte, motion byte. Bytes 0xE–0xF are unwritten, unread padding.
+- **Descriptor.** It is the 18-byte player-name field (16-bit units). Native type-10 handling never reads it.
+- **Readiness.** 0x6402 type 10 is **conditionally ready for PSP → native only** (disabled by default; no visible effect until hall-membership flows exist). Native → PSP and 0x6101 are **not ready**.
+- **Main blocker.** The PSP game-level producers and consumers live in an **overlay module (`0x09AB0000+`) absent from local artifacts**.
+
+**Next: Stage 4B.4.5 (offline/static).** Analyse that PSP overlay from the user's own game dump, if available. A translator implementation still needs separate authorization.
 
 ## 6. Unresolved problems
 
-- 18 UNKNOWN lobby schemas, including descriptor and minidata blobs. Room entry and shared-hall flow are not established.
+- 18 UNKNOWN lobby schemas, including descriptor and minidata blobs. PSP lobby game code for type 10, minidata and requestEnterLobby callers is in an absent overlay. Room entry and shared-hall flow are not established.
 - Participant order/authority, and the native descriptor/task state.
 - Native ABI, threading and Game Center/Lobi dependencies for a bridge. No hooks exist.
 - Quest, movement and player schemas.
