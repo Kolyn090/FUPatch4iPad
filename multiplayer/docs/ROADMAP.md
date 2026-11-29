@@ -216,3 +216,7 @@ A disabled-by-default 0x6402/type-10 schema is a later, separately approved step
 - **Native → PSP and 0x6101:** not ready. The PSP game-level producers and consumers are in an overlay module (`0x09AB0000+`) that is absent from the local artifacts, and PSP minidata has a field with no native counterpart.
 
 **Next recommended checkpoint, Stage 4B.4.5 (offline/static):** analyse the PSP overlay containing `0x09AB0C10` from the user's own game dump, if available. A receive-only capture with hall movement and an equipment change is the smallest runtime follow-up, and it needs separate authorization.
+
+## Stage 4B.4.5 PSP overlay acquired offline
+
+The lobby overlay (`0x09A5F300`, `0xC4980` bytes, INFERRED `lobby_task.ovl`) was recovered from the user's existing PPSSPP savestate into ignored `multiplayer/local/stage4b45/`. It contains the type-10 consumer `0x09AB0C10`, the type-10 producer call site and the `requestEnterLobby` callers. DATA.BIN is encrypted, and no plaintext copy exists in the ISO. [Details](STAGE4B_LOBBY_SCHEMAS.md#stage-4b45-psp-overlay-acquisition). **Next: Stage 4B.4.6**, offline static analysis of the overlay.

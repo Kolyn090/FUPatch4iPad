@@ -1,6 +1,8 @@
-# Stage 4B.4.3–4B.4.4 — runtime-driven lobby schema and semantic research
+# Stage 4B.4.3–4B.4.5 — runtime-driven lobby schema and semantic research
 
-**Current checkpoint (Stage 4B.4.4):** offline semantic research for 0x6402/type 10 and 0x6101 is complete. Results are in [Stage 4B.4.4 semantic research](#stage-4b44-semantic-research). **0x6402 type 10 is conditionally ready, for the PSP-to-native direction only. Native-to-PSP and 0x6101 are not ready.** No translator was implemented and no schema was activated.
+**Current checkpoint (Stage 4B.4.5):** the missing PSP lobby overlay code was recovered offline, into ignored local storage, from an existing PPSSPP savestate. Details are in [Stage 4B.4.5 overlay acquisition](#stage-4b45-psp-overlay-acquisition). Semantic analysis of it has not started.
+
+**Stage 4B.4.4 checkpoint:** offline semantic research for 0x6402/type 10 and 0x6101 is complete. Results are in [Stage 4B.4.4 semantic research](#stage-4b44-semantic-research). **0x6402 type 10 is conditionally ready, for the PSP-to-native direction only. Native-to-PSP and 0x6101 are not ready.** No translator was implemented and no schema was activated.
 
 **Stage 4B.4.3 checkpoint (preserved):** Stage 4B.4.2 actual receive-only capture is complete (user-executed, logs re-verified offline). Stage 4B.4.3 offline schema research for the three observed message keys is complete within the limits below. No translation was implemented or enabled. The 21 unsupported lobby rows remain unsupported.
 
@@ -311,3 +313,45 @@ Reject when any of these holds:
 3. **Smallest runtime check (separately authorized).** Repeat the receive-only capture while moving and turning the PSP hunter in the hall, plus one equipment change. Expected: payload 0x0/0x4 vary as positions, 0x8 as heading and 0xB/0xC with actions, and 0x6101 bytes change only in fields the native builder also writes.
 
 **Recommended next checkpoint: Stage 4B.4.5 (offline, static).** Import and analyse the PSP overlay containing `0x09AB0C10`, if the user can supply it. A disabled-by-default PSP → native type-10 schema remains a separately authorized implementation step, and it delivers no visible effect until hall membership flows are supported.
+
+## Stage 4B.4.5 PSP overlay acquisition
+
+**Outcome: offline acquisition succeeded.** It used no PPSSPP execution, no memory-dump session and no download. Semantic analysis of the recovered code is deferred to the next checkpoint.
+
+**Loading mechanism (CONFIRMED static).**
+- The ISO's `PSP_GAME/SYSDIR/EBOOT.BIN` is a plain ELF, byte-identical in size to `local/psp/EBOOT.ELF`. It declares 298 named overlay sections (`demo_task.ovl`, `lobby_task.ovl`, `game_task.ovl`, `game_sub.ovl`, `emNN.ovl`, `stageNNN.ovl`, …). Every one has zero file size and an empty `.rel*.ovl` companion. Matching PT_NULL program headers give each overlay its fixed load address and memory size.
+- **Task overlays** share the base **`0x09A5F300`**. In section order, `lobby_task.ovl` maps to program header 7 with size **`0xC4980`**, covering `0x09A5F300`–`0x09B23C80`, which contains `0x09AB0C10`.
+- Because there are no relocations, overlays are **position-fixed**: their code runs at link addresses with no relocation step. Overlay bytes are not stored in the EBOOT.
+- The resident file module opens `disc0:/PSP_GAME/USRDIR/DATA.BIN` at `0x0884F874` (function `0x0884F5F4`). It also has raw-sector access via `disc0:/sce_lbn0x%x_size0x%x` at `0x0884F360` (function `0x0884F2E0`) and an installed-data path `ms0:…ULUS10391DAT\%08d` at `0x0884DF34`.
+
+**Candidate sources.**
+
+| Source | Result |
+|---|---|
+| ISO `PSP_GAME/USRDIR/DATA.BIN` (772,732,928 B) | Header entropy 7.997 bits/byte. A 32-byte code signature from the recovered overlay does **not** occur in plaintext anywhere in the ISO, so DATA.BIN is encrypted/obfuscated. The decryption routine was not reverse-engineered |
+| ISO `SYSDIR/UPDATE/*` | System-update data, not game overlays |
+| PPSSPP savedata `ULUS10391/MHP2NDG.BIN` | Game save, not code |
+| **PPSSPP savestates `~/.config/ppsspp/PSP/PPSSPP_STATE/ULUS10391_1.01_0{,.undo}.ppst`** | **Usable.** Each holds one zstd frame at offset 0xB0. Decompressed, PSP RAM `0x08000000` starts at raw offset 0x48 |
+
+**Recovered module (ignored):** `multiplayer/local/stage4b45/lobby_task_candidate_0x09a5f300.bin`, VA `0x09A5F300`, size `0xC4980`, SHA-256 `6477ebc9…f469c0`. Provenance is recorded in `local/stage4b45/PROVENANCE.json`. Source savestate SHA-256 is `4b2a8683…3b4cbc`; ISO SHA-256 is `4f5687a1…74a05e`.
+
+**Evidence that this region is the lobby overlay, and why it is trustworthy:**
+- **Same build.** In the decompressed state, all 272,342 resident `.text` words are identical to `EBOOT.ELF`, so the savestate comes from exactly this executable.
+- **Call targets land on function entries.** `0x09AB0C10` (type-10 consumer called from resident event-9 handler `0x0889B1A4`) and `0x09AB0A28` (type-9 consumer) both begin with the standard prologue `addiu sp,sp,-16; sw ra,12(sp)`.
+- **Producers are present.** Overlay code calls the resident X producer `0x0889D8A8` with types 2, 0xE, 9, **0xA (at `0x09AB0BF8`)**, 0xB, 0xC, 0xD and 0xF. It calls resident `requestEnterLobby` `0x08899954` from `0x09A6CC48` and `0x09A6D784`. These are exactly the callers the resident scan in 4B.4.4 could not find.
+- **Size matches `lobby_task.ovl`.** The last nonzero word is at `0x09B23C20`, inside that overlay's declared end `0x09B23C80`, and nothing is nonzero beyond it. This is INFERRED identification as `lobby_task.ovl`, from the size fit plus the lobby-specific call targets. No embedded name was checked.
+- **Code is stable across sessions.** The two savestates (11:45 and 15:56) differ in only 30 words, all at or above `0x09B100C0` (overlay data/bss). Code below that is identical.
+
+**Limitations.**
+- The image is a runtime memory snapshot, not the pristine file. Data and bss contents reflect game state. The code/data boundary inside the overlay has not been determined yet.
+- The savestate screenshot shows the village rather than the hall. The same overlay is evidently resident there, which is consistent with lobby_task hosting both.
+- No other task overlay was recovered, and none is needed for the type-10, minidata and requestEnterLobby questions.
+
+**Smallest manual fallback (only if a pristine or alternative image is ever required; needs separate authorization).**
+1. In PPSSPP 1.20.4, load MHFU and enter the Online Gathering Hall without connecting.
+2. Save a state into a new slot.
+3. Run the same offline zstd/RAM extraction.
+
+An alternative is PPSSPP's Debug → Memory View "Dump" of `0x09A5F300` length `0xC4980` to a file under `multiplayer/local/`. Both are read-only with respect to the game image.
+
+**Next checkpoint: Stage 4B.4.6 (offline/static).** Import the recovered overlay into a separate ignored Ghidra program at `0x09A5F300` (MIPS LE, resident EBOOT symbols as a reference). Analyse `0x09AB0C10` and the type-10 producer at `0x09AB0BF8`, the requestEnterLobby callers (descriptor and minidata source/size), and payload bytes 0xA/0xD.

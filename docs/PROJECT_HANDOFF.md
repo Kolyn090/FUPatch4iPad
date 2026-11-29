@@ -2,7 +2,7 @@
 
 **Last reviewed:** November 28, 2026
 **Active branch:** `experimental/ppsspp-multiplayer` (iPad work merged to `origin/main` via PRs #1/#2; local `main` may lag `origin/main`)
-**Current checkpoint:** iPad patch production-validated (Phase 15-A). Multiplayer research is at **Stage 4B.4.4 complete**. The next recommended checkpoint is Stage 4B.4.5 (PSP overlay static analysis).
+**Current checkpoint:** iPad patch production-validated (Phase 15-A). Multiplayer research is at **Stage 4B.4.5 complete**: the PSP lobby overlay was recovered offline from a PPSSPP savestate into `multiplayer/local/stage4b45/`. The next recommended checkpoint is Stage 4B.4.6 (overlay static analysis).
 
 The previous handoff (hamburger-relocation era, November 24) is preserved at [archive/PROJECT_HANDOFF-2026-11-24.md](archive/PROJECT_HANDOFF-2026-11-24.md). This file is the concise current-state entry point for future agents. Canonical details live in the linked documents; do not duplicate them here.
 
@@ -60,7 +60,7 @@ Not established: outbound PDP, real PTP, translation delivery, native integratio
 - **Readiness.** 0x6402 type 10 is **conditionally ready for PSP → native only** (disabled by default; no visible effect until hall-membership flows exist). Native → PSP and 0x6101 are **not ready**.
 - **Main blocker.** The PSP game-level producers and consumers live in an **overlay module (`0x09AB0000+`) absent from local artifacts**.
 
-**Next: Stage 4B.4.5 (offline/static).** Analyse that PSP overlay from the user's own game dump, if available. A translator implementation still needs separate authorization.
+**Stage 4B.4.5 (done):** the overlay was recovered from an existing PPSSPP savestate ([acquisition](../multiplayer/docs/STAGE4B_LOBBY_SCHEMAS.md#stage-4b45-psp-overlay-acquisition)). **Next: Stage 4B.4.6**, static analysis of it. A translator implementation still needs separate authorization.
 
 ## 6. Unresolved problems
 
