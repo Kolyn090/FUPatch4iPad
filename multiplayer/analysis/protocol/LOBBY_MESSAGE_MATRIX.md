@@ -146,3 +146,7 @@ Actual PPSSPP traffic confirmed rows **2 (0x6003)**, **8 (0x6101)** and **10 (0x
 The two-player PPSSPP capture observed rows **2, 5 (0x6201), 6 (0x6202), 7 (0x6205), 8, 10 and 12 (0x6404)**, each with one record per datagram. Rows 4/5/6 share the D+B record. Row 12 is the unicast form of row 10, and its receiver forwards to the same event-9 handler.
 
 The native constructor/receiver columns for rows 5/6 were mis-assigned above: `0x10000DCEC` is the row-5 *receiver*, which emits row 6. Classifications above are unchanged; translation status is tracked in [STAGE4B_LOBBY_SCHEMAS.md](../../docs/STAGE4B_LOBBY_SCHEMAS.md#stage-4b48-two-player-reference-capture).
+
+## Stage 4B.5 implementation status
+
+Rows **4, 5, 6, 8**, row **10** (nested types 10/14 only) and row **12** (nested type 15 only) are implemented as experimental, disabled-by-default codec schemas. Their classifications above are unchanged, and none is runtime-verified against a game.

@@ -92,3 +92,7 @@ The canonical [completed control-plane evidence](STAGE4B_PRO_EXPERIMENT.md#compl
 ## Stage 4B.4.8 hall-entry compatibility note
 
 Runtime two-player PSP traffic plus static analysis of both builds show that the lobby state machines are mirrored, including join completion copying the participant table. The minimum Gathering Hall set and its per-message readiness are in [STAGE4B_LOBBY_SCHEMAS.md](STAGE4B_LOBBY_SCHEMAS.md#updated-minimum-two-participant-hall-set). The guild-card chunk layouts differ (PSP 0x2E0 vs native 0x2DC chunks) and are excluded from the minimum set.
+
+## Stage 4B.5 experimental codec status
+
+The minimum hall set is implemented offline behind `experimental_hall`. Native-game compatibility of these translations is **not** verified.

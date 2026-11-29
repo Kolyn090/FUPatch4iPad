@@ -245,3 +245,12 @@ One static gap remains: how a joiner's game roster learns pre-existing members (
 [Stage 4B.4.8](STAGE4B_LOBBY_SCHEMAS.md#stage-4b48-two-player-reference-capture) verified the capture statistics and the re-entry sequence. **It resolved the joiner-roster gap:** join completion `0x0889A3D8` / `0x10022BB74` copies the participant table filled by 0x6202. It identified 0x6404 as the unicast X channel and types 14/15 as the state request/reply. Guild-card exchange (types 2/3/16) is shown not to be needed for visibility.
 
 **Next: Stage 4B.5 (separately authorized).** Disabled-by-default schemas for rows 4/5/6/8, row 10 types 10/14 and row 12 type 15, followed by an authorized bridged visibility test.
+
+## Stage 4B.5 experimental codec implemented
+
+[Stage 4B.5](STAGE4B_LOBBY_SCHEMAS.md#stage-4b5-experimental-implementation) implements the minimum Gathering Hall translation behind the disabled-by-default `experimental_hall` gate. It passes a 453-check synthetic suite, local translation of both real corpora, and full normal plus ASan+UBSan regression.
+
+**Next (separately authorized):**
+1. Wire the gate into an owned transport bridge: real PDP send and receive for ports 10000/20001, with the bridge handling translation and loopback-safe routing. The bridge must validate local recipient routing independently of codec membership validation.
+2. Establish a native endpoint, which requires the native ABI/hook prerequisites.
+3. Run the bridged acceptance test in the schemas document.

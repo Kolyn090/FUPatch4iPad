@@ -29,6 +29,10 @@ struct LobbyContext {
     MembershipGeneration generation{};
     MacAddress source{}; // Resolved external transport identity, checked against registry.
     bool allow_local_source{}; // Explicit outbound/synthetic opt-in; default remote-only.
+    // Stage 4B.5 experimental opt-in, disabled by default: minimum Gathering Hall schemas
+    // 0x6005/0x6201/0x6202, 0x6101, 0x6402 nested types 10/14 and 0x6404 nested type 15.
+    // Codec-only: grants no transport send, native delivery or game synchronization.
+    bool experimental_hall{};
     std::array<LobbyRetiringPermit, 2> retiring_permits{};
     std::size_t retiring_permit_count{};
 };

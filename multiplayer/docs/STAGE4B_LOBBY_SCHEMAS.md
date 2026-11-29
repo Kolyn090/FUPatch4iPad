@@ -1,6 +1,8 @@
-# Stage 4B.4.3–4B.4.8 — runtime-driven lobby schema and semantic research
+# Stage 4B.4.3–4B.5 — runtime-driven lobby schema research and experimental translation
 
-**Current checkpoint (Stage 4B.4.8):** a user-executed two-device PPSSPP capture was analysed; see [Stage 4B.4.8 two-player reference](#stage-4b48-two-player-reference-capture). **The joiner-roster gap is resolved:** join completion copies the low-level participant table, filled from 0x6202 replies, into the game roster on both builds. 0x6404 is the unicast form of the 0x6402 game-message channel. The minimum hall set adds 0x6402 type 14 and 0x6404 type 15 (initial state sync) as conditionally required. Guild-card exchange (types 2/3/16) is observed but not needed for visibility. No schema is activated.
+**Current checkpoint (Stage 4B.5):** the minimum Gathering Hall set is implemented in the standalone codec behind the **disabled-by-default** `LobbyContext::experimental_hall` gate; see [Stage 4B.5 experimental implementation](#stage-4b5-experimental-implementation). It is verified offline only (synthetic fixtures plus local real-corpus translation). **Nothing is runtime-verified against either game.** No transport, native delivery or Session path enables it.
+
+**Stage 4B.4.8 checkpoint:** a user-executed two-device PPSSPP capture was analysed; see [Stage 4B.4.8 two-player reference](#stage-4b48-two-player-reference-capture). **The joiner-roster gap is resolved:** join completion copies the low-level participant table, filled from 0x6202 replies, into the game roster on both builds. 0x6404 is the unicast form of the 0x6402 game-message channel. The minimum hall set adds 0x6402 type 14 and 0x6404 type 15 (initial state sync) as conditionally required. Guild-card exchange (types 2/3/16) is observed but not needed for visibility. No schema is activated.
 
 **Stage 4B.4.7 checkpoint:** the hall-entry participant records are resolved statically; see [Stage 4B.4.7 hall entry](#stage-4b47-hall-entry-participant-records-and-name-encoding). Rows 4/5/6 (0x6005/0x6201/0x6202) are the same D+B record and carry no nested identities or indices. The hunter name is 16-bit little-endian, ASCII-compatible code units. The minimum Gathering Hall message set is identified, and every member is either already supported or conditionally ready. **One lifecycle path, how a joiner's game roster learns members that were already present, is not explained by static evidence and needs a runtime trace.** No schema is activated.
 
@@ -675,3 +677,79 @@ PSP/native unit equivalence is still not established, because this traffic is PS
 - row 12 (0x6404) type 15.
 
 All other X types stay rejected. Use golden fixtures from both local corpora. Then run a separately authorized bridged runtime test. Its first success criterion is the remote hunter appearing; its secondary check is coordinate/heading units.
+
+## Stage 4B.5 experimental implementation
+
+**Capability gate.**
+- `LobbyContext::experimental_hall` (default `false`, [lobby_codec.hpp](../mhnet/include/mhnet/lobby_codec.hpp)) is consulted only when a record misses the existing 17-schema allowlist.
+- With the gate off, every behaviour is unchanged, including `inspect_lobby_datagram_layout` (which never enables it). Session never sets it.
+- `SyntheticLobbyRecordStream` treats the flag as part of its stream policy, so changing it mid-stream yields `invalid_state`.
+- The gate is codec-only: it enables no PDP/PTP send, native delivery or game synchronization.
+
+**Supported variants (exact).**
+
+| Key | Family / kind | Repeat | Destination | Status allowed | PSP ↔ native body | Datagram |
+|---|---|---|---|---|---|---|
+| 0x6005 | 2 / 0x10 | 2 | unicast | 0 | 182 ↔ 208 (D+B) | 206 ↔ 242 |
+| 0x6201 | 2 / 0x10 | 2 | broadcast | 0 | 182 ↔ 208 | 206 ↔ 242 |
+| 0x6202 | 2 / 0x10 | 2 | unicast | 0 or 0x8072 (hall full) | 182 ↔ 208 | 206 ↔ 242 |
+| 0x6101 | 2 / 0x10 | 5 | broadcast | 0 | 162 ↔ 188 (B) | 186 ↔ 222 |
+| 0x6402 type 10 | 1 / 0x10 | 0 | broadcast | 0 | 50 ↔ 58 (D+X) | 74 ↔ 92 |
+| 0x6402 type 14 | 1 / 0x10 | 0 | broadcast | 0 | 35 ↔ 43 | 59 ↔ 77 |
+| 0x6404 type 15 | 1 / 0x10 | 0 | unicast | 0 | 50 ↔ 58 | 74 ↔ 92 |
+
+**Field-level behaviour.**
+- **Header:** the existing conversion applies. Family/kind/key/transaction/status are copied; the destination goes through the registry (broadcast FF×6 ↔ twelve-X sentinel); repeat, unassigned and sentinel bytes are relocated. The sequence prefix is preserved.
+- **Descriptor:** BE16 must be 18. All 18 bytes are copied unchanged after validation: a NUL is required within the 9 LE16 units. PSP → native also requires well-formed UTF-16 before the NUL: every high surrogate must be followed by a low surrogate, and lone or unpaired surrogates are rejected. Native → PSP accepts only units 0x20–0x7E before the NUL. Nothing is ever substituted.
+- **Minidata (shared by 0x6101 and the participant records):**
+  - The length must be exactly 0xA0 (PSP) or 0xBA (native).
+  - Bytes 0x00–0x78, including the 64-bit save ID at 0x71, are copied verbatim.
+  - 0x79–0x7B are zero-filled.
+  - PSP 0x8C (seat claim) is dropped toward native and synthesized as 0 toward PSP.
+  - Flag 0x9E ↔ 0xB8 and status 0x9F ↔ 0xB9 are relocated.
+  - Status must be ≤ 5.
+  - Any other nonzero byte between 0x7C and the flag is **rejected**.
+- **Nested X:**
+  - The BE16 length must match the type: PSP 12+payload, native 20+payload.
+  - The type is little-endian 32-bit: 10 or 14 in 0x6402, 15 in 0x6404.
+  - The nested destination must byte-equal the outer destination and is converted with it.
+  - The PSP X pad (2 bytes) is dropped, or synthesized as 0.
+  - Type 10 copies payload 0x0–0x9, 0xB and 0xC, and zero-fills 0xA, 0xD, 0xE and 0xF.
+  - Type 15 copies 0x0–0xD and zero-fills 0xE–0xF.
+  - Type 14 zero-fills its single residue byte.
+- **Numerical values:** types 10 and 15 reject a NaN or infinite X/Z (exponent bits all ones), in both directions. Every finite value, including denormals and ±FLT_MAX, is copied bit-exactly; no range is assumed. f32 coordinates and the u16 heading are copied **unchanged**. That is a provisional, experimental assumption; no scaling is applied.
+
+**Rejections.**
+- `unsupported_schema`: gate off; wrong nested type for a correctly sized message (for example 0x6402 type 15, or 0x6404 type 10).
+- `malformed_record`: wrong body/D/B/X length; repeat or status mismatch; broadcast/unicast mismatch; nested/outer destination mismatch; no name terminator; malformed UTF-16 toward native; non-ASCII name toward PSP; non-finite X/Z; status > 5; nonzero unknown minidata bytes; trailing bytes.
+- `too_large`: the guild-card types 2/16 (body above the existing 768-byte cap).
+- Type 3 is rejected for size.
+- Identity failures reuse the existing results (`missing_membership`, `stale_generation`, `local_identity`).
+- Datagrams stay atomic: any rejected record discards the whole datagram output.
+
+**Intentional information loss.** PSP seat claim; PSP X pad bytes; unwritten payload bytes (type 10: 0xA, 0xD, 0xE–0xF; type 15: 0xE–0xF; type 14: residue byte); minidata 0x79–0x7B.
+
+**Guild card.** Types 2, 3 and 16 stay unsupported. No acknowledgements are synthesized.
+
+**Verification (offline).**
+- **New suite `mhnet.hall_codec`: 453 checks.** It covers both directions for all variants, the gate being off by default, name validation, accept/full status, status values 0–5 and rejection of 6, save-ID preservation, seat-loss round trip, residue zeroing, type 14 in both directions, the type-15 reply, UTF-16 surrogate validation, non-finite coordinate rejection, broadcast/unicast and nested-destination validation, lengths and truncation, guild-card rejection, mixed-datagram atomicity, stale/local/missing/removed identities, and stream policy.
+- **Local-only real corpora** (gitignored `local/stage4b5/`; both captures, 851 datagrams):
+  - Every authorized variant translates PSP → native → PSP: 402 × 0x6101, 249 × type 10, 2 each of 0x6201/0x6202/type 14/type 15, plus the existing 0x6003/0x6205.
+  - Exact round trips everywhere except the documented losses. Differing bytes occur only at minidata 0x8C (8 records, the 4B.4.2 capture), the X pad, and payload 0xA/0xD.
+  - Guild-card datagrams (24) are rejected.
+  - This shows codec consistency on real PSP bytes. **It is not native game acceptance.**
+
+**Requirement for the future PDP bridge.** Codec membership checks validate that the source and destination identities are current registry members. They do **not** establish that a translated datagram should be delivered to a particular local recipient. The bridge must validate local recipient routing independently: whether the converted destination identity is the locally bridged endpoint, broadcast fan-out targets, and that nothing is echoed back to its own source. Only then may it deliver.
+
+**Remaining runtime assumptions.**
+- Coordinate and heading units are identical on both builds.
+- The PSP name repertoire beyond ASCII is unknown.
+- The native game accepts these records in the traced lifecycle.
+- Hall slotting follows minidata status 2.
+
+**Proposed bridged-runtime acceptance criteria (future, separately authorized).**
+1. Bridge one PSP (PPSSPP) and one native participant in MHP2Q0nn.
+2. Each side shows the other's hunter, with the correct name, after 0x6201/0x6202 and 0x6101 status 2.
+3. Movement and turning stay consistent, with no snapping drift attributable to units.
+4. A voluntary 0x6205 removes the hunter on the other side.
+5. No unsupported record is forwarded, and the guild-card exchange is observably dropped without breaking the hall.

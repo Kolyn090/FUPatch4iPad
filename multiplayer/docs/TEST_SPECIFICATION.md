@@ -199,3 +199,15 @@ The [Stage 4B.4.2 capture guide](STAGE4B_PDP_EXPERIMENT.md) separately requires 
 ## Stage 4B.4.1 manual macOS validation and Stage 4B.4.2 actual capture
 
 **VERIFIED, user-reported:** 15/15 CTest entries passed in 1.12 seconds on a normal macOS build, including the actual TCP and UDP loopback entries that the sandbox runs skipped at EPERM. **VERIFIED externally, logs re-verified offline:** Stage 4B.4.2 received 16 complete accepted datagrams (1880 bytes, zero rejected/incomplete/truncated/oversized) with confirmed UDP and TCP closure. Evidence is in [the PDP guide](STAGE4B_PDP_EXPERIMENT.md#completed-stage-4b42-manual-capture) and [the 4B.4.3 report](STAGE4B_LOBBY_SCHEMAS.md#packet-corpus-integrity). Stage 4B.4.3 changed no executable code, so the regression suites were not re-run. Corpus validation used the ignored `multiplayer/local/stage4b43/verify_corpus.py`, which checks bytes, hashes, order, timestamps, endpoints, inspector outcomes and duplicates.
+
+## Stage 4B.5 experimental hall codec coverage
+
+**VERIFIED offline (this macOS host, normal and ASan+UBSan builds):** 16/16 CTest entries pass, with zero compiler warnings and no sanitizer reports. The real TCP and UDP loopback entries were exercised in both builds.
+
+The new `mhnet.hall_codec` adds 453 checks (after the final validation refinements: UTF-16 surrogates, non-finite coordinates, native→PSP type 14); all other suite counts are unchanged:
+- identity 12,689; registry 264; room 686; lobby codec 6,379;
+- PRO protocol 4,213; PRO control 831; PDP transport 758; PTP transport 3,162;
+- session 2,939; integration 398,272;
+- control socket 20,171; probe 811; PDP capture 91.
+
+Real-corpus translation was run locally against both gitignored captures; the results are in [STAGE4B_LOBBY_SCHEMAS.md](STAGE4B_LOBBY_SCHEMAS.md#stage-4b5-experimental-implementation). Fixture verification, real-corpus codec consistency and actual game acceptance are separate layers. Only the first two are established.

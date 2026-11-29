@@ -19,7 +19,7 @@ mhnet_warnings(mhnet)
 
 include(CTest)
 if(BUILD_TESTING)
-    foreach(suite identity registry room lobby_codec pro_protocol pro_control pdp_transport ptp_transport session integration)
+    foreach(suite identity registry room lobby_codec hall_codec pro_protocol pro_control pdp_transport ptp_transport session integration)
         add_executable(mhnet_${suite}_tests tests/${suite}_tests.cpp)
         target_link_libraries(mhnet_${suite}_tests PRIVATE mhnet)
         set_target_properties(mhnet_${suite}_tests PROPERTIES CXX_EXTENSIONS OFF)

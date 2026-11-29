@@ -1,4 +1,4 @@
-# MHNet standalone core and receive-only PDP diagnostics — Stage 4B.4.1
+# MHNet standalone core, receive-only PDP diagnostics and experimental hall codec — Stage 4B.5
 
 Implemented: dependency-free C++17 values, identity/room/registry services, a 17-schema lobby codec, offline PRO control, simulated PDP/PTP, diagnostic framing, a single-owner session coordinator and a test-only multi-participant integration harness. CMake builds the platform-neutral static core and ten original test executables; supported POSIX builds also add a separate TCP control library and one test executable with scripted and loopback CTest entries. This is separate from the Python patcher and TypeScript GUI; no repository-wide build system or package dependency was added.
 
@@ -510,3 +510,15 @@ The probe now offers explicit `--pdp-receive --pdp-port-offset 0` and packet/byt
 ## Stage 4B.4.1 manual validation, 4B.4.2 capture and 4B.4.3 research
 
 The user's normal macOS build passed all 15 CTest entries (1.12 s), including actual TCP and UDP loopback. The opt-in probe then captured 16 complete PSP lobby datagrams from owned PPSSPP 1.20.4 with confirmed closure ([results](../docs/STAGE4B_PDP_EXPERIMENT.md#completed-stage-4b42-manual-capture)). Offline [schema research](../docs/STAGE4B_LOBBY_SCHEMAS.md) changed no code. The codec allowlist (17 schemas), the inspector and every fail-closed data path are unchanged.
+
+## Stage 4B.5 experimental minimum Gathering Hall codec
+
+Set `LobbyContext::experimental_hall = true` to allow, in both directions:
+- 0x6005/0x6201/0x6202 participant records;
+- 0x6101 minidata;
+- 0x6402 nested types 10/14;
+- 0x6404 nested type 15.
+
+The default is `false`, which keeps all earlier behaviour. Session never enables it, and no transport, native or gameplay path uses it. All other schemas and nested types, including the guild-card types 2/3/16, stay rejected. Conversion rules, losses and rejections are in [STAGE4B_LOBBY_SCHEMAS.md](../docs/STAGE4B_LOBBY_SCHEMAS.md#stage-4b5-experimental-implementation).
+
+New suite `mhnet.hall_codec` (`tests/hall_codec_tests.cpp`, synthetic fixtures only). **16 CTest entries** pass normally and under ASan+UBSan, with no compiler warnings or sanitizer findings. That includes the real TCP/UDP loopback entries on this macOS host.

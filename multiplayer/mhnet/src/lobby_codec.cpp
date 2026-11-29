@@ -27,6 +27,51 @@ constexpr std::array<Schema, 17> schemas{{
     {1, 0x10, 0x660b, 1, true},
 }};
 
+// Stage 4B.5 experimental minimum Gathering Hall schemas (STAGE4B_LOBBY_SCHEMAS.md).
+// Enabled only by LobbyContext::experimental_hall; each body size is exact per platform.
+enum class HallBody : std::uint8_t { participant, minidata, message };
+enum class HallDestination : std::uint8_t { broadcast, unicast };
+struct HallSchema {
+    std::uint16_t key;
+    std::uint8_t family;
+    std::uint8_t kind;
+    std::uint8_t repeat;
+    HallBody body;
+    HallDestination destination;
+    bool hall_full_status; // 0x6202 may carry 0x8072 (hall full) besides 0.
+};
+constexpr std::array<HallSchema, 6> hall_schemas{{
+    {0x6005, 2, 0x10, 2, HallBody::participant, HallDestination::unicast, false},
+    {0x6201, 2, 0x10, 2, HallBody::participant, HallDestination::broadcast, false},
+    {0x6202, 2, 0x10, 2, HallBody::participant, HallDestination::unicast, true},
+    {0x6101, 2, 0x10, 5, HallBody::minidata, HallDestination::broadcast, false},
+    {0x6402, 1, 0x10, 0, HallBody::message, HallDestination::broadcast, false},
+    {0x6404, 1, 0x10, 0, HallBody::message, HallDestination::unicast, false},
+}};
+constexpr std::size_t kDescriptorBytes = 18;
+constexpr std::size_t kPspMinidata = 0xA0;
+constexpr std::size_t kNativeMinidata = 0xBA;
+constexpr std::size_t kMinidataGame = 0x79;       // Builder-written game fields 0x00..0x78.
+constexpr std::size_t kMinidataCallerEnd = 0x7C;  // 0x79..0x7B: unwritten caller bytes, zero-filled.
+constexpr std::size_t kPspSeat = 0x8C;            // PSP hall-seat claim; no native field.
+constexpr std::size_t kPspFlag = 0x9E, kPspStatus = 0x9F;
+constexpr std::size_t kNativeFlag = 0xB8, kNativeStatus = 0xB9;
+constexpr std::uint8_t kMaxLobbyStatus = 5;
+constexpr std::uint16_t kHallFull = 0x8072;
+constexpr std::size_t kHallPayload = 16;          // Types 10/15 nested payload slot.
+// Nested message bodies: D(2+18) + X(2 + header + payload).
+constexpr std::size_t message_body(bool psp, std::size_t payload) noexcept {
+    return 2 + kDescriptorBytes + 2 + (psp ? 12U : 20U) + payload;
+}
+std::size_t hall_body(const HallSchema& schema, bool psp, std::size_t payload) noexcept {
+    switch (schema.body) {
+    case HallBody::participant: return 2 + kDescriptorBytes + 2 + (psp ? kPspMinidata : kNativeMinidata);
+    case HallBody::minidata: return 2 + (psp ? kPspMinidata : kNativeMinidata);
+    case HallBody::message: return message_body(psp, payload);
+    }
+    return 0;
+}
+
 bool valid_direction(LobbyDirection direction) noexcept {
     return direction == LobbyDirection::psp_to_native || direction == LobbyDirection::native_to_psp;
 }
@@ -76,7 +121,8 @@ bool same_key(const LobbyContext& a, const LobbyContext& b) noexcept {
     return a.generation == b.generation && a.source == b.source && a.direction == b.direction;
 }
 bool same_policy(const LobbyContext& a, const LobbyContext& b) noexcept {
-    if (a.allow_local_source != b.allow_local_source || a.retiring_permit_count != b.retiring_permit_count) return false;
+    if (a.allow_local_source != b.allow_local_source || a.experimental_hall != b.experimental_hall ||
+        a.retiring_permit_count != b.retiring_permit_count) return false;
     for (std::size_t i = 0; i < a.retiring_permit_count; ++i) {
         const auto& x = a.retiring_permits[i];
         const auto& y = b.retiring_permits[i];
@@ -88,7 +134,35 @@ struct RecordInfo {
     const Schema* schema{};
     std::size_t source_size{};
     std::size_t target_body{};
+    const HallSchema* hall{};
+    std::size_t hall_payload{}; // Nested payload bytes for HallBody::message.
 };
+
+// Experimental header gate: exact family/kind/key, repeat, status and fixed body size.
+LobbyResult inspect_hall_header(const LobbyContext& context, LobbyInput input, std::size_t header,
+                                std::size_t body, RecordInfo& info) noexcept {
+    const auto key = be16(input.data + 2);
+    const auto hall = std::find_if(hall_schemas.begin(), hall_schemas.end(), [&](const HallSchema& candidate) {
+        return candidate.family == input.data[0] && candidate.kind == input.data[1] && candidate.key == key;
+    });
+    if (hall == hall_schemas.end()) return error(Status::unsupported_schema);
+    const bool psp = from_psp(context);
+    std::size_t payload = 0;
+    if (hall->body == HallBody::message) {
+        // 0x6402: type 10 (16-byte slot) or type 14 (one residue byte); 0x6404: type 15 only.
+        if (body == message_body(psp, kHallPayload)) payload = kHallPayload;
+        else if (hall->key == 0x6402 && body == message_body(psp, 1)) payload = 1;
+        else return error(Status::malformed_record, 4);
+    } else if (body != hall_body(*hall, psp, 0)) {
+        return error(Status::malformed_record, 4);
+    }
+    if (input.data[header - 2] != 255 || input.data[header - 1] != 255) return error(Status::malformed_record, header - 2);
+    if (input.data[header - 4] != hall->repeat) return error(Status::malformed_record, header - 4);
+    const auto status = be16(input.data + 8);
+    if (status != 0 && !(hall->hall_full_status && status == kHallFull)) return error(Status::malformed_record, 8);
+    info = {nullptr, header + body, hall_body(*hall, !psp, payload), &*hall, payload};
+    return {};
+}
 
 // Only reads a complete fixed header. Body/schema caps are checked before allocation.
 LobbyResult inspect_header(const LobbyContext& context, LobbyInput input, RecordInfo& info) noexcept {
@@ -100,7 +174,10 @@ LobbyResult inspect_header(const LobbyContext& context, LobbyInput input, Record
     const auto schema = std::find_if(schemas.begin(), schemas.end(), [&](const Schema& candidate) {
         return candidate.family == input.data[0] && candidate.kind == input.data[1] && candidate.key == key;
     });
-    if (schema == schemas.end()) return error(Status::unsupported_schema);
+    if (schema == schemas.end()) {
+        if (!context.experimental_hall) return error(Status::unsupported_schema);
+        return inspect_hall_header(context, input, header, body, info);
+    }
     const std::size_t source_identity = from_psp(context) ? 10 : 18;
     const std::size_t target_identity = from_psp(context) ? 18 : 10;
     const auto expected_body = schema->identities * source_identity + (schema->count ? 1U : 0U);
@@ -159,8 +236,140 @@ Status nested_member(const PeerRegistry& registry, const LobbyContext& context, 
     return Status::missing_membership;
 }
 
+bool is_broadcast_destination(const LobbyContext& context, const std::uint8_t* destination) noexcept {
+    if (from_psp(context)) return std::equal(kBroadcastMac.begin(), kBroadcastMac.end(), destination);
+    return std::equal(kBroadcastAlias.begin(), kBroadcastAlias.end(), destination);
+}
+
+// Hunter-name descriptor: 9 LE16 units, NUL required within them. Native->PSP accepts only
+// printable ASCII before the NUL (PSP repertoire beyond ASCII unknown); never substituted.
+// PSP->native additionally requires well-formed UTF-16 before the NUL: each high surrogate
+// (D800..DBFF) must be followed by a low surrogate (DC00..DFFF); lone surrogates are rejected.
+Status check_descriptor(const LobbyContext& context, const std::uint8_t* descriptor) noexcept {
+    bool expect_low = false;
+    for (std::size_t unit = 0; unit < kDescriptorBytes / 2; ++unit) {
+        const unsigned value = descriptor[unit * 2] + 256U * descriptor[unit * 2 + 1];
+        const bool high = value >= 0xd800 && value <= 0xdbff, low = value >= 0xdc00 && value <= 0xdfff;
+        if (expect_low) {
+            if (!low) return Status::malformed_record; // Also rejects a high surrogate before NUL.
+            expect_low = false;
+            continue;
+        }
+        if (value == 0) return Status::ok;
+        if (!from_psp(context) && (value < 0x20 || value > 0x7e)) return Status::malformed_record;
+        if (low) return Status::malformed_record;
+        expect_low = high;
+    }
+    return Status::malformed_record;
+}
+
+// IEEE-754 single precision, little-endian on both builds: reject NaN and infinity only.
+bool finite_f32(const std::uint8_t* bytes) noexcept {
+    const std::uint32_t bits = static_cast<std::uint32_t>(bytes[0]) | (static_cast<std::uint32_t>(bytes[1]) << 8U) |
+                               (static_cast<std::uint32_t>(bytes[2]) << 16U) | (static_cast<std::uint32_t>(bytes[3]) << 24U);
+    return (bits & 0x7f800000U) != 0x7f800000U;
+}
+
+// Shared 0x6101/participant minidata conversion; source points at the BE16 length.
+Status convert_minidata(const LobbyContext& context, const std::uint8_t* source, std::uint8_t* target) noexcept {
+    const bool psp = from_psp(context);
+    const std::size_t source_size = psp ? kPspMinidata : kNativeMinidata;
+    const std::size_t target_size = psp ? kNativeMinidata : kPspMinidata;
+    if (be16(source) != source_size) return Status::malformed_record;
+    const auto* in = source + 2;
+    auto* out = target + 2;
+    const std::size_t flag = psp ? kPspFlag : kNativeFlag, status = psp ? kPspStatus : kNativeStatus;
+    // Gap between unwritten caller bytes and lobby-owned bytes must be zero; PSP seat excepted.
+    for (std::size_t i = kMinidataCallerEnd; i < flag; ++i) {
+        if (psp && i == kPspSeat) continue;
+        if (in[i] != 0) return Status::malformed_record;
+    }
+    if (in[status] > kMaxLobbyStatus) return Status::malformed_record;
+    put_be16(target, target_size);
+    std::fill(out, out + target_size, std::uint8_t{0}); // Includes 0x79..0x7B and PSP seat = 0 (no claim).
+    std::copy_n(in, kMinidataGame, out);                 // Game fields incl. the 64-bit save ID at 0x71.
+    out[psp ? kNativeFlag : kPspFlag] = in[flag];
+    out[psp ? kNativeStatus : kPspStatus] = in[status];
+    return Status::ok;
+}
+
+LobbyResult convert_hall_record(const PeerRegistry& registry, const LobbyContext& context,
+                                LobbyInput input, const RecordInfo& info, LobbyBytes& out) {
+    const auto sh = source_header(context);
+    const auto th = target_header(context);
+    const bool psp = from_psp(context);
+    if (input.size < info.source_size) return error(Status::truncated, input.size);
+    const auto& hall = *info.hall;
+    const bool broadcast = is_broadcast_destination(context, input.data + 10);
+    if (broadcast != (hall.destination == HallDestination::broadcast)) return error(Status::malformed_record, 10);
+    LobbyBytes result(th + info.target_body, 0);
+    std::copy_n(input.data, 10, result.begin());
+    put_be16(result.data() + 4, info.target_body);
+    auto status = map_header_identity(registry, context, input.data + 10, result.data() + 10);
+    if (status != Status::ok) return error(status, 10);
+    std::copy_n(input.data + sh - 4, 4, result.begin() + static_cast<std::ptrdiff_t>(th - 4));
+    const auto* in = input.data + sh;
+    auto* body = result.data() + th;
+    if (hall.body == HallBody::minidata) {
+        status = convert_minidata(context, in, body);
+        if (status != Status::ok) return error(status, sh);
+        out = std::move(result);
+        return {Status::ok, info.source_size, 1};
+    }
+    // D: BE16(18) + 18-byte hunter-name descriptor, copied unchanged after validation.
+    if (be16(in) != kDescriptorBytes) return error(Status::malformed_record, sh);
+    status = check_descriptor(context, in + 2);
+    if (status != Status::ok) return error(status, sh + 2);
+    std::copy_n(in, 2 + kDescriptorBytes, body);
+    in += 2 + kDescriptorBytes;
+    body += 2 + kDescriptorBytes;
+    const std::size_t read_at = sh + 2 + kDescriptorBytes;
+    if (hall.body == HallBody::participant) {
+        status = convert_minidata(context, in, body);
+        if (status != Status::ok) return error(status, read_at);
+        out = std::move(result);
+        return {Status::ok, info.source_size, 1};
+    }
+    // X: BE16 length + type(LE32) + destination (PSP MAC6 + 2 pad / native peer16) + payload.
+    const std::size_t sx = psp ? 12 : 20, tx = psp ? 20 : 12;
+    if (be16(in) != sx + info.hall_payload) return error(Status::malformed_record, read_at);
+    const auto* x = in + 2;
+    const std::uint32_t type = static_cast<std::uint32_t>(x[0]) | (static_cast<std::uint32_t>(x[1]) << 8U) |
+                               (static_cast<std::uint32_t>(x[2]) << 16U) | (static_cast<std::uint32_t>(x[3]) << 24U);
+    const bool allowed = hall.key == 0x6402 ? ((type == 10 && info.hall_payload == kHallPayload) ||
+                                               (type == 14 && info.hall_payload == 1))
+                                            : (type == 15 && info.hall_payload == kHallPayload);
+    if (!allowed) return error(Status::unsupported_schema, read_at + 2);
+    // Nested destination must repeat the outer destination exactly in the source form.
+    if (!std::equal(x + 4, x + 4 + (psp ? 6 : 16), input.data + 10)) return error(Status::malformed_record, read_at + 6);
+    put_be16(body, tx + info.hall_payload);
+    auto* tgt = body + 2;
+    std::copy_n(x, 4, tgt);
+    std::copy_n(result.data() + 10, psp ? 16 : 6, tgt + 4); // Converted outer identity; PSP pad stays zero.
+    const auto* payload = x + sx;
+    auto* target_payload = tgt + tx;
+    // Types 10/15: X and Z must be finite; finite values are copied bit-exactly (no range or scaling).
+    if ((type == 10 || type == 15) && (!finite_f32(payload) || !finite_f32(payload + 4))) {
+        return error(Status::malformed_record, read_at + 2 + sx);
+    }
+    if (type == 10) {
+        // f32 X, f32 Z, u16 heading, state, motion: unchanged (units are a runtime assumption).
+        // Bytes 0xA, 0xD, 0xE, 0xF are unwritten/unread on both builds: zero-filled.
+        std::copy_n(payload, 10, target_payload);
+        target_payload[0xB] = payload[0xB];
+        target_payload[0xC] = payload[0xC];
+    } else if (type == 15) {
+        // Adds area byte 0xA and flag 0xD; 0xE..0xF unwritten: zero-filled.
+        std::copy_n(payload, 0xE, target_payload);
+    }
+    // Type 14: single unwritten residue byte, zero-filled (result is zero initialized).
+    out = std::move(result);
+    return {Status::ok, info.source_size, 1};
+}
+
 LobbyResult convert_record(const PeerRegistry& registry, const LobbyContext& context,
                             LobbyInput input, const RecordInfo& info, LobbyBytes& out) {
+    if (info.hall != nullptr) return convert_hall_record(registry, context, input, info, out);
     const auto sh = source_header(context);
     const auto th = target_header(context);
     if (input.size < info.source_size) return error(Status::truncated, input.size);

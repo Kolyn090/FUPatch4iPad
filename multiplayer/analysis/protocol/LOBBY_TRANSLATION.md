@@ -120,3 +120,7 @@ native record (48 bytes):
 ```
 
 Required negative variants: claim body 4 but provide3; identity-container length 6/7/9 on PSP or15/17 on native; mixed-case/nonzero-padded aliases; missing peer; forbidden sentinel; unsupported key; valid record plus truncated second record; size/overflow boundary; EOF with partial header/body. Required invariants: round trip exact for canonical approved fixtures, semantic MAC round trip with canonicalized PSP tail2, byte 4..5 reflect converted body count, opaque byte and transaction/status unchanged, broadcast mapping exact, prefix unaffected by the 10-byte header difference or eight-byte identity-body difference. [Test specification](../../docs/TEST_SPECIFICATION.md) separates document-vector validation from future executable codec tests.
+
+## Stage 4B.5 experimental extension
+
+Beyond the 17-row profile above, the standalone codec implements the minimum Gathering Hall set behind the disabled-by-default `experimental_hall` context flag: rows 4/5/6/8, row 10 types 10/14 and row 12 type 15. The field rules are in [STAGE4B_LOBBY_SCHEMAS.md](../../docs/STAGE4B_LOBBY_SCHEMAS.md#stage-4b5-experimental-implementation). The default profile described here is unchanged.
