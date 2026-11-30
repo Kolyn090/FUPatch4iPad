@@ -6,7 +6,7 @@ import re
 import shutil
 import time
 
-from . import macho, package
+from . import dylib, macho, package
 from . import manifest as mf
 from . import ziprewrite
 
@@ -230,10 +230,38 @@ def apply_steps(slice_bytes, m, on_step=None, profile=None):
     return bytes(buf), applied, skipped
 
 
+def _prepare_injection(path, info):
+    """Validate an explicitly requested dylib before anything is written."""
+    path = os.path.abspath(path)
+    if not os.path.isfile(path):
+        raise PatchError('dylib not found: %s' % path)
+    try:
+        load_path = dylib.load_path_for(os.path.basename(path))
+        with open(path, 'rb') as fh:
+            data = fh.read()
+        library = dylib.validate_dylib(data)
+    except dylib.DylibError as exc:
+        raise PatchError(str(exc))
+    member = info['app_dir'] + '/Frameworks/' + os.path.basename(path)
+    names = {_decode(e['name']) for e in ziprewrite.read_index(info['ipa'])['entries']}
+    if member in names:
+        raise PatchError('IPA already contains %s' % member)
+    return {'member': member, 'load_path': load_path, 'data': data,
+            'install_name': library['install_name'], 'minos': library['minos'],
+            'size': len(data),
+            'sha256': hashlib.sha256(data).hexdigest()}
+
+
 def patch(ipa_path, out_path, version=None, keep_fat=False, dry_run=False,
           on_event=None, is_cancelled=None, directory=None, patch_set=None,
-          force=False, profile=None):
-    """Patch the IPA and write the result. Returns a report."""
+          force=False, profile=None, inject_dylib=None):
+    """Patch the IPA and write the result. Returns a report.
+
+    inject_dylib: optional path to a thin arm64 dylib. Only when given, the dylib is
+    added as <App>.app/Frameworks/<name> and one LC_LOAD_DYLIB for
+    @executable_path/Frameworks/<name> is appended inside the executable's header
+    padding (see mhfu_patch/dylib.py). The default path is unchanged.
+    """
     started = time.monotonic()
     ipa_path = os.path.abspath(ipa_path)
     out_path = os.path.abspath(out_path)
@@ -259,6 +287,8 @@ def patch(ipa_path, out_path, version=None, keep_fat=False, dry_run=False,
     if free < need:
         raise PatchError('not enough disk space: need %.0f MB, %.0f MB free'
                          % (need / 1e6, free / 1e6))
+
+    injection = _prepare_injection(inject_dylib, info) if inject_dylib else None
 
     ver = version or info['info_version']
     if not ver:
@@ -287,7 +317,7 @@ def patch(ipa_path, out_path, version=None, keep_fat=False, dry_run=False,
         and not info['add_pending']
         and plist_matches
     )
-    if already and ver == info['info_version'] and not dry_run:
+    if already and ver == info['info_version'] and not dry_run and not injection:
         raise PatchError('this IPA is already patched')
 
     _emit(on_event, 'read', 5, info['exe_member'])
@@ -311,6 +341,20 @@ def patch(ipa_path, out_path, version=None, keep_fat=False, dry_run=False,
         raise PatchError('resulting binary sha mismatch\n  got     : %s\n  expected: %s'
                          % (got, result_sha))
     _emit(on_event, 'steps', 24, 'binary sha ok')
+    final_sha = result_sha
+    if injection:
+        try:
+            layout = dylib.analyze(new_slice)
+            new_slice = dylib.inject(new_slice, injection['load_path'])
+        except dylib.DylibError as exc:
+            raise PatchError('dylib injection failed: %s' % exc)
+        final_sha = hashlib.sha256(new_slice).hexdigest()
+        injection['command_size'] = len(dylib.command_bytes(injection['load_path']))
+        injection['padding_before'] = layout['padding']
+        injection['padding_after'] = layout['padding'] - injection['command_size']
+        injection['code_signature_present'] = layout['code_signature'] is not None
+        injection['slice_sha256'] = final_sha
+        _emit(on_event, 'steps', 24, 'dylib load command added')
 
     fat_out = bool(keep_fat and ma['kind'] == 'fat')
     new_exe = macho.replace_slice(data, arm, new_slice) if fat_out else new_slice
@@ -327,6 +371,11 @@ def patch(ipa_path, out_path, version=None, keep_fat=False, dry_run=False,
     additions = package.resolve_additions(
         m.get('members_add'), present,
         os.path.dirname(os.path.dirname(os.path.abspath(mf.__file__))))
+    if injection:
+        if any(name == injection['member'] for name, _ in additions):
+            raise PatchError('dylib member conflicts with a patch-set addition: %s'
+                             % injection['member'])
+        additions.append((injection['member'], injection['data']))
 
     report = {
         'ipa': ipa_path,
@@ -348,6 +397,11 @@ def patch(ipa_path, out_path, version=None, keep_fat=False, dry_run=False,
         'exe_kind_out': 'fat' if fat_out else 'thin',
         'patch_set': m['id'],
         'dry_run': bool(dry_run),
+        'dylib': ({key: injection[key] for key in (
+            'member', 'load_path', 'install_name', 'minos', 'sha256', 'size', 'command_size',
+            'padding_before',
+            'padding_after', 'code_signature_present', 'slice_sha256')}
+            if injection else None),
     }
     if dry_run:
         report['members'] = len(names) - len(removals) + len(additions)
@@ -378,8 +432,10 @@ def patch(ipa_path, out_path, version=None, keep_fat=False, dry_run=False,
         back = ziprewrite.read_member(tmp, info['exe_member'])
         back_slice = macho.extract(back, macho.find_arm64(macho.analyze(back)))
         back_sha = hashlib.sha256(back_slice).hexdigest()
-        if back_sha != result_sha:
+        if back_sha != final_sha:
             raise PatchError('binary in output does not match (sha %s)' % back_sha)
+        if injection and ziprewrite.read_member(tmp, injection['member']) != injection['data']:
+            raise PatchError('dylib in output does not match')
         back_plist = plistlib.loads(ziprewrite.read_member(tmp, info['info_member']))
         if back_plist != plistlib.loads(new_plist):
             raise PatchError('output Info.plist mismatch')

@@ -330,3 +330,5 @@ The [read-only assessment](STAGE4C_NATIVE_INTEGRATION.md) proposes:
 - **4C.4:** movement in both directions.
 
 Each step is separately authorized.
+
+**4C.0 (done):** the [design](STAGE4C_NATIVE_INTEGRATION.md) selects a hybrid `GameCenterSupport` selector-level adapter ([surface inventory](../analysis/ios/GAMECENTERSUPPORT_SURFACE.md)). **4C.1A (done):** the patcher gained opt-in `--inject-dylib` and read-only `macho-check` ([details](STAGE4C1A_DYLIB_INJECTION.md)); no dylib, hook or IPA exists yet. **Next:** 4C.1B logging-only dylib.

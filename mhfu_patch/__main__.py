@@ -4,7 +4,7 @@ import json
 import os
 import sys
 
-from . import APP_NAME, __version__, engine
+from . import APP_NAME, __version__, dylib, engine, macho
 
 PHASES = {
     'inspect': 'inspecting',
@@ -83,7 +83,9 @@ def cmd_patch(args):
                               keep_fat=args.keep_fat, dry_run=args.dry_run,
                               on_event=on_event, directory=args.patches,
                               patch_set=args.patch_set, force=args.force,
-                              profile=args.profile)
+                              profile=args.profile,
+                              inject_dylib=(os.path.expanduser(args.inject_dylib)
+                                            if args.inject_dylib else None))
     except engine.StepMismatch as exc:
         print('\nFAILED: %s' % exc, file=sys.stderr)
         return 3
@@ -103,6 +105,7 @@ def cmd_patch(args):
         print('  package : %d removed, %d added'
               % (len(report['removed']), len(report['added'])))
         print('  files   : %d' % report['members'])
+        _print_dylib(report)
         return 0
     print('DONE in %.1f s' % report['duration'])
     print('  output  : %s (%.1f MB, %d files)'
@@ -122,8 +125,57 @@ def cmd_patch(args):
     print('  package : %d removed, %d added'
           % (len(report['removed']), len(report['added'])))
     print('  sha256  : %s' % report.get('output_sha256', ''))
+    _print_dylib(report)
     print('\nInstall with AltStore/Sideloadly (it will re-sign the IPA).')
     return 0
+
+
+def _print_dylib(report):
+    info = report.get('dylib')
+    if not info:
+        return
+    print('  dylib   : %s (%d bytes, sha %s)'
+          % (info['member'], info['size'], info['sha256'][:16]))
+    print('  load    : %s (install name %s, iOS %s+)'
+          % (info['load_path'], info['install_name'], info['minos']))
+    print('  header  : +%d-byte LC_LOAD_DYLIB, padding %d -> %d bytes'
+          % (info['command_size'], info['padding_before'], info['padding_after']))
+    print('  slice   : %s (after injection)' % info['slice_sha256'])
+    print('  signing : the executable signature is now invalid; re-sign the whole app,')
+    print('            including Frameworks/, before installing.')
+
+
+def cmd_macho_check(args):
+    """Read-only, candidate-specific eligibility report (the same checks inject uses)."""
+    path = os.path.expanduser(args.binary)
+    with open(path, 'rb') as fh:
+        data = fh.read()
+    try:
+        arm = macho.find_arm64(macho.analyze(data))
+        if arm is None:
+            raise dylib.DylibError('no arm64 slice')
+        info = dylib.preflight(macho.extract(data, arm), dylib.load_path_for(args.name))
+    except (macho.MachOError, dylib.DylibError) as exc:
+        print('REJECTED: %s' % exc, file=sys.stderr)
+        return 2
+    if args.json:
+        print(json.dumps(info, indent=2))
+    else:
+        start, stop = info['insertion_range']
+        print('Load commands : %d, %d bytes (end %#x)'
+              % (info['ncmds'], info['sizeofcmds'], info['commands_end']))
+        print('First content : %s at %#x' % (info['earliest_content'], info['earliest_offset']))
+        print('Capacity      : %d bytes structural padding (whole gap %s; diagnostic only)'
+              % (info['padding'], 'all zero' if info['whole_padding_zero'] else 'NOT all zero'))
+        print('Dylibs        : %d referenced' % len(info['dylibs']))
+        print('Signature     : %s' % ('present' if info['code_signature'] else 'absent'))
+        print('cryptid       : %s' % info['cryptid'])
+        print('Candidate     : %s, %d bytes at %#x..%#x'
+              % (info['candidate_load_path'], info['candidate_command_size'], start, stop))
+        print('Eligible      : %s' % ('yes' if info['eligible'] else 'NO'))
+        for reason in info['reasons']:
+            print('  - %s' % reason)
+    return 0 if info['eligible'] else 2
 
 
 def cmd_serve(args):
@@ -162,7 +214,19 @@ def build_parser():
     p.add_argument('--force', action='store_true', help='overwrite the output file')
     p.add_argument('--patch-set')
     p.add_argument('--profile', help='device profile id (inspect --json lists them)')
+    p.add_argument('--inject-dylib', metavar='DYLIB',
+                   help='optional, experimental: add this thin arm64 dylib as '
+                        'Frameworks/<name> and an LC_LOAD_DYLIB for '
+                        '@executable_path/Frameworks/<name> (off by default)')
     p.set_defaults(func=cmd_patch)
+
+    p = sub.add_parser('macho-check',
+                       help='read-only: check header capacity for an optional dylib')
+    p.add_argument('--binary', required=True, help='executable (thin or fat)')
+    p.add_argument('--name', default='libmhfu_native.dylib',
+                   help='candidate dylib file name')
+    p.add_argument('--json', action='store_true')
+    p.set_defaults(func=cmd_macho_check)
 
     p = sub.add_parser('serve', help='run the local web UI')
     p.add_argument('--port', type=int, default=8765)

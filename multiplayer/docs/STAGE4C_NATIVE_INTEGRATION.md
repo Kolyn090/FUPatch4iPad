@@ -188,8 +188,8 @@ sequenceDiagram
 | Deployment target | App minimum iOS 7.0, SDK 13.0 (CONFIRMED). MHNet uses `std::get` on `std::variant` and exception handling (`bad_alloc` catches), which libc++ availability gates to iOS 12+, so **the dylib minimum is iOS 12** (INFERRED; current devices are far newer) |
 | C++ runtime | The app already links `libc++.1.dylib` (CONFIRMED). Build MHNet as static libs with `-std=c++17`, exceptions on, `-fvisibility=hidden`, linked into one dylib that exports nothing but a constructor |
 | Adapter | Objective-C++ (`.mm`) using the runtime API only (`class_getInstanceMethod`, `method_setImplementation`), with no GameKit linkage |
-| Load command | 40 load commands, `sizeofcmds` 5,104, `__text` at file offset `0x764C`. That leaves about 25 KB of header padding, which fits `LC_LOAD_DYLIB @executable_path/Frameworks/<dylib>` (CONFIRMED arithmetic) |
-| Patcher | Has Info.plist edits and member add, but **no load-command insertion** (`mhfu_patch/macho.py`). A separately authorized capability is needed: insert `LC_LOAD_DYLIB`, update `ncmds`/`sizeofcmds` with a padding check, and leave `LC_CODE_SIGNATURE` to the re-signer |
+| Load command | 40 load commands, `sizeofcmds` 5,104, `__text` at file offset `0x764C`. That leaves about 25 KB of zero bytes, of which 11,248 bytes before the former encrypted range at `0x4000` count as structural capacity (Stage 4C.1A), which fits `LC_LOAD_DYLIB @executable_path/Frameworks/<dylib>` (CONFIRMED arithmetic) |
+| Patcher | **Stage 4C.1A added** opt-in `patch --inject-dylib` and read-only `macho-check` ([STAGE4C1A_DYLIB_INJECTION](STAGE4C1A_DYLIB_INJECTION.md)): structural padding check, append-only `LC_LOAD_DYLIB`, `LC_CODE_SIGNATURE` left to the re-signer. Validated on a local copy of the real executable; `otool -l` differs only by the new command |
 | Signing | The patcher outputs an unsigned IPA, re-signed by AltStore/Sideloadly (README). These sign embedded dylibs in `Frameworks/` (INFERRED from their documented behaviour; to verify) |
 | Entitlements | The re-signed build very likely lacks the Game Center entitlement (INFERRED). That favours bypassing GameKit. No entitlement is needed for BSD sockets |
 | Local network | iOS 14+ asks for local-network permission on the first LAN traffic: add `NSLocalNetworkUsageDescription` through `info_changes`. Bonjour keys are not needed |
@@ -245,7 +245,7 @@ sequenceDiagram
 **Rollback:** reinstall the unchanged patched IPA. The dylib writes nothing outside its log file, and the save format is untouched.
 
 **Prerequisites (each separately authorized):**
-- the patcher `LC_LOAD_DYLIB` capability, as an opt-in patch variant;
+- the patcher `LC_LOAD_DYLIB` capability, as an opt-in patch variant (done in Stage 4C.1A);
 - the dylib build;
 - a device run.
 
@@ -254,7 +254,8 @@ sequenceDiagram
 | Stage | Scope | Exit criterion |
 |---|---|---|
 | **4C.0** | This design | Reviewed |
-| **4C.1** | Logging-only dylib + patcher load-command insertion | Loads; patches intact; selector/thread/room/`update` trace captured |
+| **4C.1A** | Patcher load-command insertion (done, [details](STAGE4C1A_DYLIB_INJECTION.md)) | Synthetic tests pass; real-executable copy differs only by the new command |
+| **4C.1B** | Logging-only dylib, build identity, one device run | Loads; patches intact; selector/thread/room/`update` trace captured |
 | **4C.2** | Adapter replaces lifecycle + roster with MHNet ControlSocket over an allowlisted LAN; UDP still dropped | Native enters a hall as an MHP2Q0nn member; PPSSPP sees the PRO peer; `firstMatchMakingFlg` 2; clean departure |
 | **4C.3** | UDP 10000 through PdpBridge (`experimental_hall`) | The native hunter is visible in PPSSPP and the PSP hunter natively, with real data; framing confirmed; clean departure |
 | **4C.4** | Type 10/14/15 both directions under real play | Smooth movement both ways; heading and unit equivalence confirmed |
@@ -272,5 +273,5 @@ sequenceDiagram
 7. **The native hunter name must be printable ASCII** (codec rule).
 8. **Coordinate/heading equivalence:** INFERRED.
 9. **The dylib needs iOS 12+** (INFERRED from libc++ availability).
-10. **Patcher capability, and re-signer handling** of the injected dylib: unverified.
+10. **Re-signer handling** of the injected dylib: unverified (the patcher capability exists since 4C.1A).
 11. **The MHNet LAN allowlist:** design only.

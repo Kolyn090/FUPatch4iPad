@@ -197,6 +197,14 @@ python3 -m mhfu_patch patch --ipa original.ipa --out MHFU_iPad.ipa \
 version is kept), `--keep-fat` (keep the FAT binary), `--force` (overwrite the
 output), `--patch-set ID`, `--profile ID` (defaults to `iphone12-14`).
 
+Experimental, off by default (multiplayer research only): `--inject-dylib
+path/libname.dylib` adds the thin arm64 dylib as `Frameworks/libname.dylib` and
+appends one `LC_LOAD_DYLIB` for `@executable_path/Frameworks/libname.dylib`
+inside the executable's existing header padding. `python3 -m mhfu_patch
+macho-check --binary <executable>` checks the capacity read-only. Both are
+CLI-only; the re-signer must sign the dylib too. Details:
+[STAGE4C1A_DYLIB_INJECTION.md](multiplayer/docs/STAGE4C1A_DYLIB_INJECTION.md).
+
 The suggested output name is `MHFU_patched.ipa`; if it already exists the CLI
 uses `MHFU_patched-2.ipa`, `MHFU_patched-3.ipa`, and so on.
 
