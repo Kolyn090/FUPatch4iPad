@@ -3,6 +3,7 @@
 #include "mhnet/lan_policy.hpp"
 #include "mhnet/session.hpp"
 #include "fake_transport.hpp"
+#include <algorithm>
 #include <string>
 using namespace mhnet;
 using test::peer;
@@ -136,6 +137,11 @@ void peer_admission() {
     const ProBytes bssid{6,2,0x4d,0x48,0,0,9}; all.insert(all.end(), bssid.begin(), bssid.end());
     receive(*s, c, all); collect(*s);
     auto h = s->health(); CHECK(h.backend_joined); CHECK(h.rejected_peers == 3);
+    // Nonfatal diagnostic contract: last_failure records the refusal, but the session is not
+    // terminal. Callers use requires_control_closure / backend_joined for terminal state and
+    // rejected_peers for refusals.
+    CHECK(h.last_failure == Status::invalid_endpoint && h.failure_layer == SessionLayer::membership);
+    CHECK(!h.requires_control_closure && snap(*s).roster.membership_active);
     auto roster = snap(*s).roster;
     CHECK(roster.peers.size() == 3);                                     // local + .2 + .3 only.
     for (const auto& e : roster.peers) {
@@ -208,13 +214,18 @@ void registry_integrity() {
       CHECK(j.s->health().last_failure == Status::endpoint_conflict && !snap(*j.s).health.backend_joined); }
     // Address reuse right after removal: the removed member stays a retiring identity holding its
     // address, so a new MAC on that address is an endpoint_conflict and membership fails closed
-    // (existing registry semantics, unchanged by LAN mode). The same MAC may rejoin.
+    // (existing registry semantics, unchanged by LAN mode). The removed MAC itself cannot rejoin
+    // either while it is still retiring (retiring_identity) until its retirement is released.
     { Joined j; join(j, {peer(2)});
       receive(*j.s, j.c, disconnect_wire(peer(2).ipv4)); collect(*j.s);
       const auto after = snap(*j.s).roster;
       CHECK(after.peers.size() == 1 && after.retiring.size() == 1 && after.retiring[0].peer.ipv4 == peer(2).ipv4);
       receive(*j.s, j.c, connect_wire(with_ip(peer(7), peer(2).ipv4))); collect(*j.s);
       CHECK(j.s->health().rejected_peers == 0 && j.s->health().last_failure == Status::endpoint_conflict); }
+    { Joined j; join(j, {peer(2)});                                   // Same MAC while retiring.
+      receive(*j.s, j.c, disconnect_wire(peer(2).ipv4)); collect(*j.s);
+      receive(*j.s, j.c, connect_wire(peer(2))); collect(*j.s);
+      CHECK(j.s->health().rejected_peers == 0 && j.s->health().last_failure == Status::retiring_identity); }
 }
 
 void suite() { parsing(); classes(); validation(); session_configuration(); peer_admission(); registry_integrity(); }

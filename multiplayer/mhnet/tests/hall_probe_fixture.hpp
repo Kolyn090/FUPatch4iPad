@@ -4,6 +4,7 @@
 #include "mhnet/identity.hpp"
 #include "mhnet/pdp_socket.hpp"
 #include "test_support.hpp"
+#include <algorithm>
 #include <cstring>
 #include <deque>
 #include <functional>

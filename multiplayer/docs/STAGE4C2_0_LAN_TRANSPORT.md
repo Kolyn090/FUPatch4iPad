@@ -63,7 +63,7 @@ An invalid policy is an error from both `create` calls. It never falls back to l
 
 | Suite | Checks (normal = ASan/UBSan) | Coverage |
 |---|---|---|
-| `mhnet.lan_policy` (new) | 584 | Strict parsing (valid forms; 25 malformed forms including leading zeros, whitespace, newline, embedded NUL, CIDR/port, hostname); every address class; LAN-unicast edges; policy validation (each rejected class, port 0, conflicts, duplicates, empty/oversized allowlist); `Session::create` consistency (server, port, local mismatch); **peer admission** (allowed peers admitted; unlisted, loopback and public peers refused, counted and traced; their later disconnects are harmless; allowed removal still works). **Registry integrity:** an unauthorized peer followed by a valid admission; rejected peers publish no membership event and leave the generation unchanged; duplicate allowed and rejected notifications; a rejected address's disconnect cannot remove a valid member; an existing MAC re-advertised with an unauthorized or another allowed IP fails closed (`identity_conflict`); a different MAC claiming a member's address fails closed (`endpoint_conflict`); address reuse while the old identity is retiring fails closed |
+| `mhnet.lan_policy` (new) | 625 | Strict parsing (valid forms; 25 malformed forms including leading zeros, whitespace, newline, embedded NUL, CIDR/port, hostname); every address class; LAN-unicast edges; policy validation (each rejected class, port 0, conflicts, duplicates, empty/oversized allowlist); `Session::create` consistency (server, port, local mismatch); **peer admission** (allowed peers admitted; unlisted, loopback and public peers refused, counted and traced; their later disconnects are harmless; allowed removal still works). **Registry integrity:** an unauthorized peer followed by a valid admission; rejected peers publish no membership event and leave the generation unchanged; duplicate allowed and rejected notifications; a rejected address's disconnect cannot remove a valid member; an existing MAC re-advertised with an unauthorized or another allowed IP fails closed (`identity_conflict`); a different MAC claiming a member's address fails closed (`endpoint_conflict`); address reuse while the old identity is retiring fails closed, and the same MAC cannot rejoin until its retirement is released (`retiring_identity`); a nonfatal refusal sets `last_failure` without making the session terminal |
 | `mhnet.control_socket_lan` (new) | 359 | **Default unchanged** (LAN server/source refused without a policy, loopback accepted, interface source never consulted). LAN creation (exact/missing source, server mismatch, disallowed addresses, interface absent/down/not-running/loopback/listing error, no socket at creation). Connection (explicit bind, exact connect target, peer and effective-source mismatches, explicit source port, bind error, refused, asynchronous `EHOSTUNREACH`, deadline, cancellation). The interface re-check fails closed with no socket. **Stale-generation** token rejection. **Cleanup** (`opened == closes`, `live == 0`, confirmed closes). **Errno independence:** 10 immediate and 8 asynchronous errnos (EPERM, EACCES, ENETUNREACH, EHOSTUNREACH, ETIMEDOUT and unknown values, among others) all fail with exactly one confirmed close. Also covered: open and configure failures; an unconfirmed close (`closure_uncertain`, never retried or reset); cancellation after establishment. **Interface limits:** truncated listings and impossible counts fail closed; duplicate addresses are handled |
 | All 19 existing ctest suites | Unchanged counts (for example session 2,939, control_socket 20,171) | Regression |
 | Probe host tests (`run_host_tests.sh`, ASan + UBSan; 3 consecutive runs) | OK | 1,000 repeated YES → 1 line (the initial observation); NO/YES/NO transitions → exactly the transitions; 4 threads × 2,000 concurrent NO calls → 8,000 forwards and no extra lines; a 400-call alternation → every call forwarded, at most burst + 1 lines, at least 150 counted suppressions, then the current value recorded with the `"gap"` marker; all earlier probe checks |
@@ -84,16 +84,23 @@ An invalid policy is an error from both `create` calls. It never falls back to l
 
 ## 7. Implementation decisions beyond the approved plan
 
-1. **Unlisted peers are refused individually** (not admitted, counted in `SessionHealth::rejected_peers`, traced as membership/`invalid_endpoint`) while the session continues. Failing the whole session would let any unlisted PRO client deny service.
+1. **Unlisted peers are refused individually** (not admitted, counted in `SessionHealth::rejected_peers`, traced as membership/`invalid_endpoint`) while the session continues. Failing the whole session would let any unlisted PRO client deny service. `SessionHealth::last_failure` then shows `invalid_endpoint` (membership layer). That follows the existing contract: `last_failure` is the most recent non-ok diagnostic, like `not_found` for an unknown disconnect, and is **not** a terminal indicator. Terminal state is `requires_control_closure` (and `backend_joined` for membership). The future adapter must use those and `rejected_peers`, never `last_failure` alone. The contract is documented in `session.hpp` and asserted in `lan_policy_tests`.
 2. The **allowlist is capped at 8** entries, and the server address may also appear as a peer, since the PRO host may run PPSSPP.
 3. **Strict parsing rejects leading zeros** to avoid octal ambiguity.
 4. The interface check requires `IFF_UP` and `IFF_RUNNING` and excludes `IFF_LOOPBACK`. The status distinguishes absent from inactive.
-5. The interface list is capped at 32 IPv4 entries. Beyond that, the address may be reported `not_found`, which fails closed.
+5. The interface list is capped at 32 IPv4 entries. A truncated listing without an active matching address returns `transport_failure` (fails closed); an active match within the listed entries still passes.
 6. **LAN mode requires an explicit source** (the kernel never chooses the local address). Port 0 lets the kernel choose only the port.
 
-## 8. Remaining platform-specific verification
+## 8. Independent Linux verification (audit)
+
+The operator independently built and ran the source archive with **Linux GCC 14.2**. After two direct-include fixes found by that build, both included in the audit follow-up commit:
+- `<algorithm>` in `tests/pdp_bridge_tests.cpp`;
+- `<algorithm>` in `tests/hall_probe_fixture.hpp`.
+
+Results: the complete build succeeded, ctest **21/21 passed with zero failures and zero skips**, `lan_policy` **625** checks and `control_socket_lan` **359** checks. Archive SHA-256 `f5ddfb06…` plus the `hall_probe_fixture.hpp` include.
+
+## 9. Remaining platform-specific verification
 
 - iOS `getifaddrs` flags for the Wi-Fi interface, and behaviour while associated, roaming or asleep.
 - How iOS presents local-network permission denial. Handling is errno-independent (any immediate or asynchronous error fails closed), so only the prompt timing and user experience remain to observe.
-- Linux builds compile the same code (`getifaddrs` is available) but were not run here.
 - Real LAN routing and PRO server behaviour with a LAN-reported PPSSPP address: Stage 4C.2.4, separately authorized.

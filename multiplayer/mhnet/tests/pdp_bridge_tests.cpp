@@ -1,6 +1,7 @@
 // Stage 4B.6 bridge tests over a scripted syscall seam (no OS sockets). Real sockets are
 // exercised separately in pdp_bridge_loopback_tests.cpp.
 #include "pdp_bridge_fixture.hpp"
+#include <algorithm>
 
 #include <cerrno>
 #include <deque>

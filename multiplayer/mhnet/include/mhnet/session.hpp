@@ -46,6 +46,11 @@ struct SessionDiagnostic {
 struct SessionHealth {
     bool backend_joined{}, requires_control_closure{}, clock_pending{}, fatal_counter_exhaustion{};
     MembershipGeneration generation{}; ProConnectionId connection{}; TransportTime now{};
+    // last_failure/failure_layer: the most recent non-ok diagnostic outcome, retained for
+    // diagnosis. It includes nonfatal outcomes such as an unknown peer disconnect (not_found) or
+    // a LAN peer rejection (membership/invalid_endpoint) while the session stays joined. It is
+    // NOT a terminal indicator: terminal state is requires_control_closure (and backend_joined
+    // for membership); nonfatal LAN refusals are counted in rejected_peers.
     Status last_failure{Status::ok}; SessionLayer failure_layer{SessionLayer::none};
     std::size_t events{}, pending_control_events{}, pending_pdp_results{}, pending_ptp_results{};
     std::uint64_t diagnostic_drops{}; bool diagnostic_counter_exhausted{};
