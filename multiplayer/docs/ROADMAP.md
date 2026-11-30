@@ -265,3 +265,12 @@ One static gap remains: how a joiner's game roster learns pre-existing members (
 3. Log translated 0x6101/0x6201/0x6402 traffic received from PPSSPP.
 4. Send one synthetic native 0x6201 announce plus 0x6101 status 2.
 5. Observe in the PPSSPP debug log whether the game sends 0x6202 and a roster event. No native game is involved.
+
+## Stage 4B.6.1 bounded active hall diagnostic implemented
+
+[Stage 4B.6.1](STAGE4B_HALL_DIAGNOSTIC.md) narrows the proposal above and implements it as `mhnet_pro_probe --hall-announce`. Step 4 changed: **no 0x6101 status 2 is sent**. The announcement carries lobby status 1, at most two byte-identical copies are sent, and a single 0x6205 departure follows (3 UDP datagrams at most). The game-owned hunter fields come from a gitignored local template, taken from an observed unarmored status-1 record (identical across both captured hunters); zero values remain available only behind an explicit acknowledgement. Verified offline and on isolated loopback only.
+
+**Next (separately authorized):**
+1. Stage 4B.6.2: run the [live command template](STAGE4B_HALL_DIAGNOSTIC.md#stage-4b62-live-command-template-not-executed) once against owned PPSSPP with the local hunter template.
+2. If accepted: plan visibility (0x6101 status 2, types 14/15/10) as its own authorized stage.
+3. The native ABI shim and bridged acceptance test remain later gates.

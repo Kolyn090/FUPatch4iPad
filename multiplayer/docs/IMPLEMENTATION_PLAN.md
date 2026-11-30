@@ -178,3 +178,13 @@ Offline implementation and [verification](TEST_SPECIFICATION.md#stage-4b41-recei
 ## Stage 4B.6 owned real PDP bridge checkpoint
 
 Implemented, with offline and isolated-loopback verification only: real UDP endpoints for 10000/20001, the bridge pump and a native-facing lobby interface. No PPSSPP, PRO server or native process was involved. Next gates, each separately authorized: a bridged diagnostic against owned PPSSPP, then the native ABI shim. See [TRANSPORT_ADAPTATION.md](TRANSPORT_ADAPTATION.md#stage-4b6-owned-real-pdp-bridge).
+
+## Stage 4B.6.1 active hall diagnostic checkpoint
+
+Implemented (uncommitted), with offline and isolated-loopback verification only. It is an explicit active mode of the existing probe, so no new transport, registry or protocol engine was added.
+
+- `ControlSocket` gains a second factory that takes an explicit data io. Only such an owner exposes its `Session` (`data_plane_session()`) for one `PdpBridge`. The default owner stays fail-closed.
+- `tools/hall_announce.*` builds the synthetic 0x6201 and 0x6205 records and checks them through the codec.
+- `pro_probe` drives the gate, bounded transmission, 0x6202 verification, application departure, PRO departure, cleanup and the 12-item report.
+
+Contract, field provenance, the participant-record blocker and the Stage 4B.6.2 command template are in [STAGE4B_HALL_DIAGNOSTIC.md](STAGE4B_HALL_DIAGNOSTIC.md). Next gate: the separately authorized Stage 4B.6.2 live run.

@@ -47,13 +47,19 @@ struct ControlSocketView {
     std::optional<TransportEndpoint> effective_source{};
     std::uint64_t opened{}, close_calls{}, confirmed_closes{}, sent{}, received{}, receipt_retries{}, input_retries{}, diagnostic_drops{};
 };
-// Owns Session and a fail-closed data plane. No mutable Session or reset attestation escapes.
+// Owns Session and a fail-closed data plane. No mutable Session or reset attestation escapes,
+// except data_plane_session() for an explicitly supplied data io (Stage 4B.6.1).
 // Caller drives one owner on one thread; borrowed syscall seam must outlive this object.
 class ControlSocket {
 public:
     static Status create(const SessionConfiguration& config, const ControlSocketOptions& options,
                          std::unique_ptr<ControlSocket>& out,
                          ControlSocketSyscalls& calls = posix_control_socket_syscalls()) noexcept;
+    // Stage 4B.6.1 explicit data-plane opt-in for one owned PDP driver (PdpBridge). The borrowed
+    // data io replaces the fail-closed ClosedDataIo and must outlive the owner and any bridge.
+    static Status create(const SessionConfiguration& config, const ControlSocketOptions& options,
+                         std::unique_ptr<ControlSocket>& out, ControlSocketSyscalls& calls,
+                         SimulatedTransportIo& data_io) noexcept;
     ~ControlSocket();
     ControlSocket(const ControlSocket&) = delete; ControlSocket& operator=(const ControlSocket&) = delete;
     static TransportTime monotonic_ms() noexcept;
@@ -74,6 +80,9 @@ public:
     }
     Status session_diagnostics(std::vector<SessionDiagnostic>& out) const noexcept { return session_->diagnostics(out); }
     Status diagnostics(std::vector<ControlSocketDiagnostic>& out) const noexcept;
+    // Only for an owner created with an explicit data io: the Session that owned PDP driver binds
+    // to (same lifetime as this owner). nullptr in the default fail-closed mode.
+    Session* data_plane_session() noexcept { return external_data_ ? session_.get() : nullptr; }
 private:
     class ClosedDataIo final : public SimulatedTransportIo {
         Status create(SimResourceKind, SimResource&) noexcept override { return Status::unsupported_profile; }
@@ -85,6 +94,9 @@ private:
         void close(SimResource) noexcept override {}
     } data_io_;
     ControlSocket(SessionConfiguration config, ControlSocketOptions options, ControlSocketSyscalls& calls);
+    static Status create_owner(const SessionConfiguration& config, const ControlSocketOptions& options,
+                               std::unique_ptr<ControlSocket>& out, ControlSocketSyscalls& calls,
+                               SimulatedTransportIo* data_io) noexcept;
     void trace(ControlSocketAction action, Status status, int error = 0, std::size_t bytes = 0) noexcept;
     Status fail(Status reason, int error, bool eof = false) noexcept;
     Status close_owned() noexcept;
@@ -92,7 +104,7 @@ private:
     Status connected_action() noexcept;
     static bool pressure(Status status) noexcept;
     SessionConfiguration config_; ControlSocketOptions options_; ControlSocketSyscalls& calls_;
-    std::unique_ptr<Session> session_;
+    std::unique_ptr<Session> session_; bool external_data_{};
     ControlSocketPhase phase_{ControlSocketPhase::idle}; int fd_{-1}; std::uint64_t incarnation_{};
     ProConnectionId connection_{}; TransportTime now_{}, started_{};
     unsigned verify_stage_{}; // SO_ERROR, getpeername, getsockname, Session establishment.

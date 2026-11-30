@@ -1,4 +1,4 @@
-# MHNet standalone core, experimental hall codec and owned real PDP bridge — Stage 4B.6
+# MHNet standalone core, experimental hall codec, owned real PDP bridge and active hall diagnostic — Stage 4B.6.1
 
 Implemented: dependency-free C++17 values, identity/room/registry services, a 17-schema lobby codec, offline PRO control, simulated PDP/PTP, diagnostic framing, a single-owner session coordinator and a test-only multi-participant integration harness. CMake builds the platform-neutral static core and ten original test executables; supported POSIX builds also add a separate TCP control library and one test executable with scripted and loopback CTest entries. This is separate from the Python patcher and TypeScript GUI; no repository-wide build system or package dependency was added.
 
@@ -536,3 +536,11 @@ Review refinements (Stage 4B.6):
 - bounded terminal results (`completions`) with admission-time reservation and exactly one result per operation;
 - `PdpBridgeState` (`closed`/`open`/`degraded`/`closure_uncertain`) with confirmed-closure reporting and no reopen after an ambiguous close;
 - a documented clock ordering, with would-block sends timing out.
+
+## Stage 4B.6.1 active hall diagnostic
+
+`mhnet_pro_probe --hall-announce` is an explicit active mode for a future, separately authorized live test. It joins an existing group, verifies exactly one expected peer, opens a `PdpBridge` with `experimental_hall`, sends a synthetic 0x6201 (at most 2 copies), verifies a 0x6202 from that peer, sends one 0x6205, then leaves and closes everything. It requires `--execute --hall-announce --experimental-hall --allow-hall-announce-transmission --product ULUS10391 --source-ip 127.0.0.2 --pdp-port-offset 0`, the shared-peer options, and exactly one of `--hunter-template <local 113-byte file>` (preferred; produced by `multiplayer/tools/extract_hunter_template.py` into ignored `local/`) or `--accept-unverified-zero-hunter-fields`. `--dry-run` prints the offline construction report without sockets.
+
+- Supporting code: `tools/hall_announce.{hpp,cpp}`, and the explicit data-io factory `ControlSocket::create(..., data_io)` with `data_plane_session()`.
+- Tests: `mhnet.pro_probe` (scripted) and `mhnet.hall_probe_loopback` (actual sockets, skip code 77).
+- Contract, provenance and the live command template: [STAGE4B_HALL_DIAGNOSTIC.md](../docs/STAGE4B_HALL_DIAGNOSTIC.md).

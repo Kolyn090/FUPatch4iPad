@@ -303,6 +303,8 @@ Reject when any of these holds:
 
 **Identity-like run.** It spans 0x6E–0x76 and maps onto native fields 0x6E–0x70 (three bytes) plus the u64 at 0x71. The bytes resembling the peer MAC are the first three bytes of that u64. **HYPOTHESIS:** this is a persistent player/guild ID stored in save data, possibly seeded from the console MAC on PSP. Its native seeding is unknown, so it is a potential platform-dependent field. It is not a transport identity, and it must not be rewritten through the MAC registry.
 
+**Stage 4B.6.1 update.** Two unarmored hunters with separate saves carry an identical 0x00–0x70 region, including 0x6E = 2, and only the save ID differs. So 0x6E–0x70 is not identity-derived; the identity-like bytes are the save ID alone. Details: [hunter-data template](STAGE4B_HALL_DIAGNOSTIC.md#hunter-data-template).
+
 **Conversion assessment.** A mechanical rule (copy 0x00–0x7B, zero-fill the rest, move the status byte 0x9F ↔ 0xB9) is not established as valid. Resizing or zero-padding could silently drop PSP data at 0x8C, and native → PSP would omit whatever PSP expects there.
 
 ### F. Translation readiness

@@ -118,6 +118,8 @@ Further rules:
 - `close()` cancels and finalizes pending sends and releases both owners. It returns `ok` only when every socket close since `open()` was **confirmed**. Any ambiguous close, including during a partial open, moves the bridge to `closure_uncertain`, which never retries a close and refuses to reopen (fail-closed reuse).
 - A degraded bridge must be `close()`d before reopening.
 
+**Stage 4B.6.1 consumer.** The [active hall diagnostic](STAGE4B_HALL_DIAGNOSTIC.md) is the first bridge user against a real PRO control owner. `ControlSocket::create(config, options, out, calls, data_io)` replaces the fail-closed `ClosedDataIo` with a caller-owned `PdpSocketIo`, and only then does `data_plane_session()` return the Session for the bridge. The default factory is unchanged. The io must outlive the owner, and the bridge must be closed before the owner's cleanup.
+
 **Clock contract.** The bridge has no clock. Each tick must run in this order:
 1. Session control processing (`receive_control` and related calls).
 2. `Session::advance_time(now)`, which forwards the deadline to PdpTransport.

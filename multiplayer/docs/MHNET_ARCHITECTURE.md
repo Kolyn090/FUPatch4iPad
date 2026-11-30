@@ -76,3 +76,5 @@ Capture opens before CONNECT, flushes uncertain queued datagrams on membership/a
 ## Stage 4B.6 real PDP bridge
 
 The real data plane reuses `Session`/`PdpTransport` unchanged in authority. A POSIX-only `PdpSocketIo` supplies real UDP resources, and `PdpBridge` pumps sends and receives, exposing a native-format lobby interface. Session gained one configuration flag (`experimental_hall`) and a local-recipient check in `receive_lobby`. The full contract is in [TRANSPORT_ADAPTATION.md](TRANSPORT_ADAPTATION.md#stage-4b6-owned-real-pdp-bridge).
+
+**Stage 4B.6.1.** The probe's opt-in `--hall-announce` mode binds a `PdpBridge` to a `ControlSocket` created with an explicit data io. It is the only path where the control owner exposes its Session. See [STAGE4B_HALL_DIAGNOSTIC.md](STAGE4B_HALL_DIAGNOSTIC.md).

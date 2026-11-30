@@ -83,12 +83,23 @@ ControlSocket::ControlSocket(SessionConfiguration c, ControlSocketOptions o, Con
     : config_(std::move(c)), options_(o), calls_(calls) {}
 Status ControlSocket::create(const SessionConfiguration& c, const ControlSocketOptions& o,
                              std::unique_ptr<ControlSocket>& out, ControlSocketSyscalls& calls) noexcept {
+    return create_owner(c,o,out,calls,nullptr);
+}
+Status ControlSocket::create(const SessionConfiguration& c, const ControlSocketOptions& o,
+                             std::unique_ptr<ControlSocket>& out, ControlSocketSyscalls& calls,
+                             SimulatedTransportIo& data_io) noexcept {
+    return create_owner(c,o,out,calls,&data_io);
+}
+Status ControlSocket::create_owner(const SessionConfiguration& c, const ControlSocketOptions& o,
+                                   std::unique_ptr<ControlSocket>& out, ControlSocketSyscalls& calls,
+                                   SimulatedTransportIo* data_io) noexcept {
     if (c.server.ipv4 != loopback || c.server.port == 0 || (o.source && o.source->ipv4 != loopback && o.source->ipv4 != loopback_alias)) return Status::invalid_endpoint;
     if (c.synthetic_transport_io) return Status::unsupported_profile;
     if (!o.connect_timeout_ms || !o.work_per_step || o.work_per_step > 32 || !o.write_chunk || o.write_chunk > 1024) return Status::invalid_argument;
     try {
         auto owner=std::unique_ptr<ControlSocket>(new ControlSocket(c,o,calls));
-        const auto s=Session::create(c,owner->data_io_,owner->session_); if (s!=Status::ok) return s;
+        const auto s=Session::create(c,data_io?*data_io:static_cast<SimulatedTransportIo&>(owner->data_io_),owner->session_); if (s!=Status::ok) return s;
+        owner->external_data_=data_io!=nullptr;
         out=std::move(owner); return Status::ok;
     } catch (const std::bad_alloc&) { return Status::resource_exhausted; }
 }

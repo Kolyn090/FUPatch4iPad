@@ -1,5 +1,7 @@
 #include "pro_probe.hpp"
 #include "pdp_capture_fixture.hpp"
+#include "hall_probe_fixture.hpp"
+#include "hall_announce.hpp"
 #include "mhnet/room.hpp"
 #include "fake_transport.hpp"
 #include "loopback_control_fixture.hpp"
@@ -7,6 +9,8 @@
 #include <cerrno>
 #include <limits>
 #include <sstream>
+#include <functional>
+#include <unistd.h>
 using namespace mhnet;
 namespace {
 class Clock final : public probe::Runtime {
@@ -58,7 +62,9 @@ public:
         ++binds; bind_order=++order; bound_source=endpoint; return bind_error?SocketCall{-1,bind_error}:SocketCall{0,0};
     }
     SocketCall connect(int,TransportEndpoint) noexcept override { ++connects; connect_order=++order; return {-1,EINPROGRESS}; }
+    std::function<void()> on_poll{};
     SocketCall poll(int,bool read,bool write,SocketReady& out) noexcept override {
+        if(on_poll) on_poll();
         if(group && clock && clock->time>=joined_at+50 && !deferred && peers_after_bssid) { queue(join_peers); if(combined_removal) queue(test::disconnect_bytes()); deferred=true; }
         if(group && clock && clock->time>=joined_at+100 && !removed && remove_peer) { queue(test::disconnect_bytes()); removed=true; }
         if(group && clock && clock->time>=joined_at+100 && drop_after_join) dropped=true;
@@ -512,9 +518,273 @@ void pdp_diagnostic() {
     probe::Options legacy; legacy.execute=true; legacy.observe_ms=0;
     CHECK(probe::run(legacy,clock,io,out,&udp).exit_code==0 && !udp.opened && !udp.binds && !udp.receives);
 }
+
+probe::Options hall_options() {
+    auto o=shared_options(); o.source_ip=Ipv4Address{127,0,0,2}; o.pdp_port_offset=0; o.observe_ms=20;
+    o.hall_announce=o.experimental_hall=o.allow_hall_transmission=o.accept_unverified_hunter_fields=true;
+    o.product=std::string("ULUS10391"); o.response_ms=500; o.overall_ms=5000; return o;
+}
+const std::vector<std::string_view> hall_base{"--dry-run","--source-ip","127.0.0.2","--require-existing-group","--expect-peer-mac","02:4d:48:00:00:02",
+    "--expect-peer-ip","127.0.0.1","--pdp-port-offset","0","--hall-announce","--experimental-hall","--allow-hall-announce-transmission",
+    "--accept-unverified-zero-hunter-fields","--product","ULUS10391"};
+void hall_arguments() {
+    probe::Options parsed; std::string error;
+    CHECK(probe::parse(hall_base,parsed,error)==Status::ok && parsed.hall_announce && parsed.announce_copies==2);
+    { Server io; Clock clock; hall_test::ScriptedPeer udp; std::ostringstream out;
+      const auto r=probe::run(parsed,clock,io,out,nullptr,&udp);
+      CHECK(r.exit_code==0 && !io.opened && !udp.opened && !udp.binds);
+      const auto text=out.str();
+      CHECK(text.find("key=0x6201 native_bytes=242 psp_bytes=206 codec=ok round_trip=1")!=std::string::npos);
+      CHECK(text.find("key=0x6205 native_bytes=34 psp_bytes=24 codec=ok round_trip=1")!=std::string::npos);
+      CHECK(text.find("outbound_allowlist=0x6201x2,0x6205x1 status2_minidata=never")!=std::string::npos); }
+    // Every explicit opt-in is required; incomplete or conflicting configurations open nothing.
+    for(std::size_t drop:{std::size_t{1},std::size_t{3},std::size_t{4},std::size_t{6},std::size_t{8},std::size_t{10},std::size_t{11},std::size_t{12},std::size_t{13},std::size_t{14}}) {
+        std::vector<std::string_view> args;
+        for(std::size_t n=0;n<hall_base.size();++n) {
+            const bool valued=n==1||n==4||n==6||n==8||n==14;
+            if(n==drop) { if(valued) ++n; continue; }
+            args.push_back(hall_base[n]);
+        }
+        Server io; Clock clock; std::ostringstream out; CHECK(probe::command_line(args,clock,io,out)==2 && !io.opened);
+    }
+    for(const auto& extra:std::vector<std::vector<std::string_view>>{{"--pdp-receive"},{"--cycles","2"},{"--announce-copies","0"},{"--announce-copies","3"},
+        {"--response-ms","499"},{"--response-ms","10001"},{"--overall-ms","999"},{"--overall-ms","60001"},{"--overall-ms","3000"},
+        {"--hall-max-datagrams","0"},{"--hall-max-datagrams","1025"},{"--hall-name",""},{"--hall-name","NineChars"},{"--hall-name","Bad\x7f"}}) {
+        auto args=hall_base; args.insert(args.end(),extra.begin(),extra.end());
+        CHECK(probe::parse(args,parsed,error)!=Status::ok);
+    }
+    auto args=hall_base; args[15]="ULJM05500"; CHECK(probe::parse(args,parsed,error)==Status::unsupported_product);
+    args=hall_base; args[2]="127.0.0.1"; args[7]="192.168.1.2"; CHECK(probe::parse(args,parsed,error)!=Status::ok);
+    args=hall_base; args[9]="1"; CHECK(probe::parse(args,parsed,error)!=Status::ok);
+    // Hall options never apply to the existing modes, which stay receive-only.
+    for(const auto& stray:std::vector<std::vector<std::string_view>>{{"--experimental-hall"},{"--allow-hall-announce-transmission"},{"--accept-unverified-zero-hunter-fields"},
+        {"--product","ULUS10391"},{"--hall-name","X"},{"--announce-copies","1"},{"--response-ms","600"},{"--overall-ms","9000"},{"--hall-max-datagrams","5"}}) {
+        std::vector<std::string_view> legacy{"--dry-run"}; legacy.insert(legacy.end(),stray.begin(),stray.end());
+        CHECK(probe::parse(legacy,parsed,error)==Status::invalid_argument);
+    }
+    std::vector<std::string_view> offset_only{"--dry-run","--pdp-port-offset","0"}; CHECK(probe::parse(offset_only,parsed,error)!=Status::ok);
+    // The blocker is named explicitly when the hunter-field acknowledgement is missing.
+    args.clear(); for(const auto a:hall_base) if(a!="--accept-unverified-zero-hunter-fields") args.push_back(a);
+    CHECK(probe::parse(args,parsed,error)==Status::invalid_argument && error.find("participant record blocker")!=std::string::npos);
+}
+void hall_data_plane_isolation() {
+    // Default owners keep the fail-closed data plane; only an explicit data io exposes the Session.
+    Server io; std::unique_ptr<ControlSocket> owner; SessionConfiguration config; config.server={{127,0,0,1},27312};
+    config.local={{2,0x4d,0x48,0,0,1},{127,0,0,2},"MHNetProbe"}; config.room={kInitialProduct,RoomFamily::q,0};
+    CHECK(ControlSocket::create(config,{},owner,io)==Status::ok && owner->data_plane_session()==nullptr);
+    hall_test::ScriptedPeer udp; PdpSocketIo data(udp); std::unique_ptr<ControlSocket> explicit_owner;
+    CHECK(ControlSocket::create(config,{},explicit_owner,io,data)==Status::ok && explicit_owner->data_plane_session()!=nullptr);
+    explicit_owner.reset(); owner.reset(); CHECK(udp.opened==0 && io.opened==0);
+    // Existing shared and receive-only modes never construct a bridge or send UDP, even with a seam supplied.
+    for(bool capture:{false,true}) {
+        Server pro; Clock clock; pro.clock=&clock; pro.receive_chunk=4096; hall_test::ScriptedPeer peer; test::CaptureCalls rx; std::ostringstream out;
+        auto o=shared_options();
+        if(capture) { o.source_ip=Ipv4Address{127,0,0,2}; o.observe_ms=300; o.pdp_receive=true; o.pdp_port_offset=0; o.pdp_capture={4,1000,200}; }
+        const auto r=probe::run(o,clock,pro,out,&rx,&peer);
+        CHECK(r.exit_code==(capture?1:0) && peer.opened==0 && peer.sent.empty() && !r.cycles[0].hall.requested);
+        CHECK(out.str().find("data_plane=disabled")!=std::string::npos && out.str().find("hall ")==std::string::npos);
+    }
+}
+void hall_construction() {
+    TransportBytes native; CHECK(probe::build_hall_announcement({2,0x4d,0x48,0,0,1},"MHNet",native)==Status::ok);
+    CHECK(native.size()==probe::kNativeAnnounceBytes && native[3]==1 && native[30]==2 && native[33]==0xff);
+    probe::NativeLobbyView view; CHECK(probe::inspect_native_lobby(native,view)==Status::ok);
+    CHECK(view.key==0x6201 && view.transaction==1 && view.status==0 && view.repeat==2 && view.participant && view.descriptor_terminated && view.lobby_status==1);
+    CHECK(std::equal(kBroadcastAlias.begin(),kBroadcastAlias.end(),view.destination.begin()));
+    // Game-owned 0x00..0x70 zero; only the synthetic save ID, flag 0 and status 1 are set.
+    const std::size_t m=4+30+2+18+2; for(std::size_t n=0;n<0xBA;++n) {
+        const auto b=native[m+n];
+        if(n==0x73) CHECK(b==1); else if(n==0xB9) CHECK(b==1); else CHECK(b==0);
+    }
+    const PeerConfig local{{2,0x4d,0x48,0,0,1},{127,0,0,2},"MHNetProbe"}, remote{{2,0x4d,0x48,0,0,2},{192,168,1,2},"Expected"};
+    const auto a=probe::verify_hall_construction(local,remote,native,probe::kPspAnnounceBytes);
+    CHECK(a.status==Status::ok && a.psp_bytes==206 && a.round_trip);
+    TransportBytes departure; CHECK(probe::build_hall_departure(departure)==Status::ok && departure.size()==34);
+    const auto d=probe::verify_hall_construction(local,remote,departure,probe::kPspDepartureBytes); CHECK(d.status==Status::ok && d.psp_bytes==24 && d.round_trip);
+    for(const char* bad:{"","NineChars","\xc3\xa9","a\tb"}) { TransportBytes x; CHECK(probe::build_hall_announcement(local.mac,bad,x)!=Status::ok && x.empty()); }
+    TransportBytes x; CHECK(probe::build_hall_announcement({1,0,0,0,0,1},"MHNet",x)==Status::invalid_mac);
+    // A status-2 or nonzero-unknown record is not what the builder produces; tampering is caught by the codec.
+    auto tampered=native; tampered[m+0x80]=1; CHECK(probe::verify_hall_construction(local,remote,tampered,206).status!=Status::ok);
+    auto wrong_size=native; wrong_size.push_back(0); CHECK(probe::verify_hall_construction(local,remote,wrong_size,206).status!=Status::ok);
+    CHECK(probe::inspect_native_lobby(TransportBytes(10,0),view)==Status::truncated);
+}
+// Scenario-driven scripted run: PRO via Server, remote PSP via ScriptedPeer (synthetic fixtures).
+enum class Hall { accepted, hall_full, silent, wrong_recipient, unknown_source, unrelated, before, second_copy, peer_removed, invalidated,
+                  send_failure, cancelled, uncertain_close, two_peers, bind_failure, single_copy, budget, conflicting,
+                  peer_joins_before_send, peer_joins_in_response };
+struct HallRun { probe::Result result; std::string text; hall_test::ScriptedPeer udp; Server io; };
+void hall_run(Hall mode,HallRun& run) {
+    Clock clock; run.io.clock=&clock; run.io.receive_chunk=4096; auto o=hall_options();
+    const MacAddress local=o.mac; const TransportEndpoint peer{*o.expect_peer_ip,10000};
+    auto& udp=run.udp; unsigned announces=0; std::ostringstream out;
+    // Unexpected second peer arrives over PRO after the gate approved (before the physical send),
+    // or after the first local send (during the response window).
+    bool arrived=false;
+    if(mode==Hall::peer_joins_before_send || mode==Hall::peer_joins_in_response) run.io.on_poll=[&] {
+        const auto marker=mode==Hall::peer_joins_before_send?"hall tx accepted key=0x6201 copy=1":"hall tx result key=0x6201";
+        if(!arrived && out.str().find(marker)!=std::string::npos) {
+            auto other=test::peer_bytes(); other[134]=3; other[138]=3; run.io.queue(other); arrived=true;
+        }
+    };
+    if(mode==Hall::silent || mode==Hall::single_copy || mode==Hall::peer_joins_in_response || mode==Hall::peer_removed || mode==Hall::invalidated || mode==Hall::cancelled) o.response_ms=600;
+    if(mode==Hall::single_copy) o.announce_copies=1;
+    if(mode==Hall::budget) o.hall_max_datagrams=2;
+    if(mode==Hall::two_peers) { auto other=test::peer_bytes(); other[134]=3; other[138]=3; test::append(run.io.join_peers,other); }
+    if(mode==Hall::bind_failure) udp.bind_error=EADDRINUSE;
+    if(mode==Hall::send_failure) udp.send_error=EPERM;
+    if(mode==Hall::uncertain_close) udp.close_error=EINTR;
+    bool pre=false;
+    udp.before_receive=[&] {
+        if(mode==Hall::before && !pre && run.io.joins) { udp.inbound.push_back({peer,hall_test::synthetic_reply(local,0)}); pre=true; }
+        if(mode==Hall::budget && run.io.joins && udp.inbound.size()<2) udp.inbound.push_back({peer,hall_test::synthetic_presence()});
+    };
+    udp.on_send=[&](const TransportBytes& bytes) {
+        if(hall_test::key_of(bytes)!=0x6201) return;
+        ++announces;
+        if(announces==1) {
+            if(mode==Hall::peer_removed) { run.io.queue(test::disconnect_bytes()); return; }
+            if(mode==Hall::invalidated) { run.io.dropped=true; return; }
+            if(mode==Hall::cancelled) { clock.cancel_at=clock.time+60; return; }
+        }
+        switch(mode) {
+        case Hall::accepted: case Hall::uncertain_close: udp.inbound.push_back({peer,hall_test::synthetic_reply(local,0)}); break;
+        case Hall::conflicting: udp.inbound.push_back({peer,hall_test::synthetic_reply(local,0)}); udp.inbound.push_back({peer,hall_test::synthetic_reply(local,0x8072)}); break;
+        case Hall::hall_full: udp.inbound.push_back({peer,hall_test::synthetic_reply(local,0x8072)}); break;
+        case Hall::wrong_recipient: udp.inbound.push_back({peer,hall_test::synthetic_reply({2,0x4d,0x48,0,0,7},0)}); break;
+        case Hall::unknown_source: udp.inbound.push_back({{{192,168,1,9},10000},hall_test::synthetic_reply(local,0)}); break;
+        case Hall::unrelated: udp.inbound.push_back({peer,hall_test::synthetic_minidata()}); udp.inbound.push_back({peer,hall_test::synthetic_presence()}); break;
+        case Hall::second_copy: if(announces==2) udp.inbound.push_back({peer,hall_test::synthetic_reply(local,0)}); break;
+        default: break;
+        }
+    };
+    run.result=probe::run(o,clock,run.io,out,nullptr,&udp); run.text=out.str(); run.io.on_poll=nullptr;
+}
+void hall_scenarios() {
+    const auto announce=hall_test::expected_announcement(), departure=hall_test::expected_departure();
+    for(unsigned m=0;m<=static_cast<unsigned>(Hall::peer_joins_in_response);++m) {
+        const auto mode=static_cast<Hall>(m); HallRun run; hall_run(mode,run);
+        const auto& c=run.result.cycles[0]; const auto& h=c.hall; const auto& udp=run.udp;
+        const bool accepted=mode==Hall::accepted || mode==Hall::second_copy || mode==Hall::uncertain_close;
+        const int expected_exit=(mode==Hall::accepted || mode==Hall::second_copy)?0:(mode==Hall::cancelled?130:1);
+        if(run.result.exit_code!=expected_exit) std::cerr<<"hall scenario="<<m<<"\n"<<run.text;
+        CHECK(run.result.exit_code==expected_exit);
+        // Universal invariants: only allowlisted keys, exact bytes, one destination, bounded counts.
+        for(const auto& [remote,bytes]:udp.sent) {
+            CHECK(remote.port==10000 && remote.ipv4==Ipv4Address({192,168,1,2}));
+            const auto key=hall_test::key_of(bytes); CHECK(key==0x6201 || key==0x6205);
+            if(key==0x6201) CHECK(bytes==announce); else CHECK(bytes==departure);
+        }
+        CHECK(udp.count(0x6201)<=2 && udp.count(0x6205)<=1 && udp.count(0x6101)==0 && udp.count(0x6402)==0 && udp.count(0x6404)==0);
+        CHECK(udp.sent.size()==h.announce_sent+h.departure_sent && h.refused==0);
+        CHECK(udp.live==0 && udp.opened==udp.closes && run.io.opened==run.io.closes && !run.io.live && c.terminal==c.admitted);
+        CHECK(h.requested && h.construction_verified && h.native_bytes==242 && h.psp_bytes==206);
+        CHECK(run.text.find("hall_report.12_verdict verdict="+std::string(probe::verdict_name(h.verdict)))!=std::string::npos);
+        CHECK(run.text.find("hall_report.01_configuration")!=std::string::npos && run.text.find("hall_report.11_resources")!=std::string::npos);
+        // Departure exactly when an announcement may have reached the game and the transport is still valid.
+        const bool depart=h.announce_sent>0 && mode!=Hall::peer_removed && mode!=Hall::invalidated && mode!=Hall::cancelled && mode!=Hall::peer_joins_in_response;
+        CHECK(h.departure_attempted==depart && udp.count(0x6205)==(depart?1U:0U));
+        if(depart) CHECK(h.departure_status==Status::ok && h.departure_sent==1);
+        CHECK(h.response_verified==(accepted || mode==Hall::conflicting));
+        switch(mode) {
+        case Hall::accepted:
+            CHECK(h.verdict==probe::HallVerdict::accepted_response && h.announce_sent==1 && h.replies==1 && h.remote_lobby_status==2);
+            CHECK(c.left && c.cleanup_complete && c.shared_membership_verified && h.sockets.opened==2 && h.sockets.confirmed_closes==2);
+            CHECK(run.text.find("causal_proof=false")!=std::string::npos && run.text.find("hall_report.12_verdict verdict=accepted_response remote_acceptance=strong_evidence_not_causal_proof outbound_total=2 status2_minidata_sent=0")!=std::string::npos);
+            CHECK(run.io.leaves==1 && run.text.find("\"Peer\"")==std::string::npos); break;
+        case Hall::hall_full: CHECK(h.verdict==probe::HallVerdict::hall_full && h.hall_full_replies==1 && h.announce_sent==1 && c.left); break;
+        case Hall::silent: CHECK(h.verdict==probe::HallVerdict::no_response && h.announce_sent==2 && c.status==Status::timeout && c.left); break;
+        case Hall::wrong_recipient: CHECK(h.verdict==probe::HallVerdict::no_response && h.translation_rejected>=1 && h.replies==0); break;
+        case Hall::unknown_source: CHECK(h.verdict==probe::HallVerdict::no_response && h.bridge.rejected_source>=1 && h.replies==0); break;
+        case Hall::unrelated: CHECK(h.verdict==probe::HallVerdict::no_response && h.unrelated>=4 && h.replies==0); break;
+        case Hall::before: CHECK(h.verdict==probe::HallVerdict::no_response && h.pre_announcement==1 && h.replies==0); break;
+        case Hall::second_copy: CHECK(h.verdict==probe::HallVerdict::accepted_response && h.announce_sent==2 && h.response_latency_ms>=250); break;
+        case Hall::peer_removed: CHECK(h.verdict==probe::HallVerdict::peer_lost && h.departure_status==Status::not_found && c.expected_peer_removed); break;
+        case Hall::invalidated: CHECK(h.verdict==probe::HallVerdict::session_invalidated && !h.departure_attempted && h.departure_status==Status::stale_generation && h.sockets.live==0); break;
+        case Hall::send_failure: CHECK(h.verdict==probe::HallVerdict::send_failed && h.announce_failed==1 && h.announce_sent==0 && udp.sent.empty() && c.left); break;
+        case Hall::cancelled: CHECK(h.verdict==probe::HallVerdict::cancelled && h.departure_status==Status::cancelled && c.status==Status::cancelled); break;
+        case Hall::uncertain_close: CHECK(h.verdict==probe::HallVerdict::accepted_response && !c.cleanup_complete && h.bridge_state==PdpBridgeState::closure_uncertain && h.sockets.uncertain_closes>0 && c.left); break;
+        case Hall::two_peers: CHECK(h.verdict==probe::HallVerdict::aborted_before_transmission && udp.sent.empty() && c.status==Status::identity_conflict && c.left); break;
+        case Hall::bind_failure: CHECK(h.verdict==probe::HallVerdict::aborted_before_transmission && udp.sent.empty() && !h.bridge_opened && c.left); break;
+        case Hall::single_copy: CHECK(h.verdict==probe::HallVerdict::no_response && h.announce_sent==1); break;
+        case Hall::budget: CHECK(h.verdict==probe::HallVerdict::aborted_before_transmission && c.status==Status::resource_exhausted && udp.sent.empty()); break;
+        case Hall::conflicting: CHECK(h.verdict==probe::HallVerdict::failed && h.hall_full_replies==1); break;
+        case Hall::peer_joins_before_send:
+            CHECK(h.verdict==probe::HallVerdict::membership_changed && h.membership_change==probe::HallMembershipChange::before_announcement);
+            CHECK(udp.sent.empty() && h.announce_submitted==1 && h.announce_sent==0 && h.cancelled_pending==1 && !h.departure_attempted && c.left);
+            CHECK(run.text.find("membership_change=before_announcement reason=unexpected_peer_present active_remote_peers=2 cancelled_pending=1")!=std::string::npos); break;
+        case Hall::peer_joins_in_response:
+            CHECK(h.verdict==probe::HallVerdict::membership_changed && h.membership_change==probe::HallMembershipChange::after_announcement);
+            CHECK(udp.count(0x6201)==1 && udp.count(0x6205)==0 && h.announce_sent==1 && h.departure_status==Status::identity_conflict && c.left);
+            CHECK(run.text.find("membership_change=after_announcement")!=std::string::npos); break;
+        }
+    }
+}
+
+// SYNTHETIC hunter template: invented values in the observed structural form (not captured data).
+TransportBytes synthetic_template() {
+    TransportBytes t(probe::kHunterTemplateBytes,0);
+    for(std::size_t slot=0;slot<5;++slot) { t[5+4*slot+1]=t[5+4*slot+2]=t[5+4*slot+3]=0xff; }
+    t[0x1C]=0x11; t[0x1D]=0x22; t[0x1E]=0x33; t[0x20]=0x44; t[0x21]=0x55; t[0x6E]=7; return t;
+}
+std::string write_temp(const TransportBytes& bytes) {
+    char name[]="/tmp/mhnet-hunter-template-XXXXXX"; const int fd=::mkstemp(name); CHECK(fd>=0);
+    if(!bytes.empty()) CHECK(::write(fd,bytes.data(),bytes.size())==static_cast<ssize_t>(bytes.size()));
+    CHECK(::close(fd)==0); return name;
+}
+void hall_template() {
+    const auto t=synthetic_template(); probe::HunterTemplateSummary summary;
+    CHECK(probe::validate_hunter_template(t,summary)==Status::ok && summary.empty_armor_slots==5 && summary.nonzero==21);
+    auto bad=t; bad.pop_back(); CHECK(probe::validate_hunter_template(bad,summary)==Status::invalid_length);
+    bad=t; bad.push_back(0); CHECK(probe::validate_hunter_template(bad,summary)==Status::invalid_length);
+    bad=t; bad[0x1A]=1; CHECK(probe::validate_hunter_template(bad,summary)==Status::malformed_record);
+    CHECK(probe::validate_hunter_template(TransportBytes(probe::kHunterTemplateBytes,0),summary)==Status::invalid_argument);
+    bad=t; bad[5]=1; CHECK(probe::validate_hunter_template(bad,summary)==Status::ok && summary.empty_armor_slots==4);
+    // Builder copies only 0x00..0x70; name, save ID, status, headers stay synthetic.
+    const MacAddress mac{2,0x4d,0x48,0xa1,0xb2,0xc3}; TransportBytes native;
+    CHECK(probe::build_hall_announcement(mac,"MHNet",native,&t)==Status::ok);
+    const std::size_t m=4+30+2+18+2;
+    CHECK(std::equal(t.begin(),t.end(),native.begin()+static_cast<std::ptrdiff_t>(m)));
+    CHECK(native[m+0x71]==0xa1 && native[m+0x72]==0xb2 && native[m+0x73]==0xc3 && native[m+0x74]==0 && native[m+0xB9]==1 && native[m+0xB8]==0);
+    TransportBytes plain; CHECK(probe::build_hall_announcement(mac,"MHNet",plain)==Status::ok);
+    for(std::size_t n=0;n<native.size();++n) if(n<m || n>=m+probe::kHunterTemplateBytes) CHECK(native[n]==plain[n]);
+    bad=t; bad[0x19]=9; TransportBytes x; CHECK(probe::build_hall_announcement(mac,"MHNet",x,&bad)!=Status::ok && x.empty());
+    const PeerConfig local{mac,{127,0,0,2},"MHNetProbe"}, remote{{2,0x4d,0x48,0,0,2},{192,168,1,2},"Expected"};
+    const auto v=probe::verify_hall_construction(local,remote,native,probe::kPspAnnounceBytes); CHECK(v.status==Status::ok && v.round_trip);
+    // Local file loading: exact size only, bounded read.
+    TransportBytes loaded; std::string error;
+    const auto good=write_temp(t), shorter=write_temp(TransportBytes(112,1)), longer=write_temp(TransportBytes(200,1)), empty=write_temp({});
+    CHECK(probe::load_hunter_template(good,loaded,summary,error)==Status::ok && loaded==t);
+    CHECK(probe::load_hunter_template(shorter,loaded,summary,error)==Status::invalid_length);
+    CHECK(probe::load_hunter_template(longer,loaded,summary,error)==Status::invalid_length);
+    CHECK(probe::load_hunter_template(empty,loaded,summary,error)==Status::invalid_length);
+    CHECK(probe::load_hunter_template("/nonexistent/mhnet-template.bin",loaded,summary,error)==Status::not_found);
+    // Options: exactly one of template / zero acknowledgement; template only in hall mode.
+    probe::Options parsed; std::vector<std::string_view> args;
+    for(const auto a:hall_base) if(a!="--accept-unverified-zero-hunter-fields") args.push_back(a);
+    auto with=args; with.push_back("--hunter-template"); with.push_back(good); CHECK(probe::parse(with,parsed,error)==Status::ok && parsed.hunter_template);
+    auto both=hall_base; both.push_back("--hunter-template"); both.push_back(good); CHECK(probe::parse(both,parsed,error)==Status::invalid_argument);
+    std::vector<std::string_view> stray{"--dry-run","--hunter-template",good}; CHECK(probe::parse(stray,parsed,error)==Status::invalid_argument);
+    { Server io; Clock clock; hall_test::ScriptedPeer udp; std::ostringstream out; auto o=hall_options(); o.accept_unverified_hunter_fields=false; o.dry_run=true; o.execute=false;
+      o.hunter_template=longer; CHECK(probe::run(o,clock,io,out,nullptr,&udp).exit_code==1 && !io.opened && !udp.opened && out.str().find("hunter template rejected")!=std::string::npos);
+      o.hunter_template=good; std::ostringstream ok; CHECK(probe::run(o,clock,io,ok,nullptr,&udp).exit_code==0 && !io.opened && !udp.opened);
+      CHECK(ok.str().find("game_fields_0x00_0x70=template(bytes=113,nonzero=21,empty_armor_slots=5/5)")!=std::string::npos); }
+    // End to end: the transmitted PSP announcement differs from the zero form only in 0x00..0x70.
+    { Server io; Clock clock; io.clock=&clock; io.receive_chunk=4096; hall_test::ScriptedPeer udp; std::ostringstream out;
+      auto o=hall_options(); o.accept_unverified_hunter_fields=false; o.hunter_template=good;
+      udp.on_send=[&](const TransportBytes& b) { if(hall_test::key_of(b)==0x6201) udp.inbound.push_back({{*o.expect_peer_ip,10000},hall_test::synthetic_reply(o.mac,0)}); };
+      const auto r=probe::run(o,clock,io,out,nullptr,&udp); const auto& h=r.cycles[0].hall;
+      if(r.exit_code) std::cerr<<out.str();
+      CHECK(r.exit_code==0 && h.verdict==probe::HallVerdict::accepted_response && h.hunter_template && h.template_empty_armor_slots==5);
+      CHECK(udp.count(0x6201)==1 && udp.count(0x6205)==1 && udp.sent.size()==2 && !udp.live);
+      auto expected=hall_test::expected_announcement(); std::copy(t.begin(),t.end(),expected.begin()+46);
+      CHECK(udp.sent[0].second==expected && udp.sent[1].second==hall_test::expected_departure());
+      CHECK(out.str().find("hall_report.01_configuration verified=true opt_ins=execute,hall_announce,experimental_hall,allow_hall_announce_transmission,hunter_template")!=std::string::npos); }
+    for(const auto& f:{good,shorter,longer,empty}) CHECK(::unlink(f.c_str())==0);
+}
 void suite() {
     validation(); progression(); optional_observation_and_errors(); failures(); explicit_source_binding(); reconnect_delay();
     shared_arguments(); shared_group_guards(); shared_success(); shared_failures(); shared_boundary_failures(); shared_epoch_predicate(); pdp_diagnostic();
+    hall_arguments(); hall_data_plane_isolation(); hall_construction(); hall_scenarios(); hall_template();
     CHECK(opened_total==close_total && live_total==0 && duplicate_total==0);
     std::cout<<"Probe scripted descriptors: "<<opened_total<<" opened, "<<close_total<<" close calls, "<<live_total<<" live, "<<duplicate_total<<" duplicate closes\n";
 }

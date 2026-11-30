@@ -248,3 +248,32 @@ Added by the review refinements:
 - a generation change through leave.
 
 **What the loopback test covers:** real PSP → native receive and translation, gameplay drop on 20001, native → PSP translation and real transmission, unsupported inbound rejection, and confirmed cleanup. It exits 77 (skip) when loopback binding is unavailable, for example in a restricted sandbox or when port 10000 is held by another process. The bridge was not re-run against the gitignored real corpora, because it calls the same codec entry points already validated in Stage 4B.5.
+
+## Stage 4B.6.1 active hall diagnostic coverage
+
+**VERIFIED on this macOS host:** 19/19 CTest entries pass in both the normal and ASan+UBSan (Debug) builds, with no compiler warnings and no sanitizer reports. Earlier suite counts are unchanged except `mhnet.pro_probe`.
+
+| Suite | Kind | Result |
+|---|---|---|
+| `mhnet.pro_probe` | **Scripted ControlSocket and PDP syscall seams, no OS sockets**; SYNTHETIC peer fixtures (`tests/hall_probe_fixture.hpp`) | 1,666 checks (was 811) |
+| `mhnet.hall_probe_loopback` (new) | **Actual TCP and UDP sockets**: fake PRO listener on 127.0.0.1 (ephemeral), bridge on 127.0.0.2:10000/20001, scripted PSP endpoint on 127.0.0.1:10000 | Passes (≈130 checks; varies with poll iterations); `accepted_response`, 1 announcement + 1 departure byte-exact, UDP 2/2 and TCP 1/1 confirmed closes, also under sanitizers. Skip code 77 if binding is unavailable |
+
+**What the scripted suite adds:**
+- every required opt-in, incomplete and invalid configurations, conflicts with receive-only capture, and stray hall options in other modes;
+- the participant-record blocker message;
+- data-plane isolation: the default `ControlSocket` exposes no Session, and the legacy, shared and `--pdp-receive` modes open no bridge socket and send no UDP;
+- construction: exact field values, codec translation 242→206 and 34→24, PSP→native round trip, tampered and invalid inputs;
+- hunter-data template (synthetic, invented values): length, builder gap, all-zero rejection, empty-armor-slot count, bounded file loading, mutual exclusion with the zero acknowledgement, copying of 0x00–0x70 only, and an end-to-end run whose transmitted announcement differs from the zero form only in 0x00–0x70;
+- continuous one-expected-peer restriction: an unexpected peer arriving after gate approval but before the physical send (pending announcement cancelled, nothing sent, `membership_change=before_announcement`), and during the response window (no departure, `after_announcement`);
+- 20 end-to-end scenarios: accepted, hall full, silence with two copies 250 ms apart, wrong recipient, unknown source, unrelated traffic, reply before announcement, acceptance after copy 2, peer removal after transmission, session invalidation, send failure, cancellation, uncertain UDP close, two peers (gate abort), bind failure, single-copy mode, receive-budget exhaustion, conflicting statuses.
+
+**Invariants asserted in every scenario:**
+- only 0x6201 and 0x6205 leave, each byte-identical to an independently built PSP datagram, to the expected peer's IPv4:10000;
+- at most 2 announcements and 1 departure; never 0x6101, 0x6402 or 0x6404;
+- departure exactly when an announcement may have reached the game and the transport is still valid;
+- all UDP and TCP descriptors closed and terminal counts reconciled;
+- the report verdict printed.
+
+`multiplayer/tools/test_extract_hunter_template.py` (Python `unittest`, 7 cases) checks that template output stays inside the real `multiplayer/local/`: parent traversal, outside paths, the root itself, a symlinked directory, symlinked files and dangling links are rejected.
+
+These are synthetic and isolated results. Game acceptance of the announcement is not established.

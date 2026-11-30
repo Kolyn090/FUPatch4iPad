@@ -1,4 +1,5 @@
 #include "pro_probe.hpp"
+#include "hall_announce.hpp"
 #include "mhnet/room.hpp"
 #include "mhnet/identity.hpp"
 #include <algorithm>
@@ -16,6 +17,14 @@ const char* status_name(Status s) noexcept {
         "malformed_record","unsupported_schema","missing_membership","truncated","too_large","unsupported_opcode","stale_operation",
         "timeout","transport_failure","cancelled","would_block","pending","too_small","refused","disconnected","unsupported_profile","empty_datagram"};
     const auto n=static_cast<std::size_t>(s); return n<std::size(names)?names[n]:"unknown_status";
+}
+const char* verdict_name(HallVerdict v) noexcept {
+    static constexpr const char* names[]{"not_run","accepted_response","hall_full","no_response","aborted_before_transmission",
+        "send_failed","peer_lost","session_invalidated","cancelled","failed","membership_changed"};
+    const auto n=static_cast<std::size_t>(v); return n<std::size(names)?names[n]:"unknown_verdict";
+}
+const char* membership_change_name(HallMembershipChange c) noexcept {
+    return c==HallMembershipChange::before_announcement?"before_announcement":c==HallMembershipChange::after_announcement?"after_announcement":"none";
 }
 namespace {
 bool pressure(Status s) { return s==Status::capacity_reached || s==Status::resource_exhausted; }
@@ -64,7 +73,8 @@ std::string group_text(const GroupName& group) { return safe_text(std::string(gr
 SessionConfiguration configuration(const Options& o) {
     SessionConfiguration c; c.server=o.server; c.local={o.mac,o.source_ip.value_or(Ipv4Address{127,0,0,1}),o.nickname}; c.room=o.room;
     c.control.login_timeout_ms=c.control.write_timeout_ms=c.control.scan_timeout_ms=c.control.join_timeout_ms=o.timeout_ms;
-    return c; // synthetic_transport_io stays false; ControlSocket owns the fail-closed data plane.
+    c.experimental_hall=o.hall_announce; // Explicit Stage 4B.6.1 opt-in; codec gate only, never inferred.
+    return c; // synthetic_transport_io stays false; ControlSocket owns the data plane (fail-closed unless hall mode).
 }
 void effective(const Options& o,Runtime& runtime,std::ostream& out) {
     GroupName group{}; format_room(o.room,group);
@@ -75,7 +85,14 @@ void effective(const Options& o,Runtime& runtime,std::ostream& out) {
        <<" expect_peer_mac="<<(o.expect_peer_mac?hex(*o.expect_peer_mac):"none")<<" expect_peer_ip="<<(o.expect_peer_ip?ipv4_text(*o.expect_peer_ip):"none")
        <<" pdp_receive="<<o.pdp_receive<<" pdp_port_offset="<<(o.pdp_port_offset?std::to_string(*o.pdp_port_offset):"unconfirmed")
        <<" pdp_packet_limit="<<o.pdp_capture.packets<<" pdp_byte_limit="<<o.pdp_capture.bytes<<" pdp_capture_ms="<<o.pdp_capture.duration_ms
-       <<" cycles="<<o.cycles<<" reconnect_delay_ms="<<o.reconnect_delay_ms<<" data_plane=disabled game_synchronization_unavailable=true\n";
+       <<" cycles="<<o.cycles<<" reconnect_delay_ms="<<o.reconnect_delay_ms;
+    if(!o.hall_announce) { out<<" data_plane=disabled game_synchronization_unavailable=true\n"; return; }
+    out<<" data_plane=pdp_bridge_hall_diagnostic pdp_bind="<<(o.source_ip?ipv4_text(*o.source_ip):"none")<<":10000+20001"
+       <<" experimental_hall="<<o.experimental_hall<<" allow_hall_announce_transmission="<<o.allow_hall_transmission
+       <<" accept_unverified_zero_hunter_fields="<<o.accept_unverified_hunter_fields<<" hunter_template="<<(o.hunter_template?"local_file":"none")<<" product="<<safe_text(o.product.value_or("none"))
+       <<" hall_name=\""<<safe_text(o.hall_name)<<"\" announce_copies="<<o.announce_copies<<" response_ms="<<o.response_ms
+       <<" overall_ms="<<o.overall_ms<<" hall_max_datagrams="<<o.hall_max_datagrams
+       <<" outbound_allowlist=0x6201x"<<o.announce_copies<<",0x6205x1 status2_minidata=never game_synchronization_unavailable=true\n";
 }
 }
 bool expected_peer_active(const Options& options,const SessionSnapshot& s,ControlSocketView owner,PeerEpoch epoch) noexcept {
@@ -116,8 +133,35 @@ Status validate(const Options& o,std::string& error) {
             error="PDP receive requires shared verification, source 127.0.0.2, explicitly confirmed --pdp-port-offset 0, one cycle, packets 1..256, bytes 1..1048576 and capture 100..30000ms <= observe-ms";
             return Status::invalid_argument;
         }
-    } else if(o.pdp_port_offset || o.pdp_capture.packets!=16 || o.pdp_capture.bytes!=65536 || o.pdp_capture.duration_ms!=2000) {
+    } else if((o.pdp_port_offset && !o.hall_announce) || o.pdp_capture.packets!=16 || o.pdp_capture.bytes!=65536 || o.pdp_capture.duration_ms!=2000) {
         error="PDP options require --pdp-receive"; return Status::invalid_argument;
+    }
+    const bool hall_option=o.experimental_hall || o.allow_hall_transmission || o.accept_unverified_hunter_fields || o.product || o.hunter_template ||
+        o.hall_name!="MHNet" || o.announce_copies!=2 || o.response_ms!=3000 || o.overall_ms!=30000 || o.hall_max_datagrams!=128;
+    if(!o.hall_announce && hall_option) { error="hall diagnostic options require --hall-announce"; return Status::invalid_argument; }
+    if(o.hall_announce) {
+        if(!shared || o.pdp_receive || o.source_ip!=std::optional<Ipv4Address>{Ipv4Address{127,0,0,2}} || !o.pdp_port_offset || *o.pdp_port_offset!=0 || o.cycles!=1) {
+            error="--hall-announce requires shared verification, explicit --source-ip 127.0.0.2 (exact PDP bind), --pdp-port-offset 0, one cycle and no --pdp-receive";
+            return Status::invalid_argument;
+        }
+        if(!o.experimental_hall) { error="--hall-announce requires explicit --experimental-hall"; return Status::invalid_argument; }
+        if(!o.allow_hall_transmission) { error="--hall-announce requires explicit --allow-hall-announce-transmission"; return Status::invalid_argument; }
+        if(o.hunter_template && o.accept_unverified_hunter_fields) {
+            error="choose exactly one of --hunter-template and --accept-unverified-zero-hunter-fields"; return Status::invalid_argument;
+        }
+        if(!o.hunter_template && !o.accept_unverified_hunter_fields) {
+            error="participant record blocker: game-owned minidata 0x00..0x70 needs --hunter-template <local 113-byte file> "
+                  "or the explicit --accept-unverified-zero-hunter-fields (see STAGE4B_HALL_DIAGNOSTIC.md)";
+            return Status::invalid_argument;
+        }
+        if(o.hunter_template && o.hunter_template->empty()) { error="--hunter-template requires a path"; return Status::invalid_argument; }
+        if(!o.product || *o.product!="ULUS10391") { error="--hall-announce requires explicit --product ULUS10391"; return Status::unsupported_product; }
+        if(!valid_hall_name(o.hall_name)) { error="hall name must be 1..8 printable ASCII characters"; return Status::invalid_nickname; }
+        if(o.announce_copies<1 || o.announce_copies>kMaxAnnounceCopies || o.response_ms<500 || o.response_ms>10000 ||
+           o.overall_ms<1000 || o.overall_ms>60000 || o.overall_ms<=o.observe_ms+o.response_ms || !o.hall_max_datagrams || o.hall_max_datagrams>1024) {
+            error="announce copies 1..2, response 500..10000ms, overall 1000..60000ms > observe+response, datagrams 1..1024";
+            return Status::invalid_argument;
+        }
     }
     ProBytes ignored; auto status=encode_pro_login(o.mac,o.nickname,kInitialProduct,ignored);
     if(status!=Status::ok) { error="invalid synthetic MAC or printable ASCII nickname (1..127 bytes)"; return status; }
@@ -134,7 +178,12 @@ Status parse(const std::vector<std::string_view>& args,Options& out,std::string&
         if(key=="--execute") { o.execute=true; continue; }
         if(key=="--pdp-receive") { o.pdp_receive=true; continue; }
         if(key=="--require-existing-group") { o.require_existing_group=true; continue; }
-        if(key!="--pdp-port-offset" && key!="--pdp-max-packets" && key!="--pdp-max-bytes" && key!="--pdp-capture-ms" && key!="--expect-peer-mac" && key!="--expect-peer-ip" && key!="--reconnect-delay-ms" && key!="--source-ip" && key!="--server" && key!="--port" && key!="--mac" && key!="--nickname" && key!="--room-family" && key!="--room-index" && key!="--timeout-ms" && key!="--observe-ms" && key!="--cleanup-ms" && key!="--cycles") {
+        if(key=="--hall-announce") { o.hall_announce=true; continue; }
+        if(key=="--experimental-hall") { o.experimental_hall=true; continue; }
+        if(key=="--allow-hall-announce-transmission") { o.allow_hall_transmission=true; continue; }
+        if(key=="--accept-unverified-zero-hunter-fields") { o.accept_unverified_hunter_fields=true; continue; }
+        if(key!="--pdp-port-offset" && key!="--pdp-max-packets" && key!="--pdp-max-bytes" && key!="--pdp-capture-ms" && key!="--expect-peer-mac" && key!="--expect-peer-ip" && key!="--reconnect-delay-ms" && key!="--source-ip" && key!="--server" && key!="--port" && key!="--mac" && key!="--nickname" && key!="--room-family" && key!="--room-index" && key!="--timeout-ms" && key!="--observe-ms" && key!="--cleanup-ms" && key!="--cycles" &&
+           key!="--product" && key!="--hall-name" && key!="--announce-copies" && key!="--response-ms" && key!="--overall-ms" && key!="--hall-max-datagrams" && key!="--hunter-template") {
             error="unknown option: "+std::string(key); return Status::invalid_argument;
         }
         if(++n==args.size()) { error="missing value: "+std::string(key); return Status::invalid_argument; }
@@ -149,6 +198,9 @@ Status parse(const std::vector<std::string_view>& args,Options& out,std::string&
         else if(key=="--expect-peer-ip") { Ipv4Address ip{}; if(!ipv4_address(value,ip)) { error="expected IP requires canonical numeric unicast IPv4"; return Status::invalid_endpoint; } o.expect_peer_ip=ip; }
         else if(key=="--mac") { if(!mac_address(value,o.mac)) { error="MAC format is six colon-separated hexadecimal bytes"; return Status::invalid_mac; } }
         else if(key=="--nickname") o.nickname=std::string(value);
+        else if(key=="--product") o.product=std::string(value);
+        else if(key=="--hall-name") o.hall_name=std::string(value);
+        else if(key=="--hunter-template") o.hunter_template=std::string(value);
         else if(key=="--room-family") {
             if(value=="Q") o.room.family=RoomFamily::q; else if(value=="A") o.room.family=RoomFamily::a;
             else { error="room family must be Q or A"; return Status::invalid_room; }
@@ -162,6 +214,10 @@ Status parse(const std::vector<std::string_view>& args,Options& out,std::string&
             else if(key=="--room-index") { if(integer>23) { error="room index must be 0..23"; return Status::invalid_room; } o.room.index=static_cast<std::uint32_t>(integer); }
             else if(key=="--cycles") { if(integer<1 || integer>2) { error="cycles must be 1 or 2"; return Status::invalid_argument; } o.cycles=static_cast<unsigned>(integer); }
             else if(key=="--timeout-ms") o.timeout_ms=integer;
+            else if(key=="--announce-copies") { if(integer<1 || integer>kMaxAnnounceCopies) { error="announce copies must be 1 or 2"; return Status::invalid_argument; } o.announce_copies=static_cast<unsigned>(integer); }
+            else if(key=="--response-ms") o.response_ms=integer;
+            else if(key=="--overall-ms") o.overall_ms=integer;
+            else if(key=="--hall-max-datagrams") { if(integer>1024) { error="hall datagram budget must be 1..1024"; return Status::invalid_argument; } o.hall_max_datagrams=static_cast<std::size_t>(integer); }
             else if(key=="--observe-ms") o.observe_ms=integer;
             else if(key=="--reconnect-delay-ms") o.reconnect_delay_ms=integer;
             else o.cleanup_ms=integer;
@@ -184,19 +240,29 @@ void help(std::ostream& out) {
        <<"Shared mode requires positive --observe-ms; expected peer must be active at the final observation.\n"
        <<"timeout: 100..60000ms; observe: 0..30000ms; cleanup: 100..5000ms; cycles: 1 or 2.\n"
        <<"Defaults are proposed experiment values. Actual execution requires authorization for an identified owned local server.\n"
-       <<"No DNS, non-loopback destinations, UDP sends, PTP, game synchronization or inferred LOGIN/PING/leave ACKs.\n";
+       <<"Active hall diagnostic (Stage 4B.6.1; separately authorized live use only):\n"
+       <<"--hall-announce --experimental-hall --allow-hall-announce-transmission\n"
+       <<"--hunter-template FILE (local gitignored 113-byte minidata 0x00..0x70) | --accept-unverified-zero-hunter-fields\n"
+       <<"--product ULUS10391 --hall-name MHNet --announce-copies 2 --response-ms 3000 --overall-ms 30000 --hall-max-datagrams 128\n"
+       <<"Requires shared mode, --source-ip 127.0.0.2, --pdp-port-offset 0 and one cycle. Sends at most 2 x 0x6201 and 1 x 0x6205.\n"
+       <<"No DNS, non-loopback destinations, PTP, game synchronization or inferred LOGIN/PING/leave ACKs; UDP sends only in hall mode.\n";
 }
 namespace {
 class Driver {
 public:
-    Driver(ControlSocket& owner,Runtime& rt,std::ostream& out,const Options& options,CycleResult& result,std::optional<TransportTime> previous_close={},PdpCaptureSyscalls* pdp_calls=nullptr)
-        : owner_(owner),rt_(rt),out_(out),options_(options),result_(result),last_now_(rt.now()),previous_close_(previous_close) { if(options.pdp_receive) pdp_.emplace(pdp_calls?*pdp_calls:posix_pdp_capture_syscalls(),out,options.pdp_capture); }
+    Driver(ControlSocket& owner,Runtime& rt,std::ostream& out,const Options& options,CycleResult& result,std::optional<TransportTime> previous_close={},PdpCaptureSyscalls* pdp_calls=nullptr,
+           Session* data_session=nullptr,PdpSocketIo* data_io=nullptr,const TransportBytes* announce=nullptr,const TransportBytes* departure=nullptr)
+        : owner_(owner),rt_(rt),out_(out),options_(options),result_(result),last_now_(rt.now()),previous_close_(previous_close),
+          data_session_(data_session),data_io_(data_io),announce_(announce),departure_(departure) {
+        if(options.pdp_receive) pdp_.emplace(pdp_calls?*pdp_calls:posix_pdp_capture_syscalls(),out,options.pdp_capture);
+        encode_unicast(options.mac,local_alias_);
+    }
     void fail(Status status,int error=0) {
         if(result_.status==Status::ok) { result_.status=status; result_.error=error; log("failure status="+std::string(status_name(status))+" errno="+std::to_string(error)); }
     }
     bool cycle() {
         if(rt_.cancelled()) { fail(Status::cancelled); return false; }
-        const auto attempt=rt_.now();
+        const auto attempt=rt_.now(); cycle_start_=attempt;
         if(previous_close_) {
             if(attempt<*previous_close_) { fail(Status::invalid_argument); return false; }
             log("reconnect requested_delay_ms="+std::to_string(options_.reconnect_delay_ms)+" actual_inter_cycle_ms="+std::to_string(attempt-*previous_close_)+" local_close_observed_ms="+std::to_string(*previous_close_)+" connect_attempt_ms="+std::to_string(attempt));
@@ -238,11 +304,15 @@ public:
             update_expected(snapshot);
             if(!await("expected remote peer",[&] { return result_.expected_peer_active; })) return verification_failed();
         }
-        phase_="heartbeat"; const auto begin=rt_.now();
-        if(!await("heartbeat",[&] {
-            return rt_.now()-begin>=options_.observe_ms &&
-                   (options_.observe_ms<ProControlOptions{}.heartbeat_ms || result_.heartbeats>0);
-        },options_.observe_ms+options_.timeout_ms)) return options_.require_existing_group?verification_failed():false;
+        if(options_.hall_announce) {
+            if(!hall_cycle()) return hall_failed();
+        } else {
+            phase_="heartbeat"; const auto begin=rt_.now();
+            if(!await("heartbeat",[&] {
+                return rt_.now()-begin>=options_.observe_ms &&
+                       (options_.observe_ms<ProControlOptions{}.heartbeat_ms || result_.heartbeats>0);
+            },options_.observe_ms+options_.timeout_ms)) return options_.require_existing_group?verification_failed():false;
+        }
         // Settle a physically accepted PING receipt before replacing queued heartbeats with leave.
         if(!await("receipt settlement",[&] { return !owner_.view().receipt_pending; })) return options_.require_existing_group?verification_failed():false;
         if((options_.require_existing_group && !tick(false)) || !copy(snapshot)) return options_.require_existing_group?verification_failed():false;
@@ -301,6 +371,254 @@ public:
         for(const auto& d:entries) out_<<'['<<d.now<<"ms] owner action="<<static_cast<unsigned>(d.action)<<" status="<<status_name(d.status)<<" errno="<<d.error<<" bytes="<<d.bytes<<" incarnation="<<d.token.incarnation<<'\n';
     }
 private:
+    // ---- Stage 4B.6.1 bounded active hall diagnostic ------------------------------------------
+    bool hall_cycle() {
+        hall().requested=true; phase_="hall_open";
+        if(!data_session_ || !data_io_ || !announce_ || !departure_) { fail(Status::invalid_state); return false; }
+        PdpBridgeOptions bridge_options; bridge_options.experimental_hall=true;
+        bridge_.emplace(*data_session_,*data_io_,bridge_options);
+        const auto opened=bridge_->open(); record_bridge();
+        if(opened!=Status::ok) {
+            log("hall bridge open failed status="+std::string(status_name(opened))+" errno="+std::to_string(hall().sockets.last_error)+" announcement_not_sent=true");
+            fail(opened,hall().sockets.last_error); return false;
+        }
+        hall().bridge_opened=true;
+        log("hall bridge open lobby="+ipv4_text(*options_.source_ip)+":10000 gameplay="+ipv4_text(*options_.source_ip)+":20001 experimental_hall=true port_offset=0 direct_pdp=true");
+        // Receive-only verification window: membership must stay current; translated traffic is summarized.
+        phase_="hall_verify"; const auto begin=rt_.now();
+        if(!await("hall pre-announcement verification",[&] {
+            if(!hall_current()) return false;
+            return rt_.now()-begin>=options_.observe_ms;
+        },options_.observe_ms+options_.timeout_ms)) return false;
+        // Drain datagrams already buffered so none of them is read after the announcement is sent.
+        if(!hall_settle()) return false;
+        if(!hall_gate()) return false;
+        phase_="hall_announce";
+        if(!submit(kHallAnnounceKey)) return false;
+        if(!await("announcement local send",[&] { return hall_current() && announce_done_>=1; })) return false;
+        if(!announce_ok_) { hall().verdict=HallVerdict::send_failed; fail(Status::transport_failure); return false; }
+        // Response window from the first local send completion. Copy 2 (same bytes, prefix and
+        // transaction) is sent only if no verified 0x6202 arrived within the resubmission interval.
+        phase_="hall_response";
+        if(!await("0x6202 response",[&] {
+            if(!hall_current()) return false;
+            if(hall().response_verified || hall_full_seen_) return announce_done_==hall().announce_submitted;
+            if(hall().announce_submitted<options_.announce_copies && rt_.now()-first_sent_>=kAnnounceRepeatIntervalMs &&
+               announce_done_==hall().announce_submitted) {
+                if(!submit(kHallAnnounceKey)) return false;
+            }
+            return false;
+        },options_.response_ms)) {
+            if(result_.status==Status::timeout && !hall_overall_expired_ && !hall_peer_lost_) hall().verdict=HallVerdict::no_response;
+            return false;
+        }
+        if(hall().response_verified && hall_full_seen_) { hall().verdict=HallVerdict::failed; log("conflicting 0x6202 statuses from the expected peer"); fail(Status::identity_conflict); return false; }
+        if(hall_full_seen_) { hall().verdict=HallVerdict::hall_full; fail(Status::refused); return false; }
+        hall().verdict=HallVerdict::accepted_response;
+        log("hall verdict=accepted_response latency_ms="+std::to_string(hall().response_latency_ms)+" remote_lobby_status="+std::to_string(hall().remote_lobby_status)+
+            " evidence=correlated_unicast_reply causal_proof=false");
+        hall_depart();
+        if(hall().departure_attempted && hall().departure_status!=Status::ok) { fail(hall().departure_status); return false; }
+        return true;
+    }
+    // Failure path: classify, bounded application departure, then the existing close + PRO departure.
+    bool hall_failed() {
+        auto& h=hall();
+        if(h.verdict==HallVerdict::not_run || h.verdict==HallVerdict::accepted_response) {
+            if(h.verdict==HallVerdict::accepted_response) {} // Accepted, but a later step failed; keep the verdict.
+            else if(result_.status==Status::cancelled) h.verdict=HallVerdict::cancelled;
+            else if(!h.transmit_gate_passed) h.verdict=HallVerdict::aborted_before_transmission;
+            else if(unexpected_membership_) h.verdict=HallVerdict::membership_changed;
+            else if(!announce_ok_) h.verdict=HallVerdict::send_failed;
+            else if(hall_peer_lost_) h.verdict=HallVerdict::peer_lost;
+            else if(!bridge_ || !bridge_->is_open() || owner_.view().phase!=ControlSocketPhase::connected || !owner_.health().backend_joined) h.verdict=HallVerdict::session_invalidated;
+            else h.verdict=HallVerdict::failed;
+        }
+        if(h.primary==Status::ok) h.primary=result_.status;
+        log("hall verdict="+std::string(verdict_name(h.verdict))+" primary_failure="+status_name(h.primary));
+        hall_depart();
+        return verification_failed();
+    }
+    // Restriction: exactly one active nonlocal peer in the verification generation, equal to the
+    // expected MAC and IPv4, with the scanned group BSSID and current membership generation.
+    bool hall_restricted() const { return hall().transmit_gate_passed && !restriction_broken_ && phase_!="leave" && phase_!="cleanup"; }
+    HallReport& hall() const { return result_.hall; }
+    bool restriction_holds(std::string& reason) {
+        ++hall().restriction_checks;
+        SessionSnapshot s; const auto status=owner_.snapshot(s);
+        if(status!=Status::ok) { reason="snapshot_unavailable"; return false; }
+        std::size_t others=0; bool expected=false;
+        for(const auto& peer:s.roster.peers) if(!peer.local && peer.membership==PeerMembership::active && peer.generation==epoch_.generation) {
+            ++others; if(peer.peer.mac==*options_.expect_peer_mac && peer.peer.ipv4==*options_.expect_peer_ip) expected=true;
+        }
+        if(!s.health.backend_joined || s.health.generation!=epoch_.generation || s.roster.generation!=epoch_.generation || !s.roster.membership_active) { reason="membership_generation_changed"; return false; }
+        if(s.control.bssid!=scanned_bssid_) { reason="group_changed"; return false; }
+        if(!expected) { reason=others?"expected_peer_replaced":"expected_peer_missing"; return false; }
+        if(others!=1) { reason="unexpected_peer_present active_remote_peers="+std::to_string(others); return false; }
+        return true;
+    }
+    // Broken restriction: cancel every not-yet-completed announcement/departure, record the phase.
+    bool hall_enforce() {
+        std::string reason; if(restriction_holds(reason)) return true;
+        auto& h=hall(); restriction_broken_=true;
+        h.membership_change=announce_ok_?HallMembershipChange::after_announcement:HallMembershipChange::before_announcement;
+        h.membership_reason=reason;
+        if(reason=="expected_peer_missing" && h.transmit_gate_passed) hall_peer_lost_=true;
+        unexpected_membership_=reason!="expected_peer_missing" && reason!="membership_generation_changed" && reason!="snapshot_unavailable";
+        for(const auto& op:submitted_ops_) if(std::find(completed_ops_.begin(),completed_ops_.end(),op.id)==completed_ops_.end()) {
+            if(bridge_->cancel(op)==Status::ok) ++h.cancelled_pending;
+        }
+        log("hall membership restriction broken reason="+reason+" change="+membership_change_name(h.membership_change)+
+            " cancelled_pending="+std::to_string(h.cancelled_pending)+association());
+        fail(reason=="expected_peer_missing"?Status::not_found:reason=="membership_generation_changed"?Status::stale_generation:Status::identity_conflict);
+        return false;
+    }
+    bool hall_current() {
+        if(restriction_broken_) { if(result_.status==Status::ok) fail(Status::identity_conflict); return false; }
+        if(hall_restricted() && !hall_enforce()) return false;
+        if(!result_.expected_peer_active) { if(hall().transmit_gate_passed) hall_peer_lost_=true; log("hall expected peer no longer active"); fail(Status::not_found); return false; }
+        if(!bridge_ || !bridge_->is_open()) { log("hall bridge not open state="+std::to_string(static_cast<unsigned>(bridge_?bridge_->state():PdpBridgeState::closed))); fail(Status::stale_generation); return false; }
+        if(owner_.health().generation!=epoch_.generation) { fail(Status::stale_generation); return false; }
+        return true;
+    }
+    bool hall_settle() {
+        for(unsigned n=0;n<16;++n) {
+            const auto before=bridge_->stats().received;
+            if(!tick(false) || !hall_current()) return false;
+            if(bridge_->stats().received==before) return true;
+        }
+        log("hall receive queue did not settle before transmission"); fail(Status::resource_exhausted); return false;
+    }
+    bool hall_gate() {
+        SessionSnapshot s; if(!copy(s)) return false;
+        update_expected(s);
+        std::size_t others=0; bool expected=false;
+        for(const auto& peer:s.roster.peers) if(!peer.local && peer.membership==PeerMembership::active && peer.generation==epoch_.generation) {
+            ++others; if(peer.peer.mac==*options_.expect_peer_mac && peer.peer.ipv4==*options_.expect_peer_ip) expected=true;
+        }
+        const bool ok=others==1 && expected && result_.expected_peer_active && bridge_->is_open() && s.control.bssid==scanned_bssid_ &&
+                      s.health.generation==epoch_.generation && s.roster.generation==epoch_.generation;
+        log("hall transmission_gate active_remote_peers="+std::to_string(others)+" expected_present="+(expected?"true":"false")+
+            " group_bssid_match="+(s.control.bssid==scanned_bssid_?"true":"false")+" passed="+(ok?"true":"false")+association());
+        if(!ok) {
+            hall().verdict=HallVerdict::aborted_before_transmission; log("announcement_not_sent=true");
+            fail(others>1?Status::identity_conflict:Status::not_found); return false;
+        }
+        hall().transmit_gate_passed=true; return true;
+    }
+    // The only UDP submission point: 0x6201 (<= announce_copies) and 0x6205 (<= 1). Anything else is refused.
+    bool submit(std::uint16_t key) {
+        auto& h=hall(); const bool announce=key==kHallAnnounceKey, departure=key==kHallDepartureKey;
+        if((!announce && !departure) || (announce && (!h.transmit_gate_passed || h.announce_submitted>=options_.announce_copies)) ||
+           (departure && (!announce_ok_ || h.departure_submitted>=1))) {
+            ++h.refused; log("hall outbound refused key="+std::to_string(key)); fail(Status::refused); return false;
+        }
+        if(!bridge_ || !bridge_->is_open() || restriction_broken_ || !hall_enforce()) {
+            ++h.refused; log("hall outbound refused key="+hex16(key)+" reason=membership_restriction"); if(result_.status==Status::ok) fail(Status::identity_conflict); return false;
+        }
+        const auto& bytes=announce?*announce_:*departure_;
+        PdpBridgeSubmit submitted; const auto status=bridge_->submit_lobby(kBroadcastMac,{bytes.data(),bytes.size()},submitted);
+        if(status!=Status::ok) { log("hall submit failed key="+hex16(key)+" status="+status_name(status)); fail(status); return false; }
+        if(submitted.operations.size()!=1) {
+            for(const auto& op:submitted.operations) bridge_->cancel(op);
+            log("hall submit fan-out="+std::to_string(submitted.operations.size())+" != 1; cancelled"); fail(Status::identity_conflict); return false;
+        }
+        const auto id=submitted.operations[0].id; submitted_ops_.push_back(submitted.operations[0]);
+        if(announce) { announce_ops_.push_back(id); ++h.announce_submitted; if(h.announce_submitted==1) h.first_operation=id; }
+        else { departure_ops_.push_back(id); ++h.departure_submitted; }
+        log("hall tx accepted key="+hex16(key)+" copy="+std::to_string(announce?h.announce_submitted:h.departure_submitted)+" operation="+std::to_string(id)+
+            " destination=broadcast sequence="+std::to_string(announce?kAnnounceSequence:kDepartureSequence)+" transaction="+std::to_string(announce?kAnnounceTransaction:kDepartureTransaction)+
+            " repeat="+std::to_string(announce?kAnnounceRepeat:kDepartureRepeat)+" native_bytes="+std::to_string(bytes.size())+
+            " psp_bytes="+std::to_string(announce?h.psp_bytes:h.departure_psp_bytes));
+        return true;
+    }
+    void hall_depart() {
+        auto& h=hall();
+        if(h.departure_attempted) return;
+        if(!announce_ok_) { log("hall application departure not required: no announcement was locally transmitted"); return; }
+        if(rt_.cancelled()) { h.departure_status=Status::cancelled; log("hall application departure skipped: cancelled (PRO socket closure still removes the peer)"); return; }
+        if(unexpected_membership_) {
+            h.departure_status=Status::identity_conflict;
+            log("hall application departure not sent: membership restriction broken ("+h.membership_reason+"); PRO departure still removes the peer"); return;
+        }
+        const bool transport=bridge_ && bridge_->is_open() && owner_.health().generation==epoch_.generation;
+        if(!transport || !result_.expected_peer_active) {
+            h.departure_status=!transport?Status::stale_generation:Status::not_found;
+            log("hall application departure not possible status="+std::string(status_name(h.departure_status))+" (transport or peer no longer current)"); return;
+        }
+        const auto primary=result_.status; const auto error=result_.error; const auto saved=phase_;
+        result_.status=Status::ok; result_.error=0; phase_="hall_depart"; h.departure_attempted=true;
+        const bool done=submit(kHallDepartureKey) && await("application departure local send",[&] { return departure_done_>=1; });
+        h.departure_status=done?(h.departure_sent?Status::ok:Status::transport_failure):(result_.status==Status::ok?Status::transport_failure:result_.status);
+        log("hall application departure key=0x6205 attempted=true local_send="+std::string(h.departure_sent?"ok":"failed")+" status="+status_name(h.departure_status));
+        result_.status=primary; result_.error=error; phase_=saved;
+    }
+    void hall_pump() {
+        auto& h=hall();
+        const auto pumped=bridge_->pump();
+        if(pumped!=Status::ok) { log("hall bridge pump status="+std::string(status_name(pumped))); if(phase_!="hall_depart") fail(pumped); }
+        hall_sends();
+        for(unsigned n=0;n<64;++n) {
+            const auto rejected=bridge_->stats().lobby_rejected;
+            NativeLobbyDatagram d; const auto status=bridge_->receive_lobby(d);
+            if(status==Status::ok) { classify(d); continue; }
+            if(bridge_->stats().lobby_rejected!=rejected) { ++h.translation_rejected; log("hall rx rejected status="+std::string(status_name(status))); continue; }
+            break;
+        }
+        if(h.received+h.translation_rejected>options_.hall_max_datagrams && result_.status==Status::ok && phase_!="hall_depart") {
+            log("hall receive budget exhausted"); fail(Status::resource_exhausted);
+        }
+        record_bridge();
+    }
+    void hall_sends() {
+        std::vector<PdpBridgeSend> sends; if(bridge_->drain_sends(sends)!=Status::ok) return;
+        for(const auto& r:sends) {
+            const bool announce=std::find(announce_ops_.begin(),announce_ops_.end(),r.operation.id)!=announce_ops_.end();
+            const bool departure=std::find(departure_ops_.begin(),departure_ops_.end(),r.operation.id)!=departure_ops_.end();
+            auto& h=hall(); completed_ops_.push_back(r.operation.id);
+            if(r.bookkeeping!=Status::ok && h.bookkeeping==Status::ok) h.bookkeeping=r.bookkeeping;
+            if(announce) {
+                ++announce_done_; if(r.status==Status::ok) { ++h.announce_sent; if(!announce_ok_) { announce_ok_=true; first_sent_=rt_.now(); } } else ++h.announce_failed;
+            } else if(departure) { ++departure_done_; if(r.status==Status::ok) ++h.departure_sent; else ++h.departure_failed; }
+            log("hall tx result key="+std::string(announce?"0x6201":departure?"0x6205":"unknown")+" operation="+std::to_string(r.operation.id)+
+                " remote="+ipv4_text(r.remote.ipv4)+":"+std::to_string(r.remote.port)+" local_send="+status_name(r.status)+" errno="+std::to_string(r.error)+
+                " bookkeeping="+status_name(r.bookkeeping)+" (local UDP completion only)");
+        }
+    }
+    void classify(const NativeLobbyDatagram& d) {
+        auto& h=hall(); ++h.received; NativeLobbyView v;
+        const bool after=announce_ok_;
+        if(inspect_native_lobby(d.bytes,v)!=Status::ok) { ++h.malformed; log("hall rx malformed bytes="+std::to_string(d.bytes.size())); return; }
+        // Summary only: no descriptor, minidata or payload bytes are printed.
+        log("hall rx key="+hex16(v.key)+" bytes="+std::to_string(v.size)+" source="+hex(d.source)+" status="+hex16(v.status)+" generation="+std::to_string(d.generation)+
+            " phase="+(after?"after_announcement":"before_announcement"));
+        if(v.key!=kHallReplyKey) { ++h.unrelated; return; }
+        if(d.generation!=epoch_.generation) { ++h.stale; return; }
+        if(d.source!=*options_.expect_peer_mac) { ++h.wrong_sender; return; }
+        if(v.destination!=local_alias_) { ++h.wrong_recipient; return; }
+        if(!v.participant || !v.descriptor_terminated || v.lobby_status>5 || (v.status!=0 && v.status!=kHallFullStatus)) { ++h.malformed; return; }
+        if(!after) { ++h.pre_announcement; log("hall 0x6202 before announcement transmission; not counted as a response"); return; }
+        ++h.replies;
+        if(v.status==kHallFullStatus) { ++h.hall_full_replies; hall_full_seen_=true; log("hall 0x6202 status=0x8072 (hall full)"); return; }
+        if(!h.response_verified) {
+            h.response_verified=true; h.response_latency_ms=rt_.now()-first_sent_; h.remote_lobby_status=v.lobby_status;
+            log("hall 0x6202 verified sender=expected recipient=local status=0 latency_ms="+std::to_string(h.response_latency_ms)+" transaction_correlation=not_required");
+        }
+    }
+    bool close_bridge(const char* reason) {
+        auto& h=hall();
+        if(bridge_->state()==PdpBridgeState::closed) { hall_sends(); record_bridge(); return true; }
+        const auto status=bridge_->close(); if(h.bridge_close==Status::ok) h.bridge_close=status;
+        hall_sends(); record_bridge();
+        log(std::string("hall bridge close reason=")+reason+" status="+status_name(status)+" state="+std::to_string(static_cast<unsigned>(h.bridge_state))+
+            " opened="+std::to_string(h.sockets.opened)+" close_calls="+std::to_string(h.sockets.close_calls)+" confirmed_closes="+std::to_string(h.sockets.confirmed_closes)+
+            " uncertain_closes="+std::to_string(h.sockets.uncertain_closes)+" live="+std::to_string(h.sockets.live)+
+            (h.bridge_state==PdpBridgeState::closure_uncertain?" physical_closure=unconfirmed":""));
+        if(status!=Status::ok) { fail(Status::transport_failure,h.sockets.last_error); return false; }
+        return true;
+    }
+    void record_bridge() { auto& h=hall(); h.sockets=data_io_->stats(); h.bridge=bridge_->stats(); h.bridge_state=bridge_->state(); }
+    static std::string hex16(std::uint16_t v) { std::ostringstream o; o<<"0x"<<std::hex<<std::setw(4)<<std::setfill('0')<<v; return o.str(); }
     void log(const std::string& message) { out_<<'['<<rt_.now()<<"ms] "<<message<<'\n'; }
     bool copy(SessionSnapshot& out) {
         return await("snapshot",[&] {
@@ -335,6 +653,7 @@ private:
         result_.expected_peer_active=active;
     }
     bool close_pdp(const char* reason) {
+        if(bridge_) return close_bridge(reason);
         if(!pdp_) return true;
         const auto status=pdp_->close(reason); result_.pdp=pdp_->view();
         if(status!=Status::ok) fail(status,result_.pdp.error);
@@ -421,6 +740,14 @@ private:
             if(status!=Status::ok && status!=Status::would_block && !pressure(status)) { if(!(allow_closed && status==Status::disconnected)) fail(status,owner_.view().error); }
         }
         drain();
+        // Tick contract: control step (includes Session::advance_time) -> bridge pump -> drain/receive.
+        // Revalidate the one-expected-peer restriction after control processing and before any
+        // queued physical send is pumped; a broken restriction cancels pending sends first.
+        if(bridge_ && bridge_->is_open() && hall_restricted()) hall_enforce();
+        if(bridge_ && bridge_->is_open()) hall_pump();
+        if(options_.hall_announce && phase_!="hall_depart" && phase_!="leave" && phase_!="cleanup" && now-cycle_start_>=options_.overall_ms && result_.status==Status::ok) {
+            hall_overall_expired_=true; log("hall overall deadline expired overall_ms="+std::to_string(options_.overall_ms)); fail(Status::timeout);
+        }
         std::vector<ControlSocketDiagnostic> diagnostics;
         if(owner_.diagnostics(diagnostics)==Status::ok) {
             const auto total=owner_.view().diagnostic_drops+diagnostics.size(); const auto first=total-diagnostics.size();
@@ -465,6 +792,11 @@ private:
     TransportTime last_now_{}, close_observed_{}; std::optional<TransportTime> previous_close_{};
     std::array<std::optional<ProOperationToken>,4> tokens_{}; std::array<unsigned,4> outcomes_{};
     std::optional<PdpCapture> pdp_{};
+    Session* data_session_{}; PdpSocketIo* data_io_{}; const TransportBytes* announce_{}; const TransportBytes* departure_{};
+    std::optional<PdpBridge> bridge_{}; NativePeerAlias local_alias_{};
+    std::vector<std::uint64_t> announce_ops_{}, departure_ops_{}, completed_ops_{}; std::vector<TransportOperation> submitted_ops_{};
+    unsigned announce_done_{}, departure_done_{}; TransportTime cycle_start_{}, first_sent_{};
+    bool announce_ok_{}, hall_full_seen_{}, hall_peer_lost_{}, hall_overall_expired_{}, restriction_broken_{}, unexpected_membership_{};
     PeerEpoch epoch_{}; std::optional<MacAddress> scanned_bssid_{};
     bool scan_done_{}, provisional_{}; std::string_view phase_{}; std::uint64_t diagnostic_cursor_{};
 };
@@ -490,24 +822,88 @@ Status reconnect_wait(ControlSocket& owner,Runtime& runtime,std::ostream& out,Tr
 }
 
 }
-Result run(const Options& options,Runtime& runtime,ControlSocketSyscalls& calls,std::ostream& out,PdpCaptureSyscalls* pdp_calls) {
+namespace {
+// Offline construction report (no sockets): both outbound records through the real codec.
+bool construct_hall(const Options& o,Runtime& runtime,std::ostream& out,TransportBytes& announce,TransportBytes& departure,HallReport& report) {
+    report.requested=true;
+    TransportBytes hunter; Status status=Status::ok;
+    if(o.hunter_template) {
+        HunterTemplateSummary summary; std::string error;
+        status=load_hunter_template(*o.hunter_template,hunter,summary,error);
+        if(status!=Status::ok) { out<<'['<<runtime.now()<<"ms] hunter template rejected status="<<status_name(status)<<": "<<error<<'\n'; return false; }
+        report.hunter_template=true; report.template_nonzero=summary.nonzero; report.template_empty_armor_slots=summary.empty_armor_slots;
+    }
+    status=build_hall_announcement(o.mac,o.hall_name,announce,o.hunter_template?&hunter:nullptr);
+    if(status==Status::ok) status=build_hall_departure(departure);
+    if(status!=Status::ok) { out<<'['<<runtime.now()<<"ms] hall construction failed status="<<status_name(status)<<'\n'; return false; }
+    const PeerConfig local{o.mac,*o.source_ip,o.nickname}, remote{*o.expect_peer_mac,*o.expect_peer_ip,"Expected"};
+    const auto a=verify_hall_construction(local,remote,announce,kPspAnnounceBytes), d=verify_hall_construction(local,remote,departure,kPspDepartureBytes);
+    report.native_bytes=a.native_bytes; report.psp_bytes=a.psp_bytes; report.round_trip=a.round_trip && d.round_trip;
+    report.departure_native_bytes=d.native_bytes; report.departure_psp_bytes=d.psp_bytes;
+    report.construction_verified=a.status==Status::ok && d.status==Status::ok && a.round_trip && d.round_trip;
+    out<<'['<<runtime.now()<<"ms] hall construction key=0x6201 native_bytes="<<a.native_bytes<<" psp_bytes="<<a.psp_bytes<<" codec="<<status_name(a.status)
+       <<" round_trip="<<a.round_trip<<" sequence="<<kAnnounceSequence<<" transaction="<<kAnnounceTransaction<<" repeat="<<unsigned{kAnnounceRepeat}
+       <<" destination=broadcast descriptor=\""<<safe_text(o.hall_name)<<"\"(utf16le,nul) lobby_status="<<unsigned{kAnnounceLobbyStatus}
+       <<" flag=0 seat=0 save_id=mac[3..5]+zero game_fields_0x00_0x70=";
+    if(report.hunter_template) out<<"template(bytes=113,nonzero="<<report.template_nonzero<<",empty_armor_slots="<<report.template_empty_armor_slots<<"/5)\n";
+    else out<<"zero(unverified,acknowledged)\n";
+    out<<'['<<runtime.now()<<"ms] hall construction key=0x6205 native_bytes="<<d.native_bytes<<" psp_bytes="<<d.psp_bytes<<" codec="<<status_name(d.status)
+       <<" round_trip="<<d.round_trip<<" sequence="<<kDepartureSequence<<" transaction="<<kDepartureTransaction<<" repeat="<<unsigned{kDepartureRepeat}<<" destination=broadcast\n";
+    return report.construction_verified;
+}
+void hall_report(std::ostream& out,TransportTime now,const Options& o,const CycleResult& c) {
+    const auto& h=c.hall; const auto p=[&](const char* item) -> std::ostream& { return out<<'['<<now<<"ms] hall_report."<<item<<' '; };
+    p("01_configuration")<<"verified=true opt_ins=execute,hall_announce,experimental_hall,allow_hall_announce_transmission,"<<(o.hunter_template?"hunter_template":"accept_unverified_zero_hunter_fields")<<" product="<<safe_text(o.product.value_or(""))<<" port_offset=0\n";
+    p("02_pro")<<"tcp_connected="<<c.tcp_connected<<" backend_joined="<<c.backend_joined<<" existing_group_required=true\n";
+    p("03_expected_peer")<<"observed="<<c.expected_peer_observed<<" active_at_last_observation="<<c.expected_peer_active<<" removed="<<c.expected_peer_removed<<" transmission_gate="<<h.transmit_gate_passed
+        <<" restriction_checks="<<h.restriction_checks<<" membership_change="<<membership_change_name(h.membership_change)
+        <<" reason="<<(h.membership_reason.empty()?"none":safe_text(h.membership_reason))<<" cancelled_pending="<<h.cancelled_pending<<'\n';
+    p("04_announcement")<<"constructed_and_codec_verified="<<h.construction_verified<<" round_trip="<<h.round_trip<<" game_fields="<<(h.hunter_template?"local_template":"zero_unverified_acknowledged")
+        <<" template_empty_armor_slots="<<h.template_empty_armor_slots<<"\n";
+    p("05_lengths")<<"announce_native="<<h.native_bytes<<" announce_psp="<<h.psp_bytes<<" departure_native="<<h.departure_native_bytes<<" departure_psp="<<h.departure_psp_bytes<<'\n';
+    p("06_physical_send")<<"announce_submitted="<<h.announce_submitted<<" announce_local_sent="<<h.announce_sent<<" announce_failed="<<h.announce_failed
+        <<" first_operation="<<h.first_operation<<" refused="<<h.refused<<" bookkeeping="<<status_name(h.bookkeeping)<<" (local transmission only; not remote receipt)\n";
+    p("07_received")<<"translated="<<h.received<<" unrelated="<<h.unrelated<<" pre_announcement="<<h.pre_announcement<<" wrong_sender="<<h.wrong_sender
+        <<" wrong_recipient="<<h.wrong_recipient<<" stale="<<h.stale<<" malformed="<<h.malformed<<" translation_rejected="<<h.translation_rejected
+        <<" bridge_rejected_source="<<h.bridge.rejected_source<<" gameplay_dropped="<<h.bridge.gameplay_dropped<<'\n';
+    p("08_response")<<"verified_0x6202="<<h.response_verified<<" replies="<<h.replies<<" hall_full_replies="<<h.hall_full_replies
+        <<" latency_ms="<<h.response_latency_ms<<" remote_lobby_status="<<unsigned{h.remote_lobby_status}<<" primary="<<status_name(h.primary)<<'\n';
+    p("09_application_departure")<<"attempted="<<h.departure_attempted<<" local_sent="<<h.departure_sent<<" status="<<status_name(h.departure_status)<<'\n';
+    p("10_pro_departure")<<"attempted="<<c.departure_attempted<<" left="<<c.left<<" status="<<status_name(c.departure_status)<<'\n';
+    p("11_resources")<<"udp_opened="<<h.sockets.opened<<" udp_close_calls="<<h.sockets.close_calls<<" udp_confirmed="<<h.sockets.confirmed_closes
+        <<" udp_uncertain="<<h.sockets.uncertain_closes<<" udp_live="<<h.sockets.live<<" bridge_state="<<static_cast<unsigned>(h.bridge_state)<<" cleanup_complete="<<c.cleanup_complete<<'\n';
+    p("12_verdict")<<"verdict="<<verdict_name(h.verdict)<<" remote_acceptance="<<(h.verdict==HallVerdict::accepted_response?"strong_evidence_not_causal_proof":"not_established")
+        <<" outbound_total="<<h.announce_sent+h.departure_sent<<" status2_minidata_sent=0\n";
+}
+}
+Result run(const Options& options,Runtime& runtime,ControlSocketSyscalls& calls,std::ostream& out,PdpCaptureSyscalls* pdp_calls,PdpSocketSyscalls* bridge_calls) {
     Result result; std::string error;
     const auto valid=validate(options,error);
     if(valid!=Status::ok) { out<<"configuration error status="<<status_name(valid)<<": "<<error<<'\n'; return result; }
     if(options.help) { help(out); result.exit_code=0; return result; }
     effective(options,runtime,out);
+    TransportBytes announce, departure; HallReport construction;
+    if(options.hall_announce && !construct_hall(options,runtime,out,announce,departure,construction)) { result.exit_code=1; return result; }
     if(options.dry_run) { out<<'['<<runtime.now()<<"ms] dry-run valid; no sockets opened\n"; result.exit_code=0; return result; }
     if(!options.execute) { out<<"execution not enabled: choose --dry-run or explicitly opt in with --execute\n"; return result; }
+    // Declared before the owner: the Session (inside the owner) borrows it and must not outlive it.
+    std::optional<PdpSocketIo> data_io;
     std::unique_ptr<ControlSocket> owner;
     try {
         ControlSocketOptions socket_options; socket_options.connect_timeout_ms=options.timeout_ms;
         if(options.source_ip) socket_options.source=TransportEndpoint{*options.source_ip,0};
-        const auto status=ControlSocket::create(configuration(options),socket_options,owner,calls);
+        Status status;
+        if(options.hall_announce) {
+            data_io.emplace(bridge_calls?*bridge_calls:posix_pdp_socket_syscalls());
+            status=ControlSocket::create(configuration(options),socket_options,owner,calls,*data_io);
+        } else status=ControlSocket::create(configuration(options),socket_options,owner,calls);
         if(status!=Status::ok) { out<<"owner creation failed status="<<status_name(status)<<'\n'; result.exit_code=1; return result; }
         result.exit_code=0; std::optional<TransportTime> previous_close{};
         for(unsigned n=0;n<options.cycles;++n) {
             auto& cycle=result.cycles[n]; cycle.peer_verification_requested=options.require_existing_group; out<<'['<<runtime.now()<<"ms] cycle="<<n+1<<'\n';
-            Driver driver(*owner,runtime,out,options,cycle,previous_close,pdp_calls); const bool success=driver.cycle();
+            if(options.hall_announce) cycle.hall=construction;
+            Driver driver(*owner,runtime,out,options,cycle,previous_close,pdp_calls,owner->data_plane_session(),data_io?&*data_io:nullptr,&announce,&departure);
+            const bool success=driver.cycle();
             if(options.require_existing_group && !success && !cycle.shared_membership_verified && cycle.verification_status==Status::ok) cycle.verification_status=cycle.status;
             const bool cleaned=driver.cleanup();
             if(!success || !cleaned) driver.diagnostics();
@@ -520,6 +916,7 @@ Result run(const Options& options,Runtime& runtime,ControlSocketSyscalls& calls,
                <<" pdp_packets="<<cycle.pdp.packets<<" pdp_accepted="<<cycle.pdp.accepted<<" pdp_opened="<<cycle.pdp.opened<<" pdp_close_calls="<<cycle.pdp.close_calls<<" pdp_confirmed_closes="<<cycle.pdp.confirmed_closes
                <<" status="<<status_name(cycle.status)<<" errno="<<cycle.error
                <<" requested_source="<<requested_source(options)<<" effective_source="<<effective_source(owner->view())<<'\n';
+            if(options.hall_announce) hall_report(out,runtime.now(),options,cycle);
             if(!success || !cleaned) { result.exit_code=cycle.status==Status::cancelled?130:1; break; }
             ++result.completed_cycles; previous_close=driver.close_observed_at();
             if(n+1<options.cycles && options.reconnect_delay_ms) {

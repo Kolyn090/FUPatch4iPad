@@ -2,6 +2,8 @@
 
 ## Current scope and evidence
 
+**Later stage:** the active (transmitting) hall diagnostic is a separate mode documented in [STAGE4B_HALL_DIAGNOSTIC.md](STAGE4B_HALL_DIAGNOSTIC.md). This receive-only mode is unchanged by it.
+
 **Current checkpoint: Stage 4B.4.1 manual macOS validation and [Stage 4B.4.2 actual capture](#completed-stage-4b42-manual-capture) are complete.** The capture received 16 complete PSP lobby datagrams from the expected PPSSPP peer. Their schemas are analysed in [Stage 4B.4.3](STAGE4B_LOBBY_SCHEMAS.md). The paragraph below and the setup sections are preserved as the pre-capture checkpoint.
 
 **Historical pre-capture checkpoint: Stage 4B.4.1 implements offline-tested receive-only diagnostics. Stage 4B.4.2 actual PPSSPP packet capture requires separate authorization and has not run.** [Stage 4B.3](STAGE4B_PEER_EXPERIMENT.md#completed-external-stage-4b32-validation) externally verified reciprocal control-plane discovery, game-facing enumeration and voluntary departure. It did not capture game datagrams or establish character visibility/gameplay.

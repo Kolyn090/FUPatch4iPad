@@ -1,5 +1,6 @@
 #pragma once
 #include "mhnet/control_socket.hpp"
+#include "mhnet/pdp_socket.hpp"
 #include "pdp_capture.hpp"
 #include <ostream>
 #include <string_view>
@@ -18,6 +19,13 @@ struct Options {
     RoomSelection room{kInitialProduct,RoomFamily::q,0};
     TransportTime timeout_ms{5000}, observe_ms{2500}, cleanup_ms{1000}, reconnect_delay_ms{};
     unsigned cycles{1}; bool execute{}, dry_run{}, help{};
+    // Stage 4B.6.1 bounded active hall diagnostic. Every gate is an explicit operator opt-in; the
+    // other modes never construct a bridge or transmit UDP.
+    bool hall_announce{}, experimental_hall{}, allow_hall_transmission{}, accept_unverified_hunter_fields{};
+    std::optional<std::string> product{}; std::string hall_name{"MHNet"};
+    std::optional<std::string> hunter_template{}; // Local gitignored 113-byte file (minidata 0x00..0x70).
+    unsigned announce_copies{2}; TransportTime response_ms{3000}, overall_ms{30000};
+    std::size_t hall_max_datagrams{128};
 };
 // Test seam for scheduling only. Production uses steady_clock and finite poll waits.
 class Runtime {
@@ -28,11 +36,37 @@ public:
     virtual int error() const noexcept { return 0; }
     virtual Status wait(ControlSocketView view, unsigned maximum_ms) noexcept = 0;
 };
+enum class HallVerdict : std::uint8_t {
+    not_run, accepted_response, hall_full, no_response, aborted_before_transmission,
+    send_failed, peer_lost, session_invalidated, cancelled, failed, membership_changed
+};
+// When the one-expected-peer restriction broke, relative to the first local announcement send.
+enum class HallMembershipChange : std::uint8_t { none, before_announcement, after_announcement };
+const char* membership_change_name(HallMembershipChange change) noexcept;
+const char* verdict_name(HallVerdict verdict) noexcept;
+// Local transmission (sent counters) is reported separately from remote acceptance (response_verified).
+struct HallReport {
+    bool requested{}, construction_verified{}, round_trip{}, bridge_opened{}, transmit_gate_passed{};
+    bool hunter_template{}; std::size_t template_nonzero{}; unsigned template_empty_armor_slots{};
+    HallMembershipChange membership_change{HallMembershipChange::none}; std::string membership_reason{};
+    unsigned restriction_checks{}, cancelled_pending{};
+    std::size_t native_bytes{}, psp_bytes{}, departure_native_bytes{}, departure_psp_bytes{};
+    unsigned announce_submitted{}, announce_sent{}, announce_failed{};
+    unsigned departure_submitted{}, departure_sent{}, departure_failed{}, refused{};
+    std::uint64_t first_operation{};
+    std::size_t received{}, unrelated{}, pre_announcement{}, wrong_sender{}, wrong_recipient{}, stale{};
+    std::size_t replies{}, hall_full_replies{}, malformed{}, translation_rejected{};
+    bool response_verified{}; TransportTime response_latency_ms{}; std::uint8_t remote_lobby_status{};
+    HallVerdict verdict{HallVerdict::not_run}; Status primary{Status::ok};
+    bool departure_attempted{}; Status departure_status{Status::ok}, bookkeeping{Status::ok};
+    PdpSocketStats sockets{}; PdpBridgeStats bridge{}; PdpBridgeState bridge_state{PdpBridgeState::closed};
+    Status bridge_close{Status::ok};
+};
 struct CycleResult {
     bool tcp_connected{}, login_sent{}, server_responsive{}, backend_joined{}, left{}, cleanup_complete{};
     bool peer_verification_requested{}, expected_peer_observed{}, expected_peer_active{}, expected_peer_removed{}, shared_membership_verified{};
     bool departure_attempted{}; Status verification_status{Status::ok}, departure_status{Status::ok};
-    PdpCaptureView pdp{};
+    PdpCaptureView pdp{}; HallReport hall{};
     std::size_t heartbeats{}, admitted{}, terminal{};
     Status status{Status::ok}; int error{};
 };
@@ -48,7 +82,7 @@ Status parse(const std::vector<std::string_view>& arguments, Options& out, std::
 Status validate(const Options& options, std::string& error);
 void help(std::ostream& out);
 Result run(const Options& options, Runtime& runtime, ControlSocketSyscalls& calls, std::ostream& out,
-           PdpCaptureSyscalls* pdp_calls = nullptr);
+           PdpCaptureSyscalls* pdp_calls = nullptr, PdpSocketSyscalls* bridge_calls = nullptr);
 int command_line(const std::vector<std::string_view>& arguments, Runtime& runtime,
                  ControlSocketSyscalls& calls, std::ostream& out);
 } // namespace mhnet::probe
