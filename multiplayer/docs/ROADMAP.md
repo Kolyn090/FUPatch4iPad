@@ -309,6 +309,24 @@ Committed `9e89187`.
 
 Verified offline and on actual loopback sockets only.
 
-**Next (separately authorized):**
-1. Stage 4B.6.4B: one recorded live movement run with the [procedure and manual criteria](STAGE4B_HALL_DIAGNOSTIC.md#stage-4b64b-live-procedure-not-executed).
-2. Later: long-duration presence, the native ABI shim, a cross-platform hall session, and quests.
+Committed `98c3ef2`.
+
+## Stage 4B.6.4B live movement succeeded
+
+One recorded run:
+- the synthetic hunter walked the observed 4-sample path, then stood;
+- 13 type-10 updates were sent, 667–681 ms apart, with 30 datagrams in total;
+- departure and PPSSPP removal were clean.
+
+This closes the PSP-side synthetic diagnostic phase ([result](STAGE4B_HALL_DIAGNOSTIC.md#stage-4b64b-live-movement-result)).
+
+## Stage 4C native iOS integration (assessment)
+
+The [read-only assessment](STAGE4C_NATIVE_INTEGRATION.md) proposes:
+- **4C.0:** static design;
+- **4C.1:** a logging-only injected dylib;
+- **4C.2:** MHNet replaces GameKit authentication, matchmaking and roster with PRO;
+- **4C.3:** the native lobby is bridged, so a real iOS hunter appears in PPSSPP;
+- **4C.4:** movement in both directions.
+
+Each step is separately authorized.

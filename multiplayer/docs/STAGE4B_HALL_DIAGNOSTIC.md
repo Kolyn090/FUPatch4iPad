@@ -2,7 +2,7 @@
 
 ## Status
 
-**Implemented (committed `fc90fc1`) and run once live in Stage 4B.6.2.** The [live result](#stage-4b62-live-result) demonstrates the primary objective with corroborating runtime evidence: actual MHFU in PPSSPP answered the translated 0x6201 with an accepted 0x6202. A separate issue is still unresolved: PPSSPP kept MHNet in its peer list after departure ([investigation](#stage-4b62-lingering-ppsspp-peer-investigation)). **Stage 4B.6.3A** adds a separately authorized [visibility mode](#stage-4b63a-bounded-visibility-mode-implemented-not-run-live) (committed `0cbcafa`), with a 500 ms departure grace in both modes. **Stage 4B.6.3B succeeded:** two live runs rendered a synthetic MHNet hunter inside actual PSP MHFU in PPSSPP and removed it cleanly ([result](#stage-4b63b-live-visibility-result)). **Stage 4B.6.4A** adds a separately authorized [movement mode](#stage-4b64a-bounded-movement-mode-implemented-not-run-live). It is implemented and verified offline and on loopback only.
+**Implemented (committed `fc90fc1`) and run once live in Stage 4B.6.2.** The [live result](#stage-4b62-live-result) demonstrates the primary objective with corroborating runtime evidence: actual MHFU in PPSSPP answered the translated 0x6201 with an accepted 0x6202. A separate issue is still unresolved: PPSSPP kept MHNet in its peer list after departure ([investigation](#stage-4b62-lingering-ppsspp-peer-investigation)). **Stage 4B.6.3A** adds a separately authorized [visibility mode](#stage-4b63a-bounded-visibility-mode-implemented-not-run-live) (committed `0cbcafa`), with a 500 ms departure grace in both modes. **Stage 4B.6.3B succeeded:** two live runs rendered a synthetic MHNet hunter inside actual PSP MHFU in PPSSPP and removed it cleanly ([result](#stage-4b63b-live-visibility-result)). **Stage 4B.6.4A** adds a separately authorized [movement mode](#stage-4b64a-bounded-movement-mode-implemented-not-run-live) (committed `98c3ef2`). **Stage 4B.6.4B succeeded:** the synthetic hunter walked from the entrance and stopped inside actual PSP MHFU ([result](#stage-4b64b-live-movement-result)). This closes the PSP-side synthetic hunter diagnostic phase. Next is [Stage 4C, native iOS integration](STAGE4C_NATIVE_INTEGRATION.md).
 
 The question it is built to answer: does an actual PPSSPP MHFU game accept a translated **0x6201** hall-entry announcement and answer with **0x6202**?
 
@@ -1153,3 +1153,87 @@ The tool's `hall_report.15_movement status=completed` shows only that every upda
 5. Whether the walk direction relative to the real hunter's position keeps the two distinguishable (operator positioning).
 6. Unchanged: long-duration sync, native iOS, cross-platform sessions, quests, equipment beyond the template.
 7. **Known limitation (observed in a scripted test, root cause not established):** after a scheduler stall longer than the 5 s PDP write timeout, the first datagram queued right after the stall can be finalized locally as `timeout` instead of being sent. This is INFERRED to relate to the Session clock at queue time. It appears as a reported send failure, never as an unauthorized or late transmission. The scripted tests use stalls shorter than the write timeout.
+
+## Stage 4B.6.4B live movement result
+
+**Run:** one user-executed run of the 4B.6.4A live command against owned PPSSPP 1.20.4, ULUS10391, group MHP2Q000, with the hunter, pose and movement templates.
+
+**Evidence** is preserved byte-identical in ignored `multiplayer/local/stage4b64/evidence/` (originals untouched), with stills in `frames/`:
+
+| File | SHA-256 |
+|---|---|
+| `mhnet-hall-movement-live.txt` | `ac3e6d92aa55033c745f06658daeaa560475b6459dc02255d13ffabc74594601` |
+| `ppsspp-hall-movement-debug.txt` (complete log) | `47ca925d12da65b1f8fbea4de3161260938d28f6a45eeccbbc16a377db9dfdfe` |
+| Screen recording, 22:00:38, 32.7 s | `abaae8c8d5af23503b91d6e27ea8c7b435052476c064a8447bc95956615ac7e3` |
+
+### Machine-verified results
+
+**MHNet log** (MHNet clock):
+
+| Item | Result |
+|---|---|
+| Product / group | ULUS10391 / MHP2Q000 |
+| Accepted 0x6202 | **50 ms**, status 0, remote lobby status 2 |
+| Restriction checks | **1,837**, no membership change |
+| State exchange | 1 valid type 14 (830 ms after status 2), 1 type-15 reply sent |
+| Movement start | **1,848 ms** after status 2, about 1,020 ms after the type-15 completion |
+| Trajectory | **4/4** samples sent: **2** walking and **2** standing updates |
+| Final standing repeats | **9** |
+| Type 10 total | **13**, 0 failures |
+| Successful type-10 send intervals | **min 667 ms, max 681 ms** (12 intervals) |
+| Last type-10 send | 9,935 ms after status 2 (inside the window) |
+| Outbound total | **30** sent: 1 announce, 7 presence, 6 status 2, 1 type 15, 13 type 10, 1 departure, 1 status 1. Final transaction 30 = 29 records + 1 status-2 copy |
+| Failed sends | 0 |
+| Inbound | **81** translated, 0 rejected |
+| Observation | **10,018 ms**, `outcome=complete`, movement `completed` |
+| Departure | 0x6205 + status 1 sent; grace **519 ms**, completed |
+| Sockets | UDP 2/2, TCP 1/1 confirmed closed |
+| Post-movement type 15 | none requested (`replies_after_movement=0`) |
+
+**PPSSPP log** (PPSSPP clock; lengths and directions only):
+- Received **30** datagrams from 127.0.0.2:10000: 206 × 1, 24 × 8, 186 × 7, **74 × 14**. The 74-byte ones are 1 type 15 plus 13 type 10, matching MHNet's sends by size.
+- One 59-byte send (type-14 size) at 22:01:00.198, followed by the first 74-byte receive (the type-15 reply) at 22:01:00.230.
+- The 13 following 74-byte receives are spaced 664–702 ms on PPSSPP's clock (the first gap of 1,035 ms is the settle delay after the type 15).
+- Departure datagrams (24 + 186) were read at 22:01:09.439, and PRO leave / "Removing Friend Peer" followed at 22:01:09.941 / .953, about 0.5 s later.
+- After removal: no MHNet peer listing, no sends to 127.0.0.2, and `PeerList [Active: 0]` in all 3,995 samples.
+
+### Visual evidence
+
+**Recording-verified** (stills at 0.4 s spacing):
+- the MHNet hunter is present at the entrance;
+- it moves through several intermediate positions with alternating stride poses (a walking animation), with no visible jump between consecutive stills;
+- it ends standing with its back toward the counter area, consistent with the direction of travel; the exact heading cannot be judged at this resolution;
+- after departure it is gone from the scene and the roster lists only the real hunter.
+
+Late in the run the recording also shows the real hunter changing position, with the camera rotating and on-screen controls visible. That is the real player moving during this run.
+
+**Operator-reported:** MHNet walks naturally from the Gathering Hall entrance toward the quest counter.
+
+**Stage 4B.6.4B is successful.**
+
+### Reporting discrepancy: `outbound_total`
+
+`hall_report.12_verdict outbound_total=17` while 30 datagrams were sent.
+- **Cause: a reporting omission, not a design choice or an enforcement gap.** The report formula adds only the 4B.6.3A kinds (announce, departure, presence, status 2, type 15, status 1); it was written before movement existed and never gained `walk_sent + stationary_sent`.
+- **Enforcement is correct:** `submit_kind` checks the sum of *all* submitted kinds (`total_submitted()`), including walking and stationary type 10, against `hall_outbound_total_cap(movement) = 35`.
+- **Proposed fix** (separate executable change): add `walk_sent + stationary_sent` to `outbound_total`, and assert in the scripted movement scenarios that `outbound_total == datagrams actually sent`.
+
+### Synthetic hunter phase closed
+
+The PSP-side synthetic participant lifecycle is demonstrated end to end in actual MHFU:
+- hall entry: 0x6201 → 0x6202;
+- presence;
+- visibility: status 2, type 14/15, rendered name and roster entry;
+- movement: walk, then stand;
+- departure: 0x6205 + status 1, leave notice, clean PPSSPP removal.
+
+The synthetic hunter stays a bounded diagnostic and is not developed into a game client.
+
+**Limitations that remain:**
+- no native iOS endpoint tested;
+- no actual mixed-platform session;
+- no long-duration synchronization;
+- no equipment beyond the captured unarmored template;
+- no live post-movement type-15 request observed;
+- no cooperative gameplay synchronization;
+- the prolonged scheduler-stall timeout remains unresolved.

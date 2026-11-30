@@ -196,3 +196,7 @@ Committed `0cbcafa`. Live visibility succeeded in Stage 4B.6.3B ([result](STAGE4
 ## Stage 4B.6.4A movement mode checkpoint
 
 Implemented (uncommitted), with offline and loopback verification only. It adds the movement template parser and builder (`hall_announce`), `HallMode` allowlists and caps, the movement scheduler, the pose tracking and the report line in the probe, plus `multiplayer/tools/extract_movement_template.py`. No new schema, transport or registry. Contract: [STAGE4B_HALL_DIAGNOSTIC.md](STAGE4B_HALL_DIAGNOSTIC.md#stage-4b64a-bounded-movement-mode-implemented-not-run-live). Next gate: the separately authorized Stage 4B.6.4B live run.
+
+## Stage 4B.6.4B and Stage 4C
+
+Stage 4B.6.4B live movement succeeded ([result](STAGE4B_HALL_DIAGNOSTIC.md#stage-4b64b-live-movement-result)). A narrowly scoped report fix (`outbound_total` including type 10) is proposed. Stage 4C native integration is assessed in [STAGE4C_NATIVE_INTEGRATION.md](STAGE4C_NATIVE_INTEGRATION.md), with no implementation.

@@ -113,6 +113,7 @@ Real UDP PDP transport for logical ports 10000/20001 is implemented and loopback
 | Native → PSP 0x6003, 0x6101 status 2/1, 0x6404 type 15 over the bridge | **VERIFIED (live)** | 17 datagrams per run received by PPSSPP; member type 14 answered |
 | Clean PPSSPP peer removal after departure | **VERIFIED in 4B.6.3B** (cause of the 4B.6.2 issue still INFERRED) | No listing or sends after "Removing Friend Peer" |
 | Equipment rendering beyond the unarmored template | Not demonstrated | Template only |
-| Synthetic hunter movement (type 10 outbound) | Not demonstrated live. Movement mode implemented offline | [4B.6.4A](STAGE4B_HALL_DIAGNOSTIC.md#stage-4b64a-bounded-movement-mode-implemented-not-run-live) |
+| Synthetic hunter movement (type 10 outbound) | **VERIFIED (one recorded live run; logs plus stills)** | Walk then stand; 13 updates, 667–681 ms apart. [4B.6.4B](STAGE4B_HALL_DIAGNOSTIC.md#stage-4b64b-live-movement-result) |
+| Native iOS endpoint / mixed-platform hall | Not demonstrated | [Stage 4C assessment](STAGE4C_NATIVE_INTEGRATION.md) |
 | Long-duration sync, cross-platform hall session, quests | Not demonstrated | — |
 | Native iOS MHFU acceptance | Not demonstrated | No native endpoint |
