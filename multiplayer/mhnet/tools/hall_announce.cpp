@@ -2,6 +2,8 @@
 #include "mhnet/identity.hpp"
 #include "mhnet/registry.hpp"
 #include <algorithm>
+#include <cmath>
+#include <cstring>
 #include <fstream>
 #include <new>
 
@@ -147,7 +149,8 @@ Status build_hall_minidata(const MacAddress& local, const TransportBytes& hunter
 Status build_hall_state_reply(std::string_view name, const MacAddress& peer, const TransportBytes& pose,
                               std::uint16_t transaction, TransportBytes& out) {
     if (!valid_hall_name(name)) return Status::invalid_nickname;
-    if (validate_pose_template(pose) != Status::ok) return Status::malformed_record;
+    if (pose.size() != kPoseTemplateBytes || !finite(pose.data()) || !finite(pose.data() + 4) || pose[0xA] || pose[0xB] || pose[0xC] > 1 || pose[0xD])
+        return Status::malformed_record;
     NativePeerAlias alias{}; if (encode_unicast(peer, alias) != Status::ok) return Status::invalid_mac;
     try {
         TransportBytes b(kNativeStateReplyBytes, 0);
@@ -163,6 +166,82 @@ Status build_hall_state_reply(std::string_view name, const MacAddress& peer, con
     } catch (const std::bad_alloc&) { return Status::resource_exhausted; }
 }
 
+namespace {
+float f32(const std::uint8_t* p) noexcept { float v; std::memcpy(&v, p, 4); return v; }
+std::uint16_t le16(const std::uint8_t* p) noexcept { return static_cast<std::uint16_t>(p[0] | (p[1] << 8)); }
+double heading_degrees(std::uint16_t h) noexcept { return h * 360.0 / 65536.0; }
+double angle_between(double a, double b) noexcept { double d = std::fmod(a - b + 540.0, 360.0) - 180.0; return std::fabs(d); }
+} // namespace
+
+Status parse_movement_template(const TransportBytes& bytes, const TransportBytes& pose, std::vector<MovementSample>& out) {
+    if (validate_pose_template(pose) != Status::ok) return Status::invalid_argument;
+    if (bytes.size() % kMovementSampleBytes || bytes.size() / kMovementSampleBytes < 2 || bytes.size() / kMovementSampleBytes > kMaxPathSamples)
+        return Status::invalid_length;
+    std::vector<MovementSample> samples;
+    for (std::size_t at = 0; at < bytes.size(); at += kMovementSampleBytes) {
+        if (!finite(bytes.data() + at) || !finite(bytes.data() + at + 4)) return Status::malformed_record;
+        samples.push_back({f32(bytes.data() + at), f32(bytes.data() + at + 4), le16(bytes.data() + at + 8), bytes[at + 10], bytes[at + 11]});
+    }
+    float px = f32(pose.data()), pz = f32(pose.data() + 4); bool stopped = false;
+    for (std::size_t n = 0; n < samples.size(); ++n) {
+        const auto& s = samples[n];
+        if (s.state != 0 || s.motion > 1) return Status::unsupported_profile;      // State 0, walk 1 / stand 0 only.
+        if (s.motion == 1 && stopped) return Status::unsupported_profile;          // No walking after standing.
+        stopped = stopped || s.motion == 0;
+        if (std::hypot(s.x - px, s.z - pz) > kMaxWalkStep) return Status::too_large; // Includes the step from spawn.
+        if (s.motion == 0 && n > 0 && s.heading != samples[n - 1].heading) return Status::malformed_record;
+        if (s.motion == 1 && n + 1 < samples.size()) {
+            const double dx = samples[n + 1].x - s.x, dz = samples[n + 1].z - s.z;
+            if (std::hypot(dx, dz) > 1.0 && angle_between(heading_degrees(s.heading), std::atan2(dx, dz) * 180.0 / 3.14159265358979323846) > kMaxWalkHeadingDeg)
+                return Status::malformed_record;
+        }
+        px = s.x; pz = s.z;
+    }
+    if (samples.front().motion != 1 || samples.back().motion != 0) return Status::unsupported_profile;
+    out = std::move(samples); return Status::ok;
+}
+Status load_movement_template(const std::string& path, const TransportBytes& pose, std::vector<MovementSample>& out, std::string& error) {
+    try {
+        std::ifstream in(path, std::ios::binary);
+        if (!in) { error = "movement template not readable"; return Status::not_found; }
+        TransportBytes bytes(kMaxPathSamples * kMovementSampleBytes + 1, 0);
+        in.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+        bytes.resize(static_cast<std::size_t>(in.gcount()));
+        const auto status = parse_movement_template(bytes, pose, out);
+        if (status != Status::ok) {
+            error = status == Status::invalid_length ? "movement template must be 2..6 samples of 12 bytes"
+                  : status == Status::unsupported_profile ? "movement template allows only state 0, walking (1) then standing (0), ending standing"
+                  : status == Status::too_large ? "movement template step exceeds 118 units (largest observed walking step), including from the spawn pose"
+                  : status == Status::invalid_argument ? "pose template invalid"
+                  : "movement template has non-finite coordinates or an inconsistent heading";
+        }
+        return status;
+    } catch (const std::bad_alloc&) { error = "allocation failed"; return Status::resource_exhausted; }
+}
+TransportBytes movement_pose(const MovementSample& s) {
+    TransportBytes p(kPoseTemplateBytes, 0);
+    std::memcpy(p.data(), &s.x, 4); std::memcpy(p.data() + 4, &s.z, 4);
+    p[8] = static_cast<std::uint8_t>(s.heading); p[9] = static_cast<std::uint8_t>(s.heading >> 8);
+    p[0xB] = s.state; p[0xC] = s.motion; return p;
+}
+Status build_hall_movement(std::string_view name, const MovementSample& s, std::uint16_t transaction, TransportBytes& out) {
+    if (!valid_hall_name(name)) return Status::invalid_nickname;
+    if (!std::isfinite(s.x) || !std::isfinite(s.z) || s.state != 0 || s.motion > 1) return Status::malformed_record;
+    try {
+        TransportBytes b(kNativeMovementBytes, 0);
+        constexpr std::size_t x_bytes = 20 + 16;
+        header(b, 0, kHallMessageKey, static_cast<std::uint16_t>(2 + kDescriptor + 2 + x_bytes), transaction, kMessageRepeat, 1, kBroadcastAlias);
+        std::size_t at = kPrefix + kNativeHeader;
+        write_descriptor(b, at, name); at += 2 + kDescriptor;
+        put_be16(b, at, static_cast<std::uint16_t>(x_bytes)); at += 2;
+        b[at] = static_cast<std::uint8_t>(kMovementType);
+        std::copy(kBroadcastAlias.begin(), kBroadcastAlias.end(), b.begin() + static_cast<std::ptrdiff_t>(at + 4));
+        const auto pose = movement_pose(s);                       // 0xA and 0xD stay zero (unwritten, unread).
+        std::copy(pose.begin(), pose.end(), b.begin() + static_cast<std::ptrdiff_t>(at + 20));
+        out = std::move(b); return Status::ok;
+    } catch (const std::bad_alloc&) { return Status::resource_exhausted; }
+}
+
 const char* outbound_name(HallOutbound k) noexcept {
     switch (k) {
     case HallOutbound::announce: return "0x6201_announce";
@@ -171,15 +250,22 @@ const char* outbound_name(HallOutbound k) noexcept {
     case HallOutbound::state_reply: return "0x6404_type15";
     case HallOutbound::departure: return "0x6205_departure";
     case HallOutbound::status1: return "0x6101_status1";
+    case HallOutbound::walk: return "0x6402_type10_walk";
+    case HallOutbound::stationary: return "0x6402_type10_stationary";
     default: return "unknown";
     }
 }
-bool hall_outbound_permitted(bool visibility, HallOutbound k) noexcept {
-    if (k == HallOutbound::announce || k == HallOutbound::departure) return true;
-    return visibility && k != HallOutbound::count; // Status 2 and the rest exist only in visibility mode.
+bool hall_outbound_permitted(HallMode mode, HallOutbound k) noexcept {
+    switch (k) {
+    case HallOutbound::announce: case HallOutbound::departure: return true;
+    case HallOutbound::presence: case HallOutbound::status2: case HallOutbound::state_reply: case HallOutbound::status1:
+        return mode == HallMode::visibility || mode == HallMode::movement;
+    case HallOutbound::walk: case HallOutbound::stationary: return mode == HallMode::movement; // Type 10 only in movement mode.
+    default: return false;
+    }
 }
-unsigned hall_outbound_cap(bool visibility, HallOutbound k, unsigned announce_copies) noexcept {
-    if (!hall_outbound_permitted(visibility, k)) return 0;
+unsigned hall_outbound_cap(HallMode mode, HallOutbound k, unsigned announce_copies) noexcept {
+    if (!hall_outbound_permitted(mode, k)) return 0;
     switch (k) {
     case HallOutbound::announce: return std::min(announce_copies, kMaxAnnounceCopies);
     case HallOutbound::presence: return kMaxPresence;
@@ -187,8 +273,18 @@ unsigned hall_outbound_cap(bool visibility, HallOutbound k, unsigned announce_co
     case HallOutbound::state_reply: return kMaxStateReplies;
     case HallOutbound::departure: return kMaxDeparture;
     case HallOutbound::status1: return kMaxStatus1;
+    case HallOutbound::walk: return kMaxWalkUpdates;
+    case HallOutbound::stationary: return kMaxStationaryUpdates;
     default: return 0;
     }
+}
+unsigned hall_outbound_total_cap(HallMode mode, unsigned announce_copies) noexcept {
+    switch (mode) {
+    case HallMode::announce: return std::min(announce_copies, kMaxAnnounceCopies) + kMaxDeparture;
+    case HallMode::visibility: return kMaxVisibilityOutbound;
+    case HallMode::movement: return kMaxMovementOutbound;
+    }
+    return 0;
 }
 
 HallConstruction verify_hall_construction(const PeerConfig& local, const PeerConfig& remote,

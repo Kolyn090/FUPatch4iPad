@@ -297,6 +297,18 @@ Committed `0cbcafa`.
 
 Two live runs rendered a synthetic MHNet hunter in actual MHFU in PPSSPP: an overhead name, a roster entry, entry and leave notices, a separate position, and removal on departure. All eight success criteria were met. The real-hunter criterion is operator-confirmed in run 2. The PPSSPP peer list was clean after both runs ([result](STAGE4B_HALL_DIAGNOSTIC.md#stage-4b63b-live-visibility-result)).
 
+Committed `9e89187`.
+
+## Stage 4B.6.4A bounded movement mode implemented
+
+[Stage 4B.6.4A](STAGE4B_HALL_DIAGNOSTIC.md#stage-4b64a-bounded-movement-mode-implemented-not-run-live) adds `--hall-movement` behind its own authorization:
+- the observed 4-sample entrance walk from a validated local template;
+- one type 10 every 667 ms after a successful type-14/type-15 exchange plus 1 s, then standing updates;
+- type-15 replies carry the latest transmitted target;
+- exact caps: 15 type-10 updates, 35 datagrams in total.
+
+Verified offline and on actual loopback sockets only.
+
 **Next (separately authorized):**
-1. Stage 4B.6.4: a [minimum movement diagnostic](STAGE4B_HALL_DIAGNOSTIC.md#stage-4b64-proposed-minimum-movement-diagnostic-not-implemented). It sends one short observed walk from the entrance as type 10 at the genuine 667 ms cadence, then standing samples.
+1. Stage 4B.6.4B: one recorded live movement run with the [procedure and manual criteria](STAGE4B_HALL_DIAGNOSTIC.md#stage-4b64b-live-procedure-not-executed).
 2. Later: long-duration presence, the native ABI shim, a cross-platform hall session, and quests.

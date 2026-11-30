@@ -49,6 +49,26 @@ inline TransportBytes expected_state_reply(unsigned txn, const mhnet::MacAddress
     be16(b, 24, 18); const char name[] = "MHNet"; for (std::size_t n = 0; n < 5; ++n) b[26 + 2 * n] = static_cast<std::uint8_t>(name[n]);
     be16(b, 44, 28); b[46] = 15; std::copy(peer.begin(), peer.end(), b.begin() + 50); std::copy(pose.begin(), pose.end(), b.begin() + 58); return b;
 }
+// Expected PSP 0x6402 type-10 movement (broadcast, prefix 0, repeat 0) for name "MHNet".
+inline TransportBytes expected_movement(unsigned txn, float x, float z, std::uint16_t heading, std::uint8_t motion) {
+    auto b = psp(0, 0x6402, 50, txn, 0, mhnet::kBroadcastMac, 0, 1);
+    be16(b, 24, 18); const char name[] = "MHNet"; for (std::size_t n = 0; n < 5; ++n) b[26 + 2 * n] = static_cast<std::uint8_t>(name[n]);
+    be16(b, 44, 28); b[46] = 10; std::fill(b.begin() + 50, b.begin() + 56, 0xff);
+    std::memcpy(b.data() + 58, &x, 4); std::memcpy(b.data() + 62, &z, 4); b[66] = static_cast<std::uint8_t>(heading); b[67] = static_cast<std::uint8_t>(heading >> 8);
+    b[58 + 0xC] = motion; return b;
+}
+// SYNTHETIC movement template: from the synthetic pose (100, 200, heading 0x4000 = +X) walking along +X.
+struct SyntheticSample { float x, z; std::uint16_t heading; std::uint8_t motion; };
+inline std::vector<SyntheticSample> synthetic_path() { return {{178.F, 200.F, 0x4000, 1}, {290.F, 200.F, 0x4000, 1}, {400.F, 200.F, 0x4000, 0}, {401.F, 200.F, 0x4000, 0}}; }
+inline TransportBytes encode_path(const std::vector<SyntheticSample>& path, std::uint8_t state = 0) {
+    TransportBytes t;
+    for (const auto& s : path) {
+        std::uint8_t r[12]{}; std::memcpy(r, &s.x, 4); std::memcpy(r + 4, &s.z, 4);
+        r[8] = static_cast<std::uint8_t>(s.heading); r[9] = static_cast<std::uint8_t>(s.heading >> 8); r[10] = state; r[11] = s.motion;
+        t.insert(t.end(), r, r + 12);
+    }
+    return t;
+}
 // SYNTHETIC type-14 state request from the peer (broadcast outer and nested, one residue byte).
 inline TransportBytes synthetic_state_request(const mhnet::MacAddress& dest = mhnet::kBroadcastMac) {
     auto b = psp(0, 0x6402, 35, 0x45, 0, dest, 0, 1);

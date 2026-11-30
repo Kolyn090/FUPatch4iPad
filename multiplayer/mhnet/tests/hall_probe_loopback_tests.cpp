@@ -97,7 +97,7 @@ std::string temp_file(const TransportBytes& bytes) {
 TransportBytes synthetic_template() { // Invented values in the observed structural form.
     TransportBytes t(113, 0); for (std::size_t s = 0; s < 5; ++s) t[5 + 4 * s + 1] = t[5 + 4 * s + 2] = t[5 + 4 * s + 3] = 0xff; t[0x1C] = 0x11; t[0x6E] = 7; return t;
 }
-void run_mode(bool visibility) {
+void run_mode(bool visibility, bool movement = false) {
     test::FixtureCounters counts;
     std::optional<test::LoopbackControlFixture> listener;
     try { listener.emplace(counts); } catch (const test::LoopbackDenied&) { throw Skip{EPERM}; }
@@ -107,15 +107,20 @@ void run_mode(bool visibility) {
     o.observe_ms = 100; o.timeout_ms = 2000; o.pdp_port_offset = 0;
     o.hall_announce = o.experimental_hall = o.allow_hall_transmission = o.accept_unverified_hunter_fields = true;
     o.product = std::string("ULUS10391"); o.response_ms = 1000; o.overall_ms = 10000;
-    std::string hunter, pose;
+    std::string hunter, pose, path;
     if (visibility) {
         hunter = temp_file(synthetic_template()); pose = temp_file(hall_test::synthetic_pose());
         o.accept_unverified_hunter_fields = false; o.hunter_template = hunter; o.hall_visibility = o.allow_status2 = true;
         o.pose_template = pose; o.visibility_ms = 1000; o.overall_ms = 15000; o.hall_max_datagrams = 512;
+        if (movement) {
+            path = temp_file(hall_test::encode_path(hall_test::synthetic_path()));
+            o.hall_movement = o.allow_movement = true; o.movement_template = path; o.visibility_ms = 5000; o.overall_ms = 20000;
+        }
     }
     std::ostringstream out;
     const auto result = probe::run(o, runtime, posix_control_socket_syscalls(), out);
     if (visibility) { CHECK(::unlink(hunter.c_str()) == 0 && ::unlink(pose.c_str()) == 0); }
+    if (movement) CHECK(::unlink(path.c_str()) == 0);
     for (int n = 0; n < 20; ++n) { listener->tick(); pro.step(); psp.step(); ::usleep(2000); }
     const auto& c = result.cycles[0]; const auto& h = c.hall;
     if (result.exit_code == 77 || (h.sockets.last_error && restricted(h.sockets.last_error) && !h.bridge_opened)) throw Skip{h.sockets.last_error};
@@ -134,7 +139,18 @@ void run_mode(bool visibility) {
         }
         CHECK(psp.requested && h.initialization_evidence && h.observation_completed && h.state_replies_sent == 1 && replies == 1);
         CHECK(presence == h.presence_sent && presence >= 2 && status2 == h.status2_sent && status2 >= 1 && departure == 1 && status1 == 1);
-        CHECK(psp.received.size() == h.announce_sent + h.presence_sent + h.status2_sent + h.state_replies_sent + h.departure_sent + h.status1_sent);
+        std::size_t type10 = 0; for (const auto& b : psp.received) if (hall_test::key_of(b) == 0x6402) ++type10;
+        CHECK(psp.received.size() == h.announce_sent + h.presence_sent + h.status2_sent + h.state_replies_sent + h.departure_sent + h.status1_sent + type10);
+        if (!movement) CHECK(type10 == 0);
+        if (movement) {
+            CHECK(h.movement_completed && h.walk_sent == 4 && type10 == h.walk_sent + h.stationary_sent && h.type10_failed == 0);
+            const auto expected = hall_test::synthetic_path(); std::size_t k = 0;
+            for (const auto& b : psp.received) if (hall_test::key_of(b) == 0x6402) {
+                const auto& s = expected[std::min(k, expected.size() - 1)];
+                float x; std::memcpy(&x, b.data() + 58, 4); CHECK(x == s.x && b[58 + 0xC] == s.motion); ++k;
+            }
+            std::cout << "movement loopback: " << h.walk_sent << " trajectory + " << h.stationary_sent << " final-standing type-10 updates\n";
+        }
         CHECK(hall_test::key_of(psp.received.back()) == 0x6101 && hall_test::key_of(psp.received[psp.received.size() - 2]) == 0x6205);
         std::cout << "visibility loopback: " << psp.received.size() << " datagrams (presence " << presence << ", status-2 " << status2
                   << ", type-15 " << replies << "), observation " << h.observation_ms << " ms, grace " << h.grace_ms << " ms\n";
@@ -144,7 +160,7 @@ void run_mode(bool visibility) {
     std::cout << "hall loopback: announce " << h.announce_sent << " / departure " << h.departure_sent << " datagrams, 0x6202 latency "
               << h.response_latency_ms << " ms, UDP " << h.sockets.opened << " opened / " << h.sockets.confirmed_closes << " confirmed closes\n";
 }
-void run() { run_mode(false); run_mode(true); }
+void run() { run_mode(false); run_mode(true); run_mode(true, true); }
 } // namespace
 int main() {
     try { return test::run("mhnet.hall_probe_loopback (actual TCP/UDP sockets, synthetic peer)", run); }

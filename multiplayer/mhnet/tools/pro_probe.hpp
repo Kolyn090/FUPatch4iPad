@@ -28,6 +28,9 @@ struct Options {
     bool hall_visibility{}, allow_status2{};
     std::optional<std::string> pose_template{};   // Local gitignored 14-byte type-15 pose (0x0..0xD).
     TransportTime visibility_ms{10000};
+    // Stage 4B.6.4A movement mode: separate type-10 authorization on top of --hall-visibility.
+    bool hall_movement{}, allow_movement{};
+    std::optional<std::string> movement_template{}; // Local gitignored 2..6 x 12-byte observed walk.
     unsigned announce_copies{2}; TransportTime response_ms{3000}, overall_ms{30000};
     std::size_t hall_max_datagrams{128};
 };
@@ -63,6 +66,15 @@ struct HallReport {
     std::size_t state_requests_valid{}, state_requests_early{}, state_requests_late{}, state_requests_invalid{}, state_requests_unanswered{};
     TransportTime observation_ms{}, grace_ms{}; Status visibility_status{Status::ok}, grace_status{Status::ok};
     std::uint32_t final_prefix{}; std::uint16_t final_transaction{};
+    // Stage 4B.6.4A movement (protocol events only; visual movement needs operator confirmation).
+    bool movement_requested{}, movement_started{}, movement_completed{};
+    // walk_sent = trajectory samples sent (walking and standing samples of the template);
+    // stationary_sent = repeated final standing updates after the trajectory.
+    std::size_t path_samples{}; unsigned walk_sent{}, stationary_sent{}, type10_failed{}, replies_after_movement{};
+    unsigned walking_motion_sent{}, trajectory_standing_sent{};
+    TransportTime movement_started_ms{}; // Relative to the status-2 local send.
+    const char* movement_status{"not_run"};   // completed | not_started_no_state_exchange | not_started_window | incomplete_window | send_failed | stopped
+    const char* reply_pose{"spawn_template"}; // Pose source of the latest type-15 reply: spawn_template | latest_transmitted_target.
     std::size_t native_bytes{}, psp_bytes{}, departure_native_bytes{}, departure_psp_bytes{};
     unsigned announce_submitted{}, announce_sent{}, announce_failed{};
     unsigned departure_submitted{}, departure_sent{}, departure_failed{}, refused{};

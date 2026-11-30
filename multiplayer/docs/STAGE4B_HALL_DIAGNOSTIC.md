@@ -2,7 +2,7 @@
 
 ## Status
 
-**Implemented (committed `fc90fc1`) and run once live in Stage 4B.6.2.** The [live result](#stage-4b62-live-result) demonstrates the primary objective with corroborating runtime evidence: actual MHFU in PPSSPP answered the translated 0x6201 with an accepted 0x6202. A separate issue is still unresolved: PPSSPP kept MHNet in its peer list after departure ([investigation](#stage-4b62-lingering-ppsspp-peer-investigation)). **Stage 4B.6.3A** adds a separately authorized [visibility mode](#stage-4b63a-bounded-visibility-mode-implemented-not-run-live) (committed `0cbcafa`), with a 500 ms departure grace in both modes. **Stage 4B.6.3B succeeded:** two live runs rendered a synthetic MHNet hunter inside actual PSP MHFU in PPSSPP and removed it cleanly ([result](#stage-4b63b-live-visibility-result)). The next proposal is a [movement diagnostic](#stage-4b64-proposed-minimum-movement-diagnostic-not-implemented).
+**Implemented (committed `fc90fc1`) and run once live in Stage 4B.6.2.** The [live result](#stage-4b62-live-result) demonstrates the primary objective with corroborating runtime evidence: actual MHFU in PPSSPP answered the translated 0x6201 with an accepted 0x6202. A separate issue is still unresolved: PPSSPP kept MHNet in its peer list after departure ([investigation](#stage-4b62-lingering-ppsspp-peer-investigation)). **Stage 4B.6.3A** adds a separately authorized [visibility mode](#stage-4b63a-bounded-visibility-mode-implemented-not-run-live) (committed `0cbcafa`), with a 500 ms departure grace in both modes. **Stage 4B.6.3B succeeded:** two live runs rendered a synthetic MHNet hunter inside actual PSP MHFU in PPSSPP and removed it cleanly ([result](#stage-4b63b-live-visibility-result)). **Stage 4B.6.4A** adds a separately authorized [movement mode](#stage-4b64a-bounded-movement-mode-implemented-not-run-live). It is implemented and verified offline and on loopback only.
 
 The question it is built to answer: does an actual PPSSPP MHFU game accept a translated **0x6201** hall-entry announcement and answer with **0x6202**?
 
@@ -889,7 +889,7 @@ The improvement **cannot be attributed to the 500 ms grace alone**: the departur
 - No **cooperative quest** synchronization.
 - Equipment fidelity beyond the unarmored template and armor-slot meanings stay INFERRED.
 
-## Stage 4B.6.4 proposed minimum movement diagnostic (not implemented)
+## Stage 4B.6.4 proposed minimum movement diagnostic (superseded by 4B.6.4A)
 
 **Goal.** Make the visible synthetic hunter walk one short, deterministic path between observed valid positions, then stand still and depart. The successful 4B.6.3B lifecycle and departure stay unchanged.
 
@@ -920,3 +920,236 @@ The improvement **cannot be attributed to the 500 ms grace alone**: the departur
    - whether the standing repeats are needed;
    - whether heading applies (it depends on the Cockpit check);
    - whether type-15 pose updates matter mid-window.
+
+## Stage 4B.6.4A bounded movement mode (implemented, not run live)
+
+**Status.** Implemented in `mhnet_pro_probe` and verified with scripted seams and actual loopback sockets only. No type-10 datagram has been sent live. Correct visual movement can only be confirmed by the operator watching the game. Protocol-level success is not proof of it.
+
+### Activation
+
+`--hall-movement --allow-movement-transmission --movement-template <local file>` is required on top of every visibility gate (`--hall-visibility`, `--allow-status2-transmission`, `--pose-template`, `--hunter-template` and all 4B.6.1 gates).
+- Movement options without `--hall-movement`, or `--hall-movement` without `--hall-visibility`, are rejected before any socket opens.
+- `hall_outbound_permitted(HallMode, kind)` allows type 10 (`walk`, `stationary`) **only in movement mode**.
+- Announcement-only (cap 3), visibility-only (cap 20) and receive-only modes are unchanged.
+
+### Movement template
+
+`multiplayer/tools/extract_movement_template.py` writes ignored `local/stage4b64/movement-template.bin` plus a provenance file. It uses the path containment shared with the other extractors.
+
+**Format:** 2–6 samples of 12 bytes each, little endian: f32 X, f32 Z, u16 heading, u8 state, u8 motion. No identities, names, headers, prefixes or transactions.
+
+**Selection** (same joiner and hall-entry lifecycle as the pose template):
+1. Find the first status-1 0x6201 and its first type-15 reply.
+2. After that reply, take the joiner's complete 74-byte 0x6402 type-10 broadcasts in order.
+3. Find the first sample that leaves the spawn pose while the preceding sample equals the spawn exactly.
+4. Take consecutive walking samples, then standing samples until the standing position repeats.
+
+Gaps over 1.1 s (observed cadence 0.52–1.04 s) are discontinuities, and a lifecycle end (a new 0x6201 or 0x6205) stops the search.
+
+Continuity rules:
+- the preceding spawn sample must be standing (state 0, motion 0) and come 0 < gap ≤ 1.1 s before the first walking sample;
+- every interval in the trajectory must be positive and ≤ 1.1 s;
+- the settling repeat must have the standing profile;
+- a walk that never settles inside the lifecycle is rejected.
+
+**Validation** (extractor and probe; diagnostic restrictions derived from the evidence):
+- finite X/Z, state 0, motion 1 (walking) then 0 (standing), ending standing, no walking after standing;
+- every step, including the first one from the pose template, ≤ 118 units (largest observed walking step: 117.7);
+- each walking sample's heading within 45° of the next displacement (a forward walk);
+- standing samples keep the previous heading;
+- 2–6 samples.
+
+**Real template (local, values not tracked):** the 4B.4.8 joiner's first walk from the entrance, packets 619 → 639 (84.6 s → 86.6 s).
+- Samples: 4 (walk, walk, stand, stand).
+- Steps from spawn: 78.5, 112.0, 114.0, 1.5 units.
+- Walking heading deviation from the next displacement: 12.7° and 0.0°.
+- The next sample repeats the final position.
+- Regenerated with the continuity rules: the bytes and SHA-256 are unchanged. The spawn sample was standing and 0.67 s before the walk.
+- The same walk shape appears independently for the second hunter.
+
+### Lifecycle
+
+The visibility lifecycle stays unchanged; the movement phase sits inside its observation window.
+1. Announce, then verify an accepted 0x6202.
+2. Run the 3 s join hold with presence.
+3. Send status 2.
+4. Wait for a valid type 14 and **send the type-15 reply successfully**. Movement never starts without this state exchange.
+5. Wait 1 s after that reply.
+6. **Feasibility check:** the whole path (samples × 667 ms) must fit in the remaining window. Otherwise movement does not start at all (`not_started_window`); a partial path is never started.
+7. Send each template sample once, then the final standing sample repeated until the window ends. The next update becomes due **667 ms after the previous update's successful local send completes** (set when its result is processed). Only one type-10 operation is ever outstanding, so successful transmissions are at least 667 ms apart even if a send was delayed (for example by `would_block`).
+8. Then departure (0x6205 + status 1), the 500 ms grace, DISCONNECT and closure, unchanged.
+
+Presence and status-2 refreshes continue throughout.
+
+**Deadline enforcement.** The path-fit check at step 6 is **nominal**: it assumes nominal cadence and cannot guarantee completion against later transport or scheduler delays. Before every physical bridge pump, an unsent type-10 operation whose window has expired is cancelled. Cancellation never advances the pose, is not counted as a send failure and is never retried. No type 10 is physically sent after the deadline. A path cut short this way is reported as `movement_status=incomplete_window` with a `partial` outcome, and departure capacity is unaffected.
+
+**Scheduling.** All waits use monotonic time. After a delayed scheduler tick there is **no catch-up burst**:
+- type 10 resumes 667 ms after the late send;
+- presence and status-2 refreshes resume one interval after the late tick instead of sending the missed intervals back to back.
+
+### Type-10 construction
+
+Each update is a native 0x6402 type 10, built independently:
+- family 1, kind 0x10, outer broadcast alias, nested broadcast alias;
+- descriptor = the synthetic name;
+- payload X, Z, heading, state and motion; bytes 0xA, 0xD and 0xE–0xF are zero (unwritten and unread);
+- **prefix 0 and repeat 0, sent once** (VERIFIED: every captured type 10 has prefix 0, repeat 0, broadcast, 74 bytes);
+- the next shared transaction.
+
+Copies are never repeated (unlike minidata). The codec translates each update to 74 PSP bytes; the dry run round-trips every template sample.
+
+**Counter progression** (scripted `full` scenario): presence and minidata keep advancing the prefix (207, 231, 255, 441, …), while type 10 and type 15 use prefix 0. The transaction increases by one per record across every kind; for example, type 15 = 5, then type 10 = 7, 8, 10, 12, and so on, interleaved with presence and refreshes.
+
+### Pose consistency
+
+`current_pose` starts as the spawn pose template. It advances to a sample **only when that sample's type-10 local send succeeds**. Later type-15 replies use `current_pose`: X, Z, heading, state 0, the sample's motion, area and flag 0.
+
+This is the **latest target MHNet transmitted**, not the remote game's interpolated position, which MHNet cannot observe. The report shows `reply_pose=latest_transmitted_target` and counts `replies_after_movement`.
+
+### Budget (exact, enforced)
+
+| Item | Cap |
+|---|---|
+| Walking updates (template samples) | 6 |
+| Stationary updates | 15 |
+| Combined type 10 | **15** (= 10,000 / 667), also bounded by the window |
+| Visibility messages | Unchanged (0x6201 ×2, 0x6003 ×7, status 2 ×6, type 15 ×3, departure ×1, status 1 ×1) |
+| **Total in movement mode** | **35** (visibility-only stays 20) |
+
+The type-15 cap stays at 3. With the real 4-sample path and a type 14 arriving about 0.8 s after status 2, a 10 s window gives about 4 walking and 7–8 stationary updates, so about 29 datagrams in total.
+
+### Failure handling
+
+All earlier safeguards apply to type 10:
+- the exact expected peer, BSSID and generation, checked before every submission and pump;
+- late hall-full handling;
+- per-kind and total caps;
+- deadlines;
+- separate primary and cleanup outcomes;
+- the grace.
+
+Type 10 is never sent after a membership change, a late hall-full, the start of departure, the end of the window or a movement failure.
+
+**Movement send failure:** no further type 10, the pose is not advanced, the failure is preserved (`movement_status=send_failed`, `type10_failed`), and bounded departure follows. An update cancelled because departure started is logged and is not counted as a failure.
+
+**Outcome:** `complete` requires all of the following; otherwise it is `partial` (exit 1):
+- every template sample sent;
+- no type-10 failure;
+- the existing visibility conditions.
+
+**`hall_report.15_movement`** reports:
+- status (`completed`, `not_started_no_state_exchange`, `not_started_window`, `incomplete_window`, `send_failed` or `stopped`);
+- path samples, whether movement started, and when relative to status 2;
+- `trajectory_sent=N/total` (template samples sent), split into `walking_updates` (motion 1) and `trajectory_standing_updates` (the template's motion-0 samples);
+- `final_standing_repeats` (repeats after the trajectory), `type10_total` and `type10_failed`;
+- whether movement completed;
+- replies after movement and the reply pose source;
+- `visual_movement=operator_confirmation_required`.
+
+### Verification (synthetic, isolated)
+
+**`mhnet.pro_probe` (3,282 checks)** adds:
+- **movement authorization:** each flag required; movement requires visibility; stray options rejected in other modes;
+- **mode allowlist:** type 10 forbidden in announcement and visibility modes; caps 6/15/15 with totals 3/20/35;
+- **template validation:** sample count, state, running, missing final standing, walking after standing, spawn mismatch, excessive step, heading inconsistency, a turning standing sample, NaN, partial sample, non-stationary pose; plus builder round-trip;
+- **seven movement scenarios:** full (exact type-10 bytes, counter progression, movement starting ≥ 1000 ms after the first type 15, 667–700 ms spacing, a second type 14 answered with the latest target), no state exchange, window too short, movement send failure, peer joining during movement, delayed scheduler tick (no burst), and late hall-full during movement;
+- **three timing scenarios:**
+  - a type-10 send blocked by `would_block` for 400 ms then succeeding, checking that *successful-send* spacing stays ≥ 667 ms;
+  - a trajectory send blocked across the observation deadline, which is cancelled without being sent and gives `incomplete_window` and `partial`, with departure still sent;
+  - a scheduler delay that stops the path completing.
+
+  Every movement scenario also checks that no successful type 10 is sent after the window.
+
+**`multiplayer/tools/test_extract_movement_template.py` (16 synthetic cases):**
+- chronology: walk before the reply, member samples, walk not starting at spawn, walk after departure;
+- invalid fields: running, NaN, excessive step, heading, standing turn, walking after stopping, state;
+- structure: missing final standing, discontinuity, too many samples, incomplete record;
+- continuity: spawn sample not standing, spawn gap too large, non-increasing time, settling repeat not standing, walk that never settles.
+
+**`mhnet.hall_probe_loopback`** now also runs movement mode on actual sockets (5 s window). The scripted endpoint answers with a type 14; MHNet completes the 4-sample walk plus stationary updates, received in template order, then departs, with all sockets closed.
+
+Both builds pass 19/19. The dry run with all three real local templates round-trips every record, including the four type-10 updates, through the codec (`fits_window=1`).
+
+### Stage 4B.6.4B live procedure (not executed)
+
+**Do not run until separately authorized.** Prerequisites are those of 4B.6.3B, plus:
+- **Clean peer list:** confirm it in the SCENET log.
+- **Positioning:** the real hunter stands away from both the entrance and the walk path. The template walks from the entrance spawn roughly in the direction the joiner walked in the capture.
+- **Recording:** **record the whole experiment** from launch until about 3 s after exit.
+- **Movement template:** if `multiplayer/local/stage4b64/movement-template.bin` (48 bytes) is missing, regenerate it from the repository root:
+
+```bash
+python3 -I multiplayer/tools/extract_movement_template.py multiplayer/local/stage4b48/decoded.json multiplayer/local/stage4b64/movement-template.bin
+```
+
+**PPSSPP logging:**
+
+```bash
+/Applications/PPSSPPSDL.app/Contents/MacOS/PPSSPPSDL 2>&1 | tee "$HOME/Desktop/ppsspp-hall-movement-debug.txt"
+```
+
+**Dry run:**
+
+```bash
+/Users/kolynlin/Code/FUPatch4iPad/multiplayer/local/build/mhnet/mhnet_pro_probe --dry-run \
+  --server 127.0.0.1 --port 27312 --source-ip 127.0.0.2 \
+  --mac 02:4D:48:00:00:01 --nickname MHNetProbe \
+  --room-family Q --room-index <nn> --require-existing-group \
+  --expect-peer-mac <PPSSPP-virtual-MAC> --expect-peer-ip 127.0.0.1 \
+  --timeout-ms 5000 --observe-ms 2000 --cleanup-ms 1000 --cycles 1 \
+  --pdp-port-offset 0 --product ULUS10391 \
+  --hall-announce --experimental-hall --allow-hall-announce-transmission \
+  --hunter-template /Users/kolynlin/Code/FUPatch4iPad/multiplayer/local/stage4b61/hunter-template.bin \
+  --hall-visibility --allow-status2-transmission \
+  --pose-template /Users/kolynlin/Code/FUPatch4iPad/multiplayer/local/stage4b63/pose-template.bin \
+  --hall-movement --allow-movement-transmission \
+  --movement-template /Users/kolynlin/Code/FUPatch4iPad/multiplayer/local/stage4b64/movement-template.bin \
+  --hall-name MHNet --announce-copies 2 --response-ms 3000 --visibility-observe-ms 10000 \
+  --overall-ms 30000 --hall-max-datagrams 512
+```
+
+**Live run:** the same arguments with `--execute` in place of `--dry-run`, piped to a log:
+
+```bash
+/Users/kolynlin/Code/FUPatch4iPad/multiplayer/local/build/mhnet/mhnet_pro_probe --execute \
+  --server 127.0.0.1 --port 27312 --source-ip 127.0.0.2 \
+  --mac 02:4D:48:00:00:01 --nickname MHNetProbe \
+  --room-family Q --room-index <nn> --require-existing-group \
+  --expect-peer-mac <PPSSPP-virtual-MAC> --expect-peer-ip 127.0.0.1 \
+  --timeout-ms 5000 --observe-ms 2000 --cleanup-ms 1000 --cycles 1 \
+  --pdp-port-offset 0 --product ULUS10391 \
+  --hall-announce --experimental-hall --allow-hall-announce-transmission \
+  --hunter-template /Users/kolynlin/Code/FUPatch4iPad/multiplayer/local/stage4b61/hunter-template.bin \
+  --hall-visibility --allow-status2-transmission \
+  --pose-template /Users/kolynlin/Code/FUPatch4iPad/multiplayer/local/stage4b63/pose-template.bin \
+  --hall-movement --allow-movement-transmission \
+  --movement-template /Users/kolynlin/Code/FUPatch4iPad/multiplayer/local/stage4b64/movement-template.bin \
+  --hall-name MHNet --announce-copies 2 --response-ms 3000 --visibility-observe-ms 10000 \
+  --overall-ms 30000 --hall-max-datagrams 512 \
+  2>&1 | tee "$HOME/Desktop/mhnet-hall-movement-live.txt"
+```
+
+**Manual confirmation required (each one independently):**
+1. the synthetic hunter appears at the entrance;
+2. an actual **walking animation** plays;
+3. the **position changes** along a short path;
+4. the final **facing direction** matches the walk;
+5. the movement is **smooth**, not jumping or teleporting;
+6. the hunter **transitions to standing** and stays put;
+7. the real hunter can still be **controlled normally**;
+8. the synthetic hunter **disappears cleanly** after departure;
+9. **clean PPSSPP peer removal** in the log.
+
+The tool's `hall_report.15_movement status=completed` shows only that every update was locally sent.
+
+**Maximum application transmissions:** 35 (about 29 expected).
+
+### Remaining uncertainties (4B.6.4A)
+
+1. Whether the receiver interpolates our updates smoothly. The snap threshold is UNKNOWN; template steps stay within observed walking steps.
+2. Whether heading is applied (it depends on the receiver's Cockpit check for that state and motion).
+3. Whether the standing repeats are needed (the genuine producer sends unconditionally).
+4. Whether type-15 replies after movement are consistent with the remote game's own interpolated state.
+5. Whether the walk direction relative to the real hunter's position keeps the two distinguishable (operator positioning).
+6. Unchanged: long-duration sync, native iOS, cross-platform sessions, quests, equipment beyond the template.
+7. **Known limitation (observed in a scripted test, root cause not established):** after a scheduler stall longer than the 5 s PDP write timeout, the first datagram queued right after the stall can be finalized locally as `timeout` instead of being sent. This is INFERRED to relate to the Session clock at queue time. It appears as a reported send failure, never as an unauthorized or late transmission. The scripted tests use stalls shorter than the write timeout.

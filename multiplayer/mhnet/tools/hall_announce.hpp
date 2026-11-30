@@ -73,7 +73,8 @@ Status build_hall_presence(std::uint32_t prefix, std::uint16_t transaction, Tran
 Status build_hall_minidata(const MacAddress& local, const TransportBytes& hunter_template, std::uint8_t lobby_status,
                            std::uint32_t prefix, std::uint16_t transaction, TransportBytes& out);
 // 0x6404 type 15 state reply, unicast to peer (outer and nested destination), descriptor = name,
-// payload = pose template + two zero bytes. Single-send: prefix 0, repeat 0.
+// payload = pose + two zero bytes. Single-send: prefix 0, repeat 0. The pose must have finite X/Z,
+// area and flag 0, state 0 and motion 0 or 1 (the template pose or the latest movement target).
 Status build_hall_state_reply(std::string_view name, const MacAddress& peer, const TransportBytes& pose,
                               std::uint16_t transaction, TransportBytes& out);
 // Departure with an explicit transaction (the no-argument form uses transaction 2).
@@ -93,13 +94,47 @@ private:
 };
 
 // Outbound kinds and the per-mode allowlist and hard caps (Stage 4B.6.3A section of the doc).
-enum class HallOutbound : std::uint8_t { announce, presence, status2, state_reply, departure, status1, count };
+enum class HallOutbound : std::uint8_t { announce, presence, status2, state_reply, departure, status1, walk, stationary, count };
 inline constexpr unsigned kMaxPresence = 7, kMaxStatus2 = 6, kMaxStateReplies = 3, kMaxDeparture = 1, kMaxStatus1 = 1;
 inline constexpr unsigned kMaxVisibilityOutbound = kMaxAnnounceCopies + kMaxPresence + kMaxStatus2 + kMaxStateReplies + kMaxDeparture + kMaxStatus1; // 20
 inline constexpr TransportTime kJoinHoldMs = 3000, kPresenceIntervalMs = 2000, kStatusRefreshMs = 2000, kDepartureGraceMs = 500;
 const char* outbound_name(HallOutbound kind) noexcept;
-bool hall_outbound_permitted(bool visibility, HallOutbound kind) noexcept;
-unsigned hall_outbound_cap(bool visibility, HallOutbound kind, unsigned announce_copies) noexcept;
+// Diagnostic modes: announcement-only (0x6201/0x6205), visibility (+ presence, status 2/1, type 15),
+// movement (+ type 10 walk/stationary updates). Each mode keeps the previous mode's caps.
+enum class HallMode : std::uint8_t { announce, visibility, movement };
+bool hall_outbound_permitted(HallMode mode, HallOutbound kind) noexcept;
+unsigned hall_outbound_cap(HallMode mode, HallOutbound kind, unsigned announce_copies) noexcept;
+unsigned hall_outbound_total_cap(HallMode mode, unsigned announce_copies) noexcept;
+inline bool hall_outbound_permitted(bool visibility, HallOutbound kind) noexcept {
+    return hall_outbound_permitted(visibility ? HallMode::visibility : HallMode::announce, kind);
+}
+inline unsigned hall_outbound_cap(bool visibility, HallOutbound kind, unsigned announce_copies) noexcept {
+    return hall_outbound_cap(visibility ? HallMode::visibility : HallMode::announce, kind, announce_copies);
+}
+
+// ---- Stage 4B.6.4A movement (0x6402 type 10, existing experimental schema) ----
+// Template: 2..6 samples of 12 bytes (f32 X, f32 Z, u16 heading, u8 state, u8 motion; LE) from an
+// observed joiner walk. Diagnostic restrictions (evidence: 4B.4.8 capture, 4B.4.4/4B.4.6 static):
+// state 0; motion 1 (walking) then 0 (standing), ending standing; every step, including from the
+// spawn pose, <= 118 units (largest observed walking step 117.7); walking heading within 45 deg of
+// the next displacement (forward walk); standing samples keep the previous heading.
+inline constexpr std::size_t kMovementSampleBytes = 12, kMaxPathSamples = 6;
+inline constexpr float kMaxWalkStep = 118.0F;
+inline constexpr double kMaxWalkHeadingDeg = 45.0;
+inline constexpr std::size_t kNativeMovementBytes = 92, kPspMovementBytes = 74;
+inline constexpr std::uint32_t kMovementType = 10;
+// Genuine producer: every 20 frames (VERIFIED 665..668 ms), single-send (prefix 0, repeat 0).
+inline constexpr TransportTime kMovementIntervalMs = 667, kMovementSettleMs = 1000;
+inline constexpr unsigned kMaxWalkUpdates = kMaxPathSamples, kMaxStationaryUpdates = 15, kMaxType10 = 15; // 15 = 10000 / 667.
+inline constexpr unsigned kMaxMovementOutbound = kMaxVisibilityOutbound + kMaxType10; // 35
+struct MovementSample { float x{}, z{}; std::uint16_t heading{}; std::uint8_t state{}, motion{}; };
+Status parse_movement_template(const TransportBytes& bytes, const TransportBytes& pose_template, std::vector<MovementSample>& out);
+Status load_movement_template(const std::string& path, const TransportBytes& pose_template, std::vector<MovementSample>& out, std::string& error);
+// Native 0x6402 type 10 broadcast: descriptor = name, nested broadcast, payload X/Z/heading/state/motion,
+// bytes 0xA, 0xD, 0xE..0xF zero. Single-send: prefix 0, repeat 0.
+Status build_hall_movement(std::string_view name, const MovementSample& sample, std::uint16_t transaction, TransportBytes& out);
+// Type-15 pose bytes (0x0..0xD) describing a sample: X, Z, heading, area 0, state, motion, flag 0.
+TransportBytes movement_pose(const MovementSample& sample);
 
 // Read-only view of one translated native lobby datagram (BE32 prefix + 30-byte native header).
 struct NativeLobbyView {

@@ -304,3 +304,17 @@ These are synthetic and isolated results. Game acceptance of the announcement is
 Existing 4B.6.1 scenarios now include the grace and pass unchanged otherwise. The template extractor checks (7) still pass.
 
 These are synthetic results. Rendered hunter visibility needs a live run with operator confirmation.
+
+## Stage 4B.6.4A movement mode coverage
+
+**VERIFIED on this macOS host:** 19/19 CTest entries pass in both the normal and ASan+UBSan builds, with no warnings and no sanitizer reports.
+
+| Suite | Kind | Result |
+|---|---|---|
+| `mhnet.pro_probe` | Scripted seams; SYNTHETIC template, pose, path and peer messages | 3,282 checks (was 2,561) |
+| `mhnet.hall_probe_loopback` | Actual sockets: announcement-only, visibility (1 s) and movement (5 s) runs | Passes (≈7,200–7,600 checks; varies with polling), also under sanitizers |
+| `multiplayer/tools/test_extract_movement_template.py` | Python `unittest`, SYNTHETIC packets | 16 cases |
+
+Coverage is listed in the [diagnostic spec](STAGE4B_HALL_DIAGNOSTIC.md#verification-synthetic-isolated-1). The pose (9) and hunter (7) extractor checks still pass.
+
+These are synthetic results; visual movement needs a recorded live run with operator confirmation.

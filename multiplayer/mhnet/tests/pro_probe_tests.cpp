@@ -16,6 +16,7 @@ namespace {
 class Clock final : public probe::Runtime {
 public:
     TransportTime time{1000}, cancel_at{std::numeric_limits<TransportTime>::max()};
+    TransportTime jump_at{std::numeric_limits<TransportTime>::max()}, jump_by{}; // One-shot delayed scheduler tick.
     std::size_t waits{}, idle_waits{}; Status wait_status{Status::ok}, idle_wait_status{Status::ok};
     TransportTime idle_elapsed{}, cancel_idle_after{std::numeric_limits<TransportTime>::max()};
     unsigned maximum_idle_wait{}; const unsigned* live_resources{};
@@ -36,7 +37,9 @@ public:
             if(idle_elapsed>=cancel_idle_after) cancel_at=time;
             return idle_wait_status;
         }
-        time+=elapsed; return wait_status;
+        time+=elapsed;
+        if(time>=jump_at) { time+=jump_by; jump_at=std::numeric_limits<TransportTime>::max(); }
+        return wait_status;
     }
 };
 // No OS sockets. Independent scripted wire expectations reused from the Stage 4B.1 fixture.
@@ -799,7 +802,7 @@ void visibility_arguments() {
     CHECK(probe::parse(vis,parsed,error)==Status::ok && parsed.hall_visibility && parsed.allow_status2 && parsed.visibility_ms==10000);
     { Server io; Clock clock; hall_test::ScriptedPeer udp; std::ostringstream out; CHECK(probe::run(parsed,clock,io,out,nullptr,&udp).exit_code==0 && !io.opened && !udp.opened);
       const auto t=out.str();
-      CHECK(t.find("max_outbound=20 departure_grace_ms=500")!=std::string::npos && t.find("key=0x6404_type15 native_bytes=92 psp_bytes=74 codec=ok round_trip=1")!=std::string::npos);
+      CHECK(t.find("max_outbound=20 hall_movement=0 departure_grace_ms=500")!=std::string::npos && t.find("key=0x6404_type15 native_bytes=92 psp_bytes=74 codec=ok round_trip=1")!=std::string::npos);
       CHECK(t.find("key=0x6101_status2 native_bytes=222 psp_bytes=186 codec=ok round_trip=1")!=std::string::npos && t.find("key=0x6003 native_bytes=34 psp_bytes=24")!=std::string::npos); }
     // Separate authorization: each visibility gate is required; announcement-only rejects visibility options.
     for(const char* drop:{"--hall-visibility","--allow-status2-transmission","--pose-template"}) {
@@ -964,10 +967,176 @@ void visibility_scenarios() {
         }
     }
 }
+
+// ---- Stage 4B.6.4A movement mode (scripted; SYNTHETIC template, pose, path and peer messages) ----
+struct MoveFiles : VisFiles { std::string path; MoveFiles() : path(write_temp(hall_test::encode_path(hall_test::synthetic_path()))) {} ~MoveFiles() { ::unlink(path.c_str()); } };
+probe::Options movement_options(const MoveFiles& f) {
+    auto o=visibility_options(f); o.hall_movement=o.allow_movement=true; o.movement_template=f.path; return o;
+}
+void movement_arguments() {
+    MoveFiles f; probe::Options parsed; std::string error;
+    std::vector<std::string_view> vis;
+    for(const auto a:hall_base) if(a!="--accept-unverified-zero-hunter-fields") vis.push_back(a);
+    for(const auto& a:std::vector<std::string_view>{"--hunter-template",f.hunter,"--hall-visibility","--allow-status2-transmission","--pose-template",f.pose}) vis.push_back(a);
+    auto mv=vis; for(const auto& a:std::vector<std::string_view>{"--hall-movement","--allow-movement-transmission","--movement-template",f.path}) mv.push_back(a);
+    CHECK(probe::parse(mv,parsed,error)==Status::ok && parsed.hall_movement && parsed.allow_movement);
+    { Server io; Clock clock; hall_test::ScriptedPeer udp; std::ostringstream out; CHECK(probe::run(parsed,clock,io,out,nullptr,&udp).exit_code==0 && !io.opened && !udp.opened);
+      const auto t=out.str();
+      CHECK(t.find("hall movement template samples=4 walking=2 standing=2 path_ms=2668 key=0x6402_type10 native_bytes=92 psp_bytes=74 codec_round_trip=1 fits_window=1")!=std::string::npos);
+      CHECK(t.find("0x6402_type10x15 max_outbound=35 hall_movement=1")!=std::string::npos); }
+    for(const char* drop:{"--hall-movement","--allow-movement-transmission","--movement-template"}) {
+        std::vector<std::string_view> args; for(std::size_t n=0;n<mv.size();++n) { if(mv[n]==drop) { if(mv[n]=="--movement-template") ++n; continue; } args.push_back(mv[n]); }
+        CHECK(probe::parse(args,parsed,error)!=Status::ok);
+    }
+    // Movement requires visibility: drop the visibility opt-in.
+    std::vector<std::string_view> no_vis; for(const auto a:mv) if(a!="--hall-visibility") no_vis.push_back(a); CHECK(probe::parse(no_vis,parsed,error)!=Status::ok);
+    for(const auto& extra:std::vector<std::vector<std::string_view>>{{"--allow-movement-transmission"},{"--movement-template",f.path}}) {
+        auto args=vis; args.insert(args.end(),extra.begin(),extra.end()); CHECK(probe::parse(args,parsed,error)==Status::invalid_argument);
+        std::vector<std::string_view> legacy{"--dry-run"}; legacy.insert(legacy.end(),extra.begin(),extra.end()); CHECK(probe::parse(legacy,parsed,error)==Status::invalid_argument);
+    }
+    // Type 10 is permitted only in movement mode, with exact caps.
+    using K=probe::HallOutbound; using M=probe::HallMode;
+    for(const auto m:{M::announce,M::visibility}) for(const auto k:{K::walk,K::stationary}) CHECK(!probe::hall_outbound_permitted(m,k) && probe::hall_outbound_cap(m,k,2)==0);
+    CHECK(probe::hall_outbound_cap(M::movement,K::walk,2)==6 && probe::hall_outbound_cap(M::movement,K::stationary,2)==15 && probe::kMaxType10==15);
+    CHECK(probe::hall_outbound_total_cap(M::announce,2)==3 && probe::hall_outbound_total_cap(M::visibility,2)==20 && probe::hall_outbound_total_cap(M::movement,2)==35);
+    for(const auto k:{K::announce,K::presence,K::status2,K::state_reply,K::departure,K::status1}) CHECK(probe::hall_outbound_cap(M::movement,k,2)==probe::hall_outbound_cap(M::visibility,k,2));
+    // Template validation (synthetic paths).
+    const auto pose=hall_test::synthetic_pose(); std::vector<probe::MovementSample> out;
+    CHECK(probe::parse_movement_template(hall_test::encode_path(hall_test::synthetic_path()),pose,out)==Status::ok && out.size()==4 && out[1].x==290.F && out[3].motion==0);
+    auto path=hall_test::synthetic_path();
+    const auto bad=[&](std::vector<hall_test::SyntheticSample> p,Status expected,std::uint8_t state=0) { std::vector<probe::MovementSample> o; CHECK(probe::parse_movement_template(hall_test::encode_path(p,state),pose,o)==expected && o.empty()); };
+    bad({path[0]},Status::invalid_length);                                                          // One sample.
+    { auto p=path; p.insert(p.end(),{path[3],path[3],path[3]}); bad(p,Status::invalid_length); }     // Seven samples.
+    bad(path,Status::unsupported_profile,6);                                                        // State 6.
+    { auto p=path; p[1].motion=2; bad(p,Status::unsupported_profile); }                              // Running.
+    { auto p=path; p[3].motion=1; bad(p,Status::unsupported_profile); }                              // Missing final standing (walking after stop).
+    { auto p=path; p.pop_back(); p.back().motion=1; bad(p,Status::unsupported_profile); }           // Ends walking.
+    { auto p=path; p[0].x=250.F; bad(p,Status::too_large); }                                          // Spawn mismatch: 150 from spawn.
+    { auto p=path; p[1].x=330.F; bad(p,Status::too_large); }                                          // Step 152.
+    { auto p=path; p[0].heading=0xC000; bad(p,Status::malformed_record); }                           // Faces -X while walking +X.
+    { auto p=path; p[3].heading=0x5000; bad(p,Status::malformed_record); }                           // Standing turns.
+    { auto p=path; p[1].z=std::numeric_limits<float>::quiet_NaN(); bad(p,Status::malformed_record); }
+    { TransportBytes t=hall_test::encode_path(path); t.pop_back(); std::vector<probe::MovementSample> o; CHECK(probe::parse_movement_template(t,pose,o)==Status::invalid_length); }
+    { std::vector<probe::MovementSample> o; auto moving=pose; moving[0xC]=1; CHECK(probe::parse_movement_template(hall_test::encode_path(path),moving,o)==Status::invalid_argument); }
+    TransportBytes file_bytes; const auto bad_file=write_temp(hall_test::encode_path(path,6));
+    CHECK(probe::load_movement_template(bad_file,pose,out,error)==Status::unsupported_profile && error.find("state 0")!=std::string::npos); ::unlink(bad_file.c_str());
+    // Builder: native type 10 round-trips through the codec to the expected PSP size.
+    TransportBytes native; CHECK(probe::build_hall_movement("MHNet",{178.F,200.F,0x4000,0,1},6,native)==Status::ok && native.size()==92);
+    const PeerConfig local{{2,0x4d,0x48,0,0,1},{127,0,0,2},"MHNetProbe"}, remote{{2,0x4d,0x48,0,0,2},{192,168,1,2},"Expected"};
+    const auto v=probe::verify_hall_construction(local,remote,native,probe::kPspMovementBytes); CHECK(v.status==Status::ok && v.round_trip);
+    probe::NativeLobbyView view; CHECK(probe::inspect_native_lobby(native,view)==Status::ok && view.message && view.x_type==10 && view.key==0x6402 && view.repeat==0 && view.sequence==0);
+    TransportBytes x; CHECK(probe::build_hall_movement("MHNet",{1.F,2.F,0,6,0},6,x)==Status::malformed_record && x.empty());
+}
+enum class Mv { full, no_init, window_short, send_fail, peer_joins, delayed_tick, late_full, would_block, deadline_cross, scheduler_delay };
+void movement_scenarios() {
+    MoveFiles f; const auto hunter=synthetic_template(), pose=hall_test::synthetic_pose(); const MacAddress peer_mac{2,0x4d,0x48,0,0,2};
+    const auto path=hall_test::synthetic_path();
+    for(unsigned m=0;m<=static_cast<unsigned>(Mv::scheduler_delay);++m) {
+        const auto mode=static_cast<Mv>(m);
+        Clock clock; Server io; io.clock=&clock; io.receive_chunk=4096; hall_test::ScriptedPeer udp; udp.now=[&] { return clock.time; };
+        auto o=movement_options(f); if(mode==Mv::window_short) o.visibility_ms=1000; if(mode==Mv::deadline_cross || mode==Mv::scheduler_delay) o.visibility_ms=4000;
+        const TransportEndpoint peer{*o.expect_peer_ip,10000}; std::ostringstream out;
+        bool accepted=false, requested=false, second=false, joined=false; unsigned moves=0;
+        if(mode==Mv::send_fail) udp.fail_send=[&](const TransportBytes& b) { return hall_test::key_of(b)==0x6402 && ++moves==2 ? EPERM : 0; };
+        // would_block: the 2nd type-10 update is blocked (EAGAIN) for 400 ms, then succeeds.
+        // deadline_cross: the 4th trajectory update is blocked past the observation deadline.
+        std::vector<TransportBytes> distinct; TransportTime blocked_since=0;
+        if(mode==Mv::would_block || mode==Mv::deadline_cross) udp.fail_send=[&](const TransportBytes& b) {
+            if(hall_test::key_of(b)!=0x6402) return 0;
+            if(std::find(distinct.begin(),distinct.end(),b)==distinct.end()) distinct.push_back(b);
+            const std::size_t index=static_cast<std::size_t>(std::find(distinct.begin(),distinct.end(),b)-distinct.begin());
+            const std::size_t target=mode==Mv::would_block?1:3;
+            if(index!=target) return 0;
+            if(!blocked_since) blocked_since=clock.time;
+            return clock.time<blocked_since+(mode==Mv::would_block?400U:2000U) ? EAGAIN : 0;
+        };
+        io.on_poll=[&] { if(mode==Mv::peer_joins && !joined && udp.count(0x6402)>=2) { auto other=test::peer_bytes(); other[134]=3; other[138]=3; io.queue(other); joined=true; } };
+        udp.on_send=[&](const TransportBytes& b) {
+            const auto key=hall_test::key_of(b);
+            if(key==0x6201 && !accepted) { udp.inbound.push_back({peer,hall_test::synthetic_reply(o.mac,0)}); accepted=true; }
+            if(key==0x6101 && b[26+0x9F]==2 && !requested && mode!=Mv::no_init) { udp.inbound.push_back({peer,hall_test::synthetic_state_request()}); requested=true; }
+            if(key==0x6402) {
+                if(mode==Mv::delayed_tick && udp.count(0x6402)==1) { clock.jump_at=clock.time; clock.jump_by=3000; }
+                if(mode==Mv::scheduler_delay && udp.count(0x6402)==1) { clock.jump_at=clock.time; clock.jump_by=3000; }
+                if(mode==Mv::late_full && udp.count(0x6402)==2) udp.inbound.push_back({peer,hall_test::synthetic_reply(o.mac,0x8072)});
+                // After the path: a second state request must be answered with the latest transmitted target.
+                if(mode==Mv::full && !second && b[58+0xC]==0 && udp.count(0x6402)==static_cast<std::size_t>(path.size())) { udp.inbound.push_back({peer,hall_test::synthetic_state_request()}); second=true; }
+            }
+        };
+        const auto r=probe::run(o,clock,io,out,nullptr,&udp); const auto text=out.str(); io.on_poll=nullptr;
+        const auto& c=r.cycles[0]; const auto& h=c.hall;
+        const int expected=mode==Mv::full||mode==Mv::delayed_tick||mode==Mv::would_block?0:1;
+        if(r.exit_code!=expected) std::cerr<<"movement scenario="<<m<<"\n"<<text;
+        CHECK(r.exit_code==expected);
+        // Exact bytes and counter progression of every attempted datagram (sent or failed).
+        unsigned prefix=207, txn=2, path_index=0; TransportBytes last_status2; std::vector<TransportTime> move_at; TransportTime first_reply_at=0;
+        TransportBytes latest_pose=pose; std::size_t replies=0;
+        for(std::size_t n=0;n<udp.attempted.size();++n) {
+            const auto& b=udp.attempted[n]; const auto key=hall_test::key_of(b);
+            if(key==0x6201) continue;
+            if(key==0x6402 && std::find(udp.attempted.begin(),udp.attempted.begin()+static_cast<std::ptrdiff_t>(n),b)!=udp.attempted.begin()+static_cast<std::ptrdiff_t>(n)) continue; // Same operation retried after would_block.
+            if(key==0x6101 && b==last_status2) continue;
+            CHECK(hall_test::txn_of(b)==txn);
+            if(key==0x6003) { CHECK(b==hall_test::expected_presence(prefix,txn)); prefix+=24; }
+            else if(key==0x6101 && b[26+0x9F]==2) { CHECK(b==hall_test::expected_minidata(prefix,txn,hunter,2)); last_status2=b; prefix+=186; }
+            else if(key==0x6101) { CHECK(b==hall_test::expected_minidata(prefix,txn,hunter,1)); prefix+=186; }
+            else if(key==0x6404) { CHECK(b==hall_test::expected_state_reply(txn,peer_mac,latest_pose)); ++replies; }
+            else if(key==0x6205) CHECK(b==hall_test::psp(0,0x6205,0,txn,0,kBroadcastMac,0));
+            else if(key==0x6402) {
+                const auto& s=path[std::min<std::size_t>(path_index,path.size()-1)];
+                CHECK(b==hall_test::expected_movement(txn,s.x,s.z,s.heading,s.motion));
+                const bool ok=std::find_if(udp.sent.begin(),udp.sent.end(),[&](const auto& e) { return e.second==b; })!=udp.sent.end();
+                if(ok) { latest_pose=pose; std::memcpy(latest_pose.data(),&s.x,4); std::memcpy(latest_pose.data()+4,&s.z,4); latest_pose[8]=static_cast<std::uint8_t>(s.heading); latest_pose[9]=static_cast<std::uint8_t>(s.heading>>8); latest_pose[0xC]=s.motion; }
+                ++path_index;
+            } else CHECK(false);
+            ++txn;
+        }
+        for(std::size_t n=0;n<udp.sent.size();++n) {
+            const auto key=hall_test::key_of(udp.sent[n].second);
+            if(key==0x6402) move_at.push_back(udp.sent_at[n]);
+            if(key==0x6404 && !first_reply_at) first_reply_at=udp.sent_at[n];
+            CHECK(udp.sent[n].first.ipv4==Ipv4Address({192,168,1,2}));
+        }
+        // Caps, schedule and closure.
+        CHECK(udp.count(0x6402)<=15 && udp.sent.size()<=35 && udp.count(0x6205)<=1 && h.refused==0);
+        CHECK(udp.live==0 && udp.opened==udp.closes && io.opened==io.closes && !io.live && c.terminal==c.admitted);
+        if(!move_at.empty()) {
+            CHECK(first_reply_at && move_at[0]>=first_reply_at+1000);
+            // Successful-send spacing (not submission spacing), and no successful type 10 after the window.
+            const bool delayed=mode==Mv::delayed_tick||mode==Mv::would_block||mode==Mv::scheduler_delay||mode==Mv::deadline_cross;
+            for(std::size_t n=1;n<move_at.size();++n) CHECK(move_at[n]-move_at[n-1]>=667 && (delayed || move_at[n]-move_at[n-1]<=700));
+            TransportTime status2_at=0; for(std::size_t n=0;n<udp.sent.size();++n) if(!status2_at && hall_test::key_of(udp.sent[n].second)==0x6101 && udp.sent[n].second[26+0x9F]==2) status2_at=udp.sent_at[n];
+            for(const auto t:move_at) CHECK(t<status2_at+o.visibility_ms);
+        }
+        CHECK(text.find("hall_report.15_movement")!=std::string::npos);
+        switch(mode) {
+        case Mv::full:
+            CHECK(h.movement_started && h.movement_completed && std::string(h.movement_status)=="completed" && h.walk_sent==4 && h.stationary_sent>=1);
+            CHECK(h.replies_after_movement==1 && std::string(h.reply_pose)=="latest_transmitted_target" && replies==2 && h.status1_sent==1 && h.departure_sent==1);
+            CHECK(h.walking_motion_sent==2 && h.trajectory_standing_sent==2 && text.find("trajectory_sent=4/4 walking_updates=2 trajectory_standing_updates=2 final_standing_repeats=")!=std::string::npos);
+            CHECK(std::string(h.visibility_outcome)=="complete" && h.grace_completed && udp.count(0x6402)==h.walk_sent+h.stationary_sent); break;
+        case Mv::no_init: CHECK(udp.count(0x6402)==0 && !h.movement_started && std::string(h.movement_status)=="not_started_no_state_exchange" && h.departure_sent==1); break;
+        case Mv::window_short: CHECK(udp.count(0x6402)==0 && std::string(h.movement_status)=="not_started_window" && h.state_replies_sent==1); break;
+        case Mv::send_fail:
+            CHECK(h.walk_sent==1 && h.type10_failed==1 && udp.count(0x6402)==1 && std::string(h.movement_status)=="send_failed" && udp.attempted.size()>udp.sent.size());
+            CHECK(h.departure_sent==1 && h.status1_sent==1 && c.left); break;
+        case Mv::peer_joins: CHECK(h.membership_change==probe::HallMembershipChange::after_announcement && !h.departure_attempted && udp.count(0x6205)==0 && udp.count(0x6402)<=3); break;
+        case Mv::delayed_tick: CHECK(h.movement_completed && h.walk_sent==4); break;
+        case Mv::would_block:
+            CHECK(h.movement_completed && h.walk_sent==4 && h.type10_failed==0 && move_at.size()>=2 && move_at[1]-move_at[0]>=1000 && move_at[2]-move_at[1]>=667); break;
+        case Mv::deadline_cross:
+            CHECK(!h.movement_completed && h.walk_sent==3 && h.type10_failed==0 && std::string(h.movement_status)=="incomplete_window" && udp.count(0x6402)==3);
+            CHECK(std::string(h.visibility_outcome)=="partial" && h.departure_sent==1 && h.status1_sent==1 && udp.attempted.size()>udp.sent.size()); break;
+        case Mv::scheduler_delay:
+            CHECK(!h.movement_completed && h.walk_sent==1 && std::string(h.movement_status)=="incomplete_window" && h.departure_sent==1); break;
+        case Mv::late_full: CHECK(h.late_hall_full_replies==1 && udp.count(0x6402)==2 && h.departure_sent==1 && h.status1_sent==1 && std::string(h.movement_status)=="stopped"); break;
+        }
+    }
+}
 void suite() {
     validation(); progression(); optional_observation_and_errors(); failures(); explicit_source_binding(); reconnect_delay();
     shared_arguments(); shared_group_guards(); shared_success(); shared_failures(); shared_boundary_failures(); shared_epoch_predicate(); pdp_diagnostic();
-    hall_arguments(); hall_data_plane_isolation(); hall_construction(); hall_scenarios(); hall_template(); visibility_arguments(); visibility_scenarios();
+    hall_arguments(); hall_data_plane_isolation(); hall_construction(); hall_scenarios(); hall_template(); visibility_arguments(); visibility_scenarios(); movement_arguments(); movement_scenarios();
     CHECK(opened_total==close_total && live_total==0 && duplicate_total==0);
     std::cout<<"Probe scripted descriptors: "<<opened_total<<" opened, "<<close_total<<" close calls, "<<live_total<<" live, "<<duplicate_total<<" duplicate closes\n";
 }
