@@ -42,9 +42,14 @@ public:
                 const auto reply = hall_test::synthetic_reply({2, 0x4d, 0x48, 0, 0, 1}, 0); replied = true;
                 CHECK(::sendto(fd_, reply.data(), reply.size(), 0, reinterpret_cast<const sockaddr*>(&from), size) == static_cast<ssize_t>(reply.size()));
             }
+            // Visibility: one SYNTHETIC type-14 state request after the first status-2 minidata.
+            if (hall_test::key_of(bytes) == 0x6101 && bytes.size() == 186 && bytes[26 + 0x9F] == 2 && !requested) {
+                const auto request = hall_test::synthetic_state_request(); requested = true;
+                CHECK(::sendto(fd_, request.data(), request.size(), 0, reinterpret_cast<const sockaddr*>(&from), size) == static_cast<ssize_t>(request.size()));
+            }
         }
     }
-    std::vector<TransportBytes> received; bool replied{};
+    std::vector<TransportBytes> received; bool replied{}, requested{};
 private:
     int fd_{-1};
 };
@@ -85,7 +90,14 @@ public:
 private:
     test::LoopbackControlFixture& f_; ProScript& pro_; PspEndpoint& psp_; TransportTime began_;
 };
-void run() {
+std::string temp_file(const TransportBytes& bytes) {
+    char name[] = "/tmp/mhnet-hall-loopback-XXXXXX"; const int fd = ::mkstemp(name); CHECK(fd >= 0);
+    CHECK(::write(fd, bytes.data(), bytes.size()) == static_cast<ssize_t>(bytes.size())); CHECK(::close(fd) == 0); return name;
+}
+TransportBytes synthetic_template() { // Invented values in the observed structural form.
+    TransportBytes t(113, 0); for (std::size_t s = 0; s < 5; ++s) t[5 + 4 * s + 1] = t[5 + 4 * s + 2] = t[5 + 4 * s + 3] = 0xff; t[0x1C] = 0x11; t[0x6E] = 7; return t;
+}
+void run_mode(bool visibility) {
     test::FixtureCounters counts;
     std::optional<test::LoopbackControlFixture> listener;
     try { listener.emplace(counts); } catch (const test::LoopbackDenied&) { throw Skip{EPERM}; }
@@ -95,20 +107,44 @@ void run() {
     o.observe_ms = 100; o.timeout_ms = 2000; o.pdp_port_offset = 0;
     o.hall_announce = o.experimental_hall = o.allow_hall_transmission = o.accept_unverified_hunter_fields = true;
     o.product = std::string("ULUS10391"); o.response_ms = 1000; o.overall_ms = 10000;
+    std::string hunter, pose;
+    if (visibility) {
+        hunter = temp_file(synthetic_template()); pose = temp_file(hall_test::synthetic_pose());
+        o.accept_unverified_hunter_fields = false; o.hunter_template = hunter; o.hall_visibility = o.allow_status2 = true;
+        o.pose_template = pose; o.visibility_ms = 1000; o.overall_ms = 15000; o.hall_max_datagrams = 512;
+    }
     std::ostringstream out;
     const auto result = probe::run(o, runtime, posix_control_socket_syscalls(), out);
+    if (visibility) { CHECK(::unlink(hunter.c_str()) == 0 && ::unlink(pose.c_str()) == 0); }
     for (int n = 0; n < 20; ++n) { listener->tick(); pro.step(); psp.step(); ::usleep(2000); }
     const auto& c = result.cycles[0]; const auto& h = c.hall;
     if (result.exit_code == 77 || (h.sockets.last_error && restricted(h.sockets.last_error) && !h.bridge_opened)) throw Skip{h.sockets.last_error};
     if (result.exit_code != 0) std::cerr << out.str();
     CHECK(result.exit_code == 0 && h.verdict == probe::HallVerdict::accepted_response && h.response_verified);
     CHECK(h.announce_sent == 1 && h.departure_sent == 1 && h.sockets.opened == 2 && h.sockets.confirmed_closes == 2 && h.sockets.live == 0);
-    CHECK(psp.received.size() == 2 && psp.received[0] == hall_test::expected_announcement() && psp.received[1] == hall_test::expected_departure());
+    CHECK(h.grace_completed && h.grace_ms >= 500);
+    if (!visibility) CHECK(psp.received.size() == 2 && psp.received[0] == hall_test::expected_announcement() && psp.received[1] == hall_test::expected_departure());
+    if (visibility) {
+        // 3 s join hold + 1 s observation: presence at 0 and 2 s (+ at most one at 4 s), status 2 + copy/refresh, one type-15 reply.
+        std::size_t presence = 0, status2 = 0, replies = 0, departure = 0, status1 = 0;
+        for (const auto& b : psp.received) {
+            const auto key = hall_test::key_of(b);
+            if (key == 0x6003) ++presence; else if (key == 0x6404) ++replies; else if (key == 0x6205) ++departure;
+            else if (key == 0x6101 && b[26 + 0x9F] == 2) ++status2; else if (key == 0x6101 && b[26 + 0x9F] == 1) ++status1;
+        }
+        CHECK(psp.requested && h.initialization_evidence && h.observation_completed && h.state_replies_sent == 1 && replies == 1);
+        CHECK(presence == h.presence_sent && presence >= 2 && status2 == h.status2_sent && status2 >= 1 && departure == 1 && status1 == 1);
+        CHECK(psp.received.size() == h.announce_sent + h.presence_sent + h.status2_sent + h.state_replies_sent + h.departure_sent + h.status1_sent);
+        CHECK(hall_test::key_of(psp.received.back()) == 0x6101 && hall_test::key_of(psp.received[psp.received.size() - 2]) == 0x6205);
+        std::cout << "visibility loopback: " << psp.received.size() << " datagrams (presence " << presence << ", status-2 " << status2
+                  << ", type-15 " << replies << "), observation " << h.observation_ms << " ms, grace " << h.grace_ms << " ms\n";
+    }
     CHECK(pro.scans == 1 && pro.joins == 1 && pro.leaves == 1 && !pro.protocol_error && c.cleanup_complete);
     CHECK(result.final_owner.opened == result.final_owner.confirmed_closes);
     std::cout << "hall loopback: announce " << h.announce_sent << " / departure " << h.departure_sent << " datagrams, 0x6202 latency "
               << h.response_latency_ms << " ms, UDP " << h.sockets.opened << " opened / " << h.sockets.confirmed_closes << " confirmed closes\n";
 }
+void run() { run_mode(false); run_mode(true); }
 } // namespace
 int main() {
     try { return test::run("mhnet.hall_probe_loopback (actual TCP/UDP sockets, synthetic peer)", run); }

@@ -278,6 +278,19 @@ One authorized live run: actual MHFU in PPSSPP **accepted the translated synthet
 
 **Unresolved:** PPSSPP kept MHNet listed as a peer after departure. INFERRED: the installed build resurrects a just-removed peer when a datagram (MHNet's 0x6205) is read after OPCODE_DISCONNECT, which the pinned source explicitly prevents ([investigation](STAGE4B_HALL_DIAGNOSTIC.md#stage-4b62-lingering-ppsspp-peer-investigation)).
 
+Committed `a7908a6`.
+
+## Stage 4B.6.3A bounded visibility mode implemented
+
+[Stage 4B.6.3A](STAGE4B_HALL_DIAGNOSTIC.md#stage-4b63a-bounded-visibility-mode-implemented-not-run-live) adds `--hall-visibility` behind its own authorization:
+- 3 s join hold, then 0x6003 presence every 2 s;
+- 0x6101 status 2 from the hunter template, refreshed every 2 s;
+- type-15 replies to valid type-14 requests, using an observed entry-spawn pose template;
+- a 10 s observation window;
+- 0x6205 + 0x6101 status 1, then a 500 ms grace before PRO DISCONNECT.
+
+Exact caps allow 20 datagrams at most. Type 14, type 10 and guild-card messages are never sent. The departure grace also applies to announcement-only mode. Verified offline and on actual loopback sockets only.
+
 **Next (separately authorized):**
-1. Stage 4B.6.3: the [minimum hunter-visibility diagnostic](STAGE4B_HALL_DIAGNOSTIC.md#stage-4b63-proposed-minimum-visibility-diagnostic-not-implemented). It adds 0x6003 presence, an optional type 14, 0x6101 status 2 from the hunter template, type 15 replies with game-produced pose values, the departure with 0x6101 status 1, and a departure linger before PRO DISCONNECT.
+1. Stage 4B.6.3B: one live visibility run with the [procedure and success criteria](STAGE4B_HALL_DIAGNOSTIC.md#stage-4b63b-live-procedure-not-executed), after confirming a clean PPSSPP peer list.
 2. The native ABI shim and bridged acceptance test remain later gates.

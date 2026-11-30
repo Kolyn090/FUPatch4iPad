@@ -49,12 +49,65 @@ struct HallConstruction { Status status{Status::ok}; std::size_t native_bytes{},
 HallConstruction verify_hall_construction(const PeerConfig& local, const PeerConfig& remote,
                                           const TransportBytes& native, std::size_t expected_psp);
 
+// ---- Stage 4B.6.3A visibility records (native format; existing allowlisted/experimental schemas) ----
+inline constexpr std::uint16_t kHallPresenceKey = 0x6003, kHallMinidataKey = 0x6101;
+inline constexpr std::uint16_t kHallMessageKey = 0x6402, kHallUnicastMessageKey = 0x6404;
+inline constexpr std::uint32_t kStateRequestType = 14, kStateReplyType = 15;
+inline constexpr std::size_t kNativePresenceBytes = 34, kPspPresenceBytes = 24;
+inline constexpr std::size_t kNativeMinidataRecordBytes = 222, kPspMinidataRecordBytes = 186;
+inline constexpr std::size_t kNativeStateReplyBytes = 92, kPspStateReplyBytes = 74;
+inline constexpr std::uint8_t kPresenceRepeat = 2, kMinidataRepeat = 5, kMessageRepeat = 0;
+inline constexpr std::uint8_t kVisibleLobbyStatus = 2;
+// Pose template: type-15 payload bytes 0x0..0xD (f32 X, f32 Z, u16 heading, area 0xA, state 0xB,
+// motion 0xC, flag 0xD) from an observed joiner state reply. 0xE..0xF are unwritten and excluded.
+inline constexpr std::size_t kPoseTemplateBytes = 14;
+// Exact size, finite X/Z, not all zero, and the observed stationary entrance profile: area (0xA),
+// state (0xB), motion (0xC) and flag (0xD) all 0 (VERIFIED in both 4B.4.8 type-15 replies). This is
+// a diagnostic restriction only; the lobby codec's accepted repertoire is unchanged.
+Status validate_pose_template(const TransportBytes& bytes) noexcept;
+Status load_pose_template(const std::string& path, TransportBytes& out, std::string& error);
+// Header-only 0x6003 presence: broadcast, repeat 2, sequenced.
+Status build_hall_presence(std::uint32_t prefix, std::uint16_t transaction, TransportBytes& out);
+// 0x6101 minidata: the same participant minidata as the announcement (template, save ID, flag 0)
+// with the given lobby status (1 or 2 only). Broadcast, repeat 5, sequenced.
+Status build_hall_minidata(const MacAddress& local, const TransportBytes& hunter_template, std::uint8_t lobby_status,
+                           std::uint32_t prefix, std::uint16_t transaction, TransportBytes& out);
+// 0x6404 type 15 state reply, unicast to peer (outer and nested destination), descriptor = name,
+// payload = pose template + two zero bytes. Single-send: prefix 0, repeat 0.
+Status build_hall_state_reply(std::string_view name, const MacAddress& peer, const TransportBytes& pose,
+                              std::uint16_t transaction, TransportBytes& out);
+// Departure with an explicit transaction (the no-argument form uses transaction 2).
+Status build_hall_departure(std::uint16_t transaction, TransportBytes& out);
+
+// Joiner-style counters (VERIFIED 4B.4.8): sequenced records take the current prefix, which then
+// advances by that record's PSP datagram length; single-send records use prefix 0; every
+// constructed record (not copy) takes the next transaction. Starts at prefix 1, transaction 1.
+class HallSequencer {
+public:
+    std::uint32_t sequenced(std::size_t psp_datagram_bytes) noexcept { const auto p = prefix_; prefix_ += static_cast<std::uint32_t>(psp_datagram_bytes); return p; }
+    std::uint16_t transaction() noexcept { return transaction_++; }
+    std::uint32_t next_prefix() const noexcept { return prefix_; }
+    std::uint16_t next_transaction() const noexcept { return transaction_; }
+private:
+    std::uint32_t prefix_{1}; std::uint16_t transaction_{1};
+};
+
+// Outbound kinds and the per-mode allowlist and hard caps (Stage 4B.6.3A section of the doc).
+enum class HallOutbound : std::uint8_t { announce, presence, status2, state_reply, departure, status1, count };
+inline constexpr unsigned kMaxPresence = 7, kMaxStatus2 = 6, kMaxStateReplies = 3, kMaxDeparture = 1, kMaxStatus1 = 1;
+inline constexpr unsigned kMaxVisibilityOutbound = kMaxAnnounceCopies + kMaxPresence + kMaxStatus2 + kMaxStateReplies + kMaxDeparture + kMaxStatus1; // 20
+inline constexpr TransportTime kJoinHoldMs = 3000, kPresenceIntervalMs = 2000, kStatusRefreshMs = 2000, kDepartureGraceMs = 500;
+const char* outbound_name(HallOutbound kind) noexcept;
+bool hall_outbound_permitted(bool visibility, HallOutbound kind) noexcept;
+unsigned hall_outbound_cap(bool visibility, HallOutbound kind, unsigned announce_copies) noexcept;
+
 // Read-only view of one translated native lobby datagram (BE32 prefix + 30-byte native header).
 struct NativeLobbyView {
     std::uint32_t sequence{}; std::uint16_t key{}, body{}, transaction{}, status{};
     NativePeerAlias destination{}; std::uint8_t repeat{}; std::size_t size{};
     bool participant{};          // 0x6005/0x6201/0x6202 body with descriptor and minidata.
     bool descriptor_terminated{}; std::uint8_t lobby_status{}; // Only meaningful when participant.
+    bool message{}; std::uint32_t x_type{}; NativePeerAlias x_destination{}; // 0x6402/0x6404 D+X body.
 };
 Status inspect_native_lobby(const TransportBytes& bytes, NativeLobbyView& out) noexcept;
 } // namespace mhnet::probe

@@ -277,3 +277,30 @@ Added by the review refinements:
 `multiplayer/tools/test_extract_hunter_template.py` (Python `unittest`, 7 cases) checks that template output stays inside the real `multiplayer/local/`: parent traversal, outside paths, the root itself, a symlinked directory, symlinked files and dangling links are rejected.
 
 These are synthetic and isolated results. Game acceptance of the announcement is not established.
+
+## Stage 4B.6.3A visibility mode coverage
+
+**VERIFIED on this macOS host:** 19/19 CTest entries pass in both the normal and ASan+UBSan builds, with no compiler warnings and no sanitizer reports. Only `mhnet.pro_probe` and `mhnet.hall_probe_loopback` changed.
+
+| Suite | Kind | Result |
+|---|---|---|
+| `mhnet.pro_probe` | Scripted seams, SYNTHETIC template, pose and peer messages | 2,561 checks (was 1,666) |
+| `mhnet.hall_probe_loopback` | Actual TCP and UDP sockets; announcement-only run, then visibility run (1 s window) | Passes (≈2,600–2,800 checks; varies with poll iterations), also under sanitizers |
+
+**Coverage:**
+- separate visibility authorization and option bounds;
+- the announcement-only allowlist (status 2 not permitted) and exact per-kind caps (total 20);
+- sequencer progression (1, 207, 231, 255, 441);
+- pose-template validation (size, ±inf, NaN, all-zero) and builders;
+- 17 visibility scenarios (listed in the [diagnostic spec](STAGE4B_HALL_DIAGNOSTIC.md#verification-synthetic-isolated)), including late hall-full responses, per-kind send failures with `partial` outcomes, and control loss during the grace;
+- stationary-profile pose rejection (0xA–0xD), and 9 synthetic pose-extractor cases (`multiplayer/tools/test_extract_pose_template.py`);
+- exact outbound bytes against independently built PSP datagrams, in send order, with prefix and transaction progression (including failed attempts);
+- presence scheduling, the join hold, status 1 directly after 0x6205, and the 500 ms grace before PRO socket closure;
+- wrong-sender and wrong-recipient type-14 rejection, early, late and unanswered requests;
+- membership changes during visibility and during the grace;
+- reserved departure capacity after a status-2 send failure;
+- confirmed resource closure.
+
+Existing 4B.6.1 scenarios now include the grace and pass unchanged otherwise. The template extractor checks (7) still pass.
+
+These are synthetic results. Rendered hunter visibility needs a live run with operator confirmation.

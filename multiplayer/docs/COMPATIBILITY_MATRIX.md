@@ -109,5 +109,5 @@ Real UDP PDP transport for logical ports 10000/20001 is implemented and loopback
 | PSP 0x6202 / 0x6101 / 0x6402 type 10 / 0x6003 → native translation of live traffic | **VERIFIED (translation only)** | 11 live datagrams translated, 0 rejected; native delivery to a game not exercised |
 | Native 0x6205 departure → PSP | Sent and received (PPSSPP log); game-level effect not observed | — |
 | PPSSPP peer removal after MHNet departure | **Unresolved** | MHNet stayed listed after "Removing Friend Peer" (INFERRED installed-build resurrection by a late 0x6205). [Investigation](STAGE4B_HALL_DIAGNOSTIC.md#stage-4b62-lingering-ppsspp-peer-investigation) |
-| Synthetic hunter visibility, equipment rendering, movement synchronization | Not demonstrated | Status 2 never sent; [4B.6.3 proposal](STAGE4B_HALL_DIAGNOSTIC.md#stage-4b63-proposed-minimum-visibility-diagnostic-not-implemented) |
+| Synthetic hunter visibility, equipment rendering, movement synchronization | Not demonstrated | Status 2 never sent live. Visibility mode implemented offline ([4B.6.3A](STAGE4B_HALL_DIAGNOSTIC.md#stage-4b63a-bounded-visibility-mode-implemented-not-run-live)) |
 | Native iOS MHFU acceptance | Not demonstrated | No native endpoint |

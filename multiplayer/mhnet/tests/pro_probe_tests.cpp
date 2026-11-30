@@ -621,7 +621,7 @@ void hall_run(Hall mode,HallRun& run) {
     // or after the first local send (during the response window).
     bool arrived=false;
     if(mode==Hall::peer_joins_before_send || mode==Hall::peer_joins_in_response) run.io.on_poll=[&] {
-        const auto marker=mode==Hall::peer_joins_before_send?"hall tx accepted key=0x6201 copy=1":"hall tx result key=0x6201";
+        const auto marker=mode==Hall::peer_joins_before_send?"hall tx accepted kind=0x6201_announce copy=1":"hall tx result kind=0x6201_announce";
         if(!arrived && out.str().find(marker)!=std::string::npos) {
             auto other=test::peer_bytes(); other[134]=3; other[138]=3; run.io.queue(other); arrived=true;
         }
@@ -781,10 +781,193 @@ void hall_template() {
       CHECK(out.str().find("hall_report.01_configuration verified=true opt_ins=execute,hall_announce,experimental_hall,allow_hall_announce_transmission,hunter_template")!=std::string::npos); }
     for(const auto& f:{good,shorter,longer,empty}) CHECK(::unlink(f.c_str())==0);
 }
+
+// ---- Stage 4B.6.3A visibility mode (scripted; SYNTHETIC hunter template, pose and peer messages) ----
+struct VisFiles { std::string hunter, pose; VisFiles() : hunter(write_temp(synthetic_template())), pose(write_temp(hall_test::synthetic_pose())) {}
+    ~VisFiles() { ::unlink(hunter.c_str()); ::unlink(pose.c_str()); } };
+probe::Options visibility_options(const VisFiles& f) {
+    auto o=hall_options(); o.accept_unverified_hunter_fields=false; o.hunter_template=f.hunter;
+    o.hall_visibility=o.allow_status2=true; o.pose_template=f.pose; o.overall_ms=20000; return o;
+}
+void visibility_arguments() {
+    VisFiles f; probe::Options parsed; std::string error;
+    std::vector<std::string_view> base;
+    for(const auto a:hall_base) if(a!="--accept-unverified-zero-hunter-fields") base.push_back(a);
+    base.push_back("--hunter-template"); base.push_back(f.hunter);
+    auto vis=base; for(const char* a:{"--hall-visibility","--allow-status2-transmission"}) vis.push_back(a);
+    vis.push_back("--pose-template"); vis.push_back(f.pose);
+    CHECK(probe::parse(vis,parsed,error)==Status::ok && parsed.hall_visibility && parsed.allow_status2 && parsed.visibility_ms==10000);
+    { Server io; Clock clock; hall_test::ScriptedPeer udp; std::ostringstream out; CHECK(probe::run(parsed,clock,io,out,nullptr,&udp).exit_code==0 && !io.opened && !udp.opened);
+      const auto t=out.str();
+      CHECK(t.find("max_outbound=20 departure_grace_ms=500")!=std::string::npos && t.find("key=0x6404_type15 native_bytes=92 psp_bytes=74 codec=ok round_trip=1")!=std::string::npos);
+      CHECK(t.find("key=0x6101_status2 native_bytes=222 psp_bytes=186 codec=ok round_trip=1")!=std::string::npos && t.find("key=0x6003 native_bytes=34 psp_bytes=24")!=std::string::npos); }
+    // Separate authorization: each visibility gate is required; announcement-only rejects visibility options.
+    for(const char* drop:{"--hall-visibility","--allow-status2-transmission","--pose-template"}) {
+        std::vector<std::string_view> args; for(std::size_t n=0;n<vis.size();++n) { if(vis[n]==drop) { if(vis[n]=="--pose-template") ++n; continue; } args.push_back(vis[n]); }
+        CHECK(probe::parse(args,parsed,error)!=Status::ok);
+    }
+    for(const auto& extra:std::vector<std::vector<std::string_view>>{{"--allow-status2-transmission"},{"--pose-template",f.pose},{"--visibility-observe-ms","5000"}}) {
+        auto args=base; args.insert(args.end(),extra.begin(),extra.end()); CHECK(probe::parse(args,parsed,error)==Status::invalid_argument);
+    }
+    auto args=vis; args.push_back("--visibility-observe-ms"); args.push_back("999"); CHECK(probe::parse(args,parsed,error)!=Status::ok);
+    args=vis; args.push_back("--visibility-observe-ms"); args.push_back("10001"); CHECK(probe::parse(args,parsed,error)!=Status::ok);
+    args=vis; args.push_back("--overall-ms"); args.push_back("15000"); CHECK(probe::parse(args,parsed,error)!=Status::ok); // < observe+response+3000+10000+500.
+    std::vector<std::string_view> zero; for(std::size_t n=0;n<vis.size();++n) { if(vis[n]=="--hunter-template") { ++n; continue; } zero.push_back(vis[n]); }
+    zero.push_back("--accept-unverified-zero-hunter-fields"); CHECK(probe::parse(zero,parsed,error)!=Status::ok);
+    std::vector<std::string_view> no_announce{"--dry-run","--hall-visibility","--allow-status2-transmission","--pose-template",f.pose}; CHECK(probe::parse(no_announce,parsed,error)!=Status::ok);
+    // Allowlist: announcement-only mode permits 0x6201 and 0x6205 only; status 2 never.
+    using K=probe::HallOutbound;
+    for(const auto k:{K::presence,K::status2,K::state_reply,K::status1}) CHECK(!probe::hall_outbound_permitted(false,k) && probe::hall_outbound_cap(false,k,2)==0);
+    CHECK(probe::hall_outbound_permitted(false,K::announce) && probe::hall_outbound_permitted(false,K::departure));
+    unsigned total=0; for(const auto k:{K::announce,K::presence,K::status2,K::state_reply,K::departure,K::status1}) { CHECK(probe::hall_outbound_permitted(true,k)); total+=probe::hall_outbound_cap(true,k,2); }
+    CHECK(total==20 && probe::kMaxVisibilityOutbound==20 && probe::hall_outbound_cap(true,K::announce,1)==1);
+    // Joiner counters (4B.4.8 progression: 1, 207, 231, 255, 441).
+    probe::HallSequencer q; CHECK(q.sequenced(206)==1 && q.transaction()==1 && q.sequenced(24)==207 && q.transaction()==2 && q.sequenced(24)==231 && q.sequenced(186)==255 && q.next_prefix()==441 && q.next_transaction()==3);
+    // Pose template validation and builders.
+    const auto pose=hall_test::synthetic_pose(); CHECK(probe::validate_pose_template(pose)==Status::ok);
+    auto bad=pose; bad.pop_back(); CHECK(probe::validate_pose_template(bad)==Status::invalid_length);
+    bad=pose; bad[3]=0x7f; bad[2]=0x80; bad[1]=0; bad[0]=0; CHECK(probe::validate_pose_template(bad)==Status::malformed_record); // +inf X.
+    bad=pose; bad[7]=0x7f; bad[6]=0xc0; CHECK(probe::validate_pose_template(bad)==Status::malformed_record);                  // NaN Z.
+    CHECK(probe::validate_pose_template(TransportBytes(14,0))==Status::invalid_argument);
+    for(std::size_t at=0xA;at<=0xD;++at) { bad=pose; bad[at]=1; CHECK(probe::validate_pose_template(bad)==Status::unsupported_profile); } // Stationary entrance profile only.
+    { bad=pose; bad[0xB]=1; const auto file=write_temp(bad); TransportBytes l; CHECK(probe::load_pose_template(file,l,error)==Status::unsupported_profile && error.find("stationary")!=std::string::npos); ::unlink(file.c_str()); }
+    TransportBytes loaded; CHECK(probe::load_pose_template(f.pose,loaded,error)==Status::ok && loaded==pose);
+    CHECK(probe::load_pose_template("/nonexistent/pose.bin",loaded,error)==Status::not_found);
+    TransportBytes b; CHECK(probe::build_hall_minidata({2,0x4d,0x48,0,0,1},synthetic_template(),3,231,3,b)==Status::invalid_argument && b.empty());
+    CHECK(probe::build_hall_state_reply("MHNet",kBroadcastMac,pose,4,b)==Status::invalid_mac && b.empty());
+    TransportBytes reply; CHECK(probe::build_hall_state_reply("MHNet",{2,0x4d,0x48,0,0,2},pose,4,reply)==Status::ok);
+    probe::NativeLobbyView v; CHECK(probe::inspect_native_lobby(reply,v)==Status::ok && v.message && v.x_type==15 && v.key==0x6404 && v.x_destination==v.destination);
+}
+enum class Vis { full, silent, many_requests, early_request, foreign_requests, peer_joins, peer_leaves, hall_full, status2_fails, cancelled, grace_membership, announce_only_request,
+                 late_full_hold, late_full_visible, presence_fails, reply_fails, grace_degraded };
+struct VisRun { probe::Result result; std::string text; hall_test::ScriptedPeer udp; Server io; TransportTime departure_at{}, status2_at{}, accepted_at{}; };
+void vis_run(Vis mode,VisRun& run,const VisFiles& f) {
+    Clock clock; run.io.clock=&clock; run.io.receive_chunk=4096; auto o=visibility_options(f);
+    if(mode==Vis::announce_only_request) { o=hall_options(); }
+    const MacAddress local=o.mac; const TransportEndpoint peer{*o.expect_peer_ip,10000};
+    auto& udp=run.udp; udp.now=[&] { return clock.time; }; std::ostringstream out; bool joined=false; unsigned status2_seen=0;
+    if(mode==Vis::status2_fails) udp.fail_send=[](const TransportBytes& b) { return hall_test::key_of(b)==0x6101 ? EPERM : 0; };
+    unsigned presence_attempts=0;
+    if(mode==Vis::presence_fails) udp.fail_send=[&](const TransportBytes& b) { return hall_test::key_of(b)==0x6003 && ++presence_attempts==3 ? EPERM : 0; };
+    if(mode==Vis::reply_fails) udp.fail_send=[](const TransportBytes& b) { return hall_test::key_of(b)==0x6404 ? EPERM : 0; };
+    run.io.on_poll=[&] {
+        const bool second=(mode==Vis::peer_joins && status2_seen) || (mode==Vis::grace_membership && out.str().find("hall application departure attempted=true")!=std::string::npos);
+        if(second && !joined) { auto other=test::peer_bytes(); other[134]=3; other[138]=3; run.io.queue(other); joined=true; }
+        if(mode==Vis::peer_leaves && status2_seen && !joined) { run.io.queue(test::disconnect_bytes()); joined=true; }
+        if(mode==Vis::grace_degraded && !joined && out.str().find("hall application departure attempted=true")!=std::string::npos) { run.io.dropped=true; joined=true; }
+    };
+    udp.on_send=[&](const TransportBytes& b) {
+        const auto key=hall_test::key_of(b);
+        if(key==0x6201 && !run.accepted_at) {
+            udp.inbound.push_back({peer,hall_test::synthetic_reply(local,mode==Vis::hall_full?0x8072:0)}); run.accepted_at=clock.time;
+            if(mode==Vis::early_request || mode==Vis::announce_only_request) udp.inbound.push_back({peer,hall_test::synthetic_state_request()});
+        }
+        if(key==0x6003 && mode==Vis::late_full_hold && !status2_seen && hall_test::prefix_of(b)==231)
+            udp.inbound.push_back({peer,hall_test::synthetic_reply(local,0x8072)}); // Second presence: inside the join hold, after acceptance.
+        if(key==0x6101 && b[26+0x9F]==2) {
+            if(!status2_seen++) run.status2_at=clock.time;
+            if(status2_seen==1) {
+                if(mode==Vis::full || mode==Vis::early_request || mode==Vis::grace_membership || mode==Vis::reply_fails || mode==Vis::grace_degraded)
+                    udp.inbound.push_back({peer,hall_test::synthetic_state_request()});
+                if(mode==Vis::late_full_visible) udp.inbound.push_back({peer,hall_test::synthetic_reply(local,0x8072)});
+                if(mode==Vis::many_requests) for(int n=0;n<4;++n) udp.inbound.push_back({peer,hall_test::synthetic_state_request()});
+                if(mode==Vis::foreign_requests) {
+                    udp.inbound.push_back({{{192,168,1,9},10000},hall_test::synthetic_state_request()});           // Unknown sender.
+                    udp.inbound.push_back({peer,hall_test::synthetic_state_request({2,0x4d,0x48,0,0,7})});        // Not broadcast: wrong recipient.
+                }
+                if(mode==Vis::cancelled) clock.cancel_at=clock.time+3000;
+            }
+        }
+        if(key==0x6205) run.departure_at=clock.time;
+    };
+    run.result=probe::run(o,clock,run.io,out,nullptr,&udp); run.text=out.str(); run.io.on_poll=nullptr;
+}
+void visibility_scenarios() {
+    VisFiles f; const auto hunter=synthetic_template(), pose=hall_test::synthetic_pose(); const MacAddress peer_mac{2,0x4d,0x48,0,0,2};
+    for(unsigned m=0;m<=static_cast<unsigned>(Vis::grace_degraded);++m) {
+        const auto mode=static_cast<Vis>(m); VisRun run; vis_run(mode,run,f);
+        const auto& c=run.result.cycles[0]; const auto& h=c.hall; const auto& udp=run.udp;
+        const bool success=mode==Vis::full || mode==Vis::silent || mode==Vis::early_request || mode==Vis::foreign_requests || mode==Vis::grace_membership || mode==Vis::announce_only_request;
+        const int expected=success?0:mode==Vis::cancelled?130:1;
+        if(run.result.exit_code!=expected) std::cerr<<"visibility scenario="<<m<<"\n"<<run.text;
+        CHECK(run.result.exit_code==expected);
+        // Exact bytes and counter progression for every datagram, in send order, to the expected peer only.
+        unsigned prefix=207, txn=2; TransportBytes last_status2; std::array<unsigned,6> counts{};
+        for(const auto& [remote,b_]:udp.sent) CHECK(remote.ipv4==Ipv4Address({192,168,1,2}) && remote.port==10000);
+        for(std::size_t n=0;n<udp.attempted.size();++n) {
+            const auto& b=udp.attempted[n];
+            const auto key=hall_test::key_of(b);
+            if(key==0x6201) {
+                auto expected_announce=hall_test::expected_announcement();
+                if(mode!=Vis::announce_only_request) std::copy(hunter.begin(),hunter.end(),expected_announce.begin()+46);
+                CHECK(b==expected_announce); ++counts[0]; continue;
+            }
+            if(key==0x6101 && b==last_status2) { ++counts[2]; continue; }                         // Copy 2: identical bytes, counters not advanced.
+            CHECK(hall_test::txn_of(b)==txn);
+            if(key==0x6003) { CHECK(b==hall_test::expected_presence(prefix,txn)); prefix+=24; ++counts[1]; }
+            else if(key==0x6101 && b[26+0x9F]==2) { CHECK(b==hall_test::expected_minidata(prefix,txn,hunter,2)); last_status2=b; prefix+=186; ++counts[2]; }
+            else if(key==0x6404) { CHECK(b==hall_test::expected_state_reply(txn,peer_mac,pose)); ++counts[3]; }
+            else if(key==0x6205) { CHECK(b==hall_test::psp(0,0x6205,0,txn,0,kBroadcastMac,0)); ++counts[4]; }
+            else if(key==0x6101 && b[26+0x9F]==1) { CHECK(b==hall_test::expected_minidata(prefix,txn,hunter,1)); prefix+=186; ++counts[5]; CHECK(n>0 && hall_test::key_of(udp.attempted[n-1])==0x6205); }
+            else CHECK(false);
+            ++txn;
+        }
+        CHECK(counts[0]<=2 && counts[1]<=7 && counts[2]<=6 && counts[3]<=3 && counts[4]<=1 && counts[5]<=1 && udp.sent.size()<=20);
+        CHECK(counts[1]>=h.presence_sent && counts[2]>=h.status2_sent && counts[3]>=h.state_replies_sent && counts[4]==h.departure_sent && counts[5]==h.status1_sent);
+        if(mode!=Vis::status2_fails && mode!=Vis::presence_fails && mode!=Vis::reply_fails) CHECK(counts[1]==h.presence_sent && counts[2]==h.status2_sent && counts[3]==h.state_replies_sent && udp.attempted.size()==udp.sent.size());
+        CHECK(udp.count(0x6402)==0 && h.refused==0 && udp.live==0 && udp.opened==udp.closes && run.io.opened==run.io.closes && !run.io.live && c.terminal==c.admitted);
+        CHECK(run.text.find("hall_report.12_verdict")!=std::string::npos && run.text.find("hall_report.14_departure_grace")!=std::string::npos);
+        // Presence schedule: first right after acceptance, then every 2 s; status 2 after the 3 s join hold.
+        std::vector<TransportTime> presence; for(std::size_t n=0;n<udp.sent.size();++n) if(hall_test::key_of(udp.sent[n].second)==0x6003) presence.push_back(udp.sent_at[n]);
+        for(std::size_t n=1;n<presence.size();++n) CHECK(presence[n]-presence[n-1]>=2000 && presence[n]-presence[n-1]<=(mode==Vis::presence_fails?4040U:2040U));
+        if(!presence.empty()) CHECK(presence[0]-run.accepted_at<=40);
+        if(run.status2_at) CHECK(run.status2_at-run.accepted_at>=3000);
+        // Grace: PRO socket closure no earlier than 500 ms after the last departure datagram.
+        if(h.departure_sent && mode!=Vis::grace_membership && mode!=Vis::grace_degraded) CHECK(h.grace_completed && h.grace_ms>=500 && run.io.closed_at[0]>=udp.sent_at.back()+500);
+        if(mode==Vis::grace_membership) CHECK(h.grace_ms<500 && run.io.closed_at[0]>=udp.sent_at.back());
+        switch(mode) {
+        case Vis::full:
+            CHECK(h.response_verified && h.status2_sent==5 && h.presence_sent==7 && h.state_requests_valid==1 && h.state_replies_sent==1 && h.initialization_evidence);
+            CHECK(h.observation_completed && h.observation_ms>=10000 && h.departure_sent==1 && h.status1_sent==1 && h.grace_completed && c.left && c.cleanup_complete);
+            CHECK(udp.sent.size()==16 && run.departure_at>=run.status2_at+10000 && std::string(h.visibility_outcome)=="complete" && run.text.find("outcome=complete")!=std::string::npos);
+            CHECK(run.text.find("rendered_visibility=operator_confirmation_required")!=std::string::npos && run.text.find("status2_minidata_sent=5")!=std::string::npos); break;
+        case Vis::silent: CHECK(h.status2_sent==6 && h.state_replies_sent==0 && !h.initialization_evidence && h.observation_completed && h.status1_sent==1); break;
+        case Vis::many_requests:
+            CHECK(h.state_requests_valid==4 && h.state_replies_sent==3 && h.state_requests_unanswered==1 && h.observation_completed);
+            CHECK(std::string(h.visibility_outcome)=="partial" && counts[4]==1 && counts[5]==1 && run.text.find("outcome=partial")!=std::string::npos); break;
+        case Vis::early_request: CHECK(h.state_requests_early==1 && h.state_requests_valid==1 && h.state_replies_sent==1); break;
+        case Vis::foreign_requests: CHECK(h.state_replies_sent==0 && h.state_requests_valid==0 && h.bridge.rejected_source>=1 && h.translation_rejected>=1); break;
+        case Vis::peer_joins:
+            CHECK(h.verdict==probe::HallVerdict::accepted_response && h.membership_change==probe::HallMembershipChange::after_announcement && !h.observation_completed);
+            CHECK(!h.departure_attempted && h.departure_status==Status::identity_conflict && counts[4]==0 && counts[5]==0 && c.left); break;
+        case Vis::peer_leaves: CHECK(h.departure_status==Status::not_found && counts[4]==0 && !h.observation_completed && c.left); break;
+        case Vis::hall_full: CHECK(h.late_hall_full_replies==0 && h.verdict==probe::HallVerdict::hall_full && counts[1]==0 && counts[2]==0 && counts[4]==1 && counts[5]==0); break;
+        case Vis::status2_fails: CHECK(h.status2_sent==0 && h.other_failed>=1 && h.visibility_status==Status::transport_failure && counts[4]==1 && counts[5]==0 && c.left); break;
+        case Vis::cancelled: CHECK(h.departure_status==Status::cancelled && counts[4]==0 && c.status==Status::cancelled && !h.observation_completed); break;
+        case Vis::grace_membership: CHECK(h.observation_completed && counts[4]==1 && counts[5]==1 && !h.grace_completed && h.grace_status==Status::identity_conflict && c.left); break;
+        case Vis::announce_only_request:
+            CHECK(!h.visibility_requested && h.state_requests_early==1 && counts[1]==0 && counts[2]==0 && counts[3]==0 && counts[5]==0 && counts[4]==1 && h.grace_completed);
+            CHECK(run.text.find("hall_report.13_visibility")==std::string::npos); break;
+        case Vis::late_full_hold:   // Conflicting hall-full before status 2: activation aborted, departure only.
+            CHECK(h.verdict==probe::HallVerdict::accepted_response && h.late_hall_full_replies==1 && h.visibility_status==Status::refused);
+            CHECK(counts[2]==0 && counts[4]==1 && counts[5]==0 && h.status2_sent==0 && !h.observation_completed && c.left && c.cleanup_complete); break;
+        case Vis::late_full_visible: // After status 2: visibility traffic stops, departure and status 1 follow.
+            CHECK(h.late_hall_full_replies==1 && h.visibility_status==Status::refused && h.status2_sent>=1 && !h.observation_completed);
+            CHECK(counts[4]==1 && counts[5]==1 && run.departure_at<run.status2_at+500 && c.left); break;
+        case Vis::presence_fails:
+            CHECK(h.presence_failed==1 && h.observation_completed && std::string(h.visibility_outcome)=="partial" && counts[4]==1 && counts[5]==1);
+            CHECK(run.text.find("presence_failed=1")!=std::string::npos); break;
+        case Vis::reply_fails:
+            CHECK(h.state_reply_failed==1 && h.state_replies_sent==0 && h.state_requests_valid==1 && std::string(h.visibility_outcome)=="partial" && counts[4]==1); break;
+        case Vis::grace_degraded:   // Control loss during the grace: never reported as a healthy grace.
+            CHECK(h.observation_completed && counts[4]==1 && counts[5]==1 && !h.grace_completed && h.grace_status!=Status::ok && h.grace_ms<500); break;
+        }
+    }
+}
 void suite() {
     validation(); progression(); optional_observation_and_errors(); failures(); explicit_source_binding(); reconnect_delay();
     shared_arguments(); shared_group_guards(); shared_success(); shared_failures(); shared_boundary_failures(); shared_epoch_predicate(); pdp_diagnostic();
-    hall_arguments(); hall_data_plane_isolation(); hall_construction(); hall_scenarios(); hall_template();
+    hall_arguments(); hall_data_plane_isolation(); hall_construction(); hall_scenarios(); hall_template(); visibility_arguments(); visibility_scenarios();
     CHECK(opened_total==close_total && live_total==0 && duplicate_total==0);
     std::cout<<"Probe scripted descriptors: "<<opened_total<<" opened, "<<close_total<<" close calls, "<<live_total<<" live, "<<duplicate_total<<" duplicate closes\n";
 }

@@ -188,3 +188,7 @@ Committed `fc90fc1`, and run once live in Stage 4B.6.2 ([result](STAGE4B_HALL_DI
 - `pro_probe` drives the gate, bounded transmission, 0x6202 verification, application departure, PRO departure, cleanup and the 12-item report.
 
 Contract, field provenance, the participant-record blocker and the Stage 4B.6.2 command template are in [STAGE4B_HALL_DIAGNOSTIC.md](STAGE4B_HALL_DIAGNOSTIC.md). Next gate: the separately authorized Stage 4B.6.2 live run.
+
+## Stage 4B.6.3A visibility mode checkpoint
+
+Implemented (uncommitted), with offline and loopback verification only. It extends the 4B.6.1 probe with no new transport, schema or registry. The extensions are visibility builders, a joiner-style sequencer, an allowlist with exact caps, the visibility phase scheduler and the departure grace. Contract: [STAGE4B_HALL_DIAGNOSTIC.md](STAGE4B_HALL_DIAGNOSTIC.md#stage-4b63a-bounded-visibility-mode-implemented-not-run-live). Next gate: the separately authorized Stage 4B.6.3B live run.

@@ -24,6 +24,10 @@ struct Options {
     bool hall_announce{}, experimental_hall{}, allow_hall_transmission{}, accept_unverified_hunter_fields{};
     std::optional<std::string> product{}; std::string hall_name{"MHNet"};
     std::optional<std::string> hunter_template{}; // Local gitignored 113-byte file (minidata 0x00..0x70).
+    // Stage 4B.6.3A visibility mode: separate explicit authorization on top of --hall-announce.
+    bool hall_visibility{}, allow_status2{};
+    std::optional<std::string> pose_template{};   // Local gitignored 14-byte type-15 pose (0x0..0xD).
+    TransportTime visibility_ms{10000};
     unsigned announce_copies{2}; TransportTime response_ms{3000}, overall_ms{30000};
     std::size_t hall_max_datagrams{128};
 };
@@ -50,6 +54,15 @@ struct HallReport {
     bool hunter_template{}; std::size_t template_nonzero{}; unsigned template_empty_armor_slots{};
     HallMembershipChange membership_change{HallMembershipChange::none}; std::string membership_reason{};
     unsigned restriction_checks{}, cancelled_pending{};
+    // Stage 4B.6.3A visibility (protocol events only; rendered visibility needs operator confirmation).
+    bool visibility_requested{}, observation_completed{}, initialization_evidence{}, grace_completed{};
+    unsigned presence_sent{}, status2_submitted{}, status2_sent{}, state_replies_sent{}, status1_sent{}, other_failed{};
+    unsigned presence_failed{}, status2_failed{}, state_reply_failed{}, status1_failed{}; // Per-kind physical-send failures.
+    std::size_t late_hall_full_replies{};      // Hall-full 0x6202 from the expected peer after an accepted response.
+    const char* visibility_outcome{"not_run"}; // complete | partial | failed (protocol transmissions only).
+    std::size_t state_requests_valid{}, state_requests_early{}, state_requests_late{}, state_requests_invalid{}, state_requests_unanswered{};
+    TransportTime observation_ms{}, grace_ms{}; Status visibility_status{Status::ok}, grace_status{Status::ok};
+    std::uint32_t final_prefix{}; std::uint16_t final_transaction{};
     std::size_t native_bytes{}, psp_bytes{}, departure_native_bytes{}, departure_psp_bytes{};
     unsigned announce_submitted{}, announce_sent{}, announce_failed{};
     unsigned departure_submitted{}, departure_sent{}, departure_failed{}, refused{};

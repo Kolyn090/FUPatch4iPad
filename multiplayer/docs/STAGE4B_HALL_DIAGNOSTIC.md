@@ -2,7 +2,7 @@
 
 ## Status
 
-**Implemented (committed `fc90fc1`) and run once live in Stage 4B.6.2.** The [live result](#stage-4b62-live-result) demonstrates the primary objective with corroborating runtime evidence: actual MHFU in PPSSPP answered the translated 0x6201 with an accepted 0x6202. A separate issue is still unresolved: PPSSPP kept MHNet in its peer list after departure ([investigation](#stage-4b62-lingering-ppsspp-peer-investigation)). The next diagnostic is the [Stage 4B.6.3 proposal](#stage-4b63-proposed-minimum-visibility-diagnostic-not-implemented).
+**Implemented (committed `fc90fc1`) and run once live in Stage 4B.6.2.** The [live result](#stage-4b62-live-result) demonstrates the primary objective with corroborating runtime evidence: actual MHFU in PPSSPP answered the translated 0x6201 with an accepted 0x6202. A separate issue is still unresolved: PPSSPP kept MHNet in its peer list after departure ([investigation](#stage-4b62-lingering-ppsspp-peer-investigation)). **Stage 4B.6.3A** adds a separately authorized [visibility mode](#stage-4b63a-bounded-visibility-mode-implemented-not-run-live). It is implemented and verified offline and on isolated loopback, but has not been run live. It also adds a 500 ms departure grace to both modes.
 
 The question it is built to answer: does an actual PPSSPP MHFU game accept a translated **0x6201** hall-entry announcement and answer with **0x6202**?
 
@@ -190,7 +190,7 @@ Statically, a game emits a unicast 0x6202 to a MAC only in response to that MAC'
 | 0x6201 announcement (206 B PSP) | 2 | Broadcast header; bridge fan-out = one datagram to the expected peer's IPv4:10000 |
 | 0x6205 departure (24 B PSP) | 1, only after at least one announcement was locally sent | Same |
 
-**Total: at most 3 UDP datagrams.** All submissions go through one guarded function that refuses any other key, any copy over budget and any announcement before the gate. A broadcast fan-out other than exactly one destination is cancelled before transmission.
+**Total: at most 3 UDP datagrams** in announcement-only mode (visibility mode: [20](#per-message-caps-exact-enforced)). All submissions go through one guarded function that refuses any other key, any copy over budget and any announcement before the gate. A broadcast fan-out other than exactly one destination is cancelled before transmission.
 
 **Never sent:**
 - 0x6101 (in particular status-2 minidata);
@@ -238,6 +238,8 @@ In every other case the report records why it was skipped:
 - `cancelled`, where PRO socket closure still removes the peer-list entry (CONFIRMED removal path `0x088AEC3C`).
 
 The departure runs with the original failure preserved separately (`hall.primary`).
+
+**Since Stage 4B.6.3A:** after a departure datagram has been locally sent, a 500 ms grace keeps control processing, time progression, bridge pumping and membership checks running before the bridge closes and DISCONNECT goes out. No application datagram is sent during the grace. It is a proposed mitigation for the 4B.6.2 lingering peer ([4B.6.3A](#stage-4b63a-bounded-visibility-mode-implemented-not-run-live)).
 
 **Then, on every path:**
 1. bridge `close()`;
@@ -388,7 +390,7 @@ cmake --build /Users/kolynlin/Code/FUPatch4iPad/multiplayer/local/build/mhnet --
 
 1. **Participant record:** game-owned 0x00–0x70 now comes from an observed unarmored status-1 record (slot meanings INFERRED). Save-ID bytes 3–7 remain zero because their RTC encoding is UNKNOWN; no traced consumer on this path reads them.
 2. A matching 0x6202 is strong evidence, not causal proof; UDP source validation is IP-based.
-3. Acceptance of 0x6201 does not establish visibility. That needs 0x6101 status 2, type 14/15 and type 10, which this stage forbids (see the [4B.6.3 proposal](#stage-4b63-proposed-minimum-visibility-diagnostic-not-implemented)).
+3. Acceptance of 0x6201 does not establish visibility. That needs 0x6101 status 2, type 14/15 and type 10, which this stage forbids (see the [4B.6.3 proposal](#stage-4b63-proposed-minimum-visibility-diagnostic-superseded-by-4b63a)).
 6. PPSSPP peer removal after MHNet's departure is unresolved ([investigation](#stage-4b62-lingering-ppsspp-peer-investigation)).
 4. No native endpoint, ABI shim or GameKit replacement exists. The diagnostic plays a synthetic native joiner from a standalone process.
 5. Coordinate/heading unit equivalence and the PSP name repertoire beyond ASCII remain open (not exercised here).
@@ -469,7 +471,12 @@ It does **not** establish native iOS acceptance, synthetic hunter visibility, eq
 
 **Does it block Stage 4B.6.3?** No, provided the departure linger is implemented and the operator confirms a clean peer list before each run. A stale entry from an earlier run with the same MAC and IP would be "updated" on the next OPCODE_CONNECT (pinned `addFriend`), but it would confuse removal evidence.
 
-## Stage 4B.6.3 proposed minimum visibility diagnostic (not implemented)
+## Stage 4B.6.3 proposed minimum visibility diagnostic (superseded by 4B.6.3A)
+
+This proposal is kept for context. The implemented design is in [Stage 4B.6.3A](#stage-4b63a-bounded-visibility-mode-implemented-not-run-live), which differs in three ways:
+- no type 14 is sent, because the pose comes from an observed template;
+- status-2 minidata is refreshed every 2 s;
+- the budget is an exact enforced maximum of 20.
 
 **Goal.** Make one synthetic MHNet hunter appear in PPSSPP MHFU's Gathering Hall and confirm it in the PPSSPP log and on screen. This is not a game client: no guild card, no input, no autonomous movement.
 
@@ -533,3 +540,257 @@ It does **not** establish native iOS acceptance, synthetic hunter visibility, eq
 - whether periodic type 10 is required;
 - the inactivity timeout;
 - whether the corrected departure ordering avoids the lingering peer.
+
+## Stage 4B.6.3A bounded visibility mode (implemented, not run live)
+
+**Status.** Implemented in `mhnet_pro_probe` and verified with scripted seams plus actual loopback sockets only. It has never been run against PPSSPP or MHFU, and no status-2 data has been sent live. Whether the hunter is actually rendered can only be confirmed by the operator watching the game.
+
+### Activation
+
+Visibility is a separate authorization layered on the full 4B.6.1 gate set:
+- `--hall-visibility` and `--allow-status2-transmission`;
+- an explicit `--hunter-template` (the zero acknowledgement is refused in this mode);
+- `--pose-template <local 14-byte file>`;
+- optional `--visibility-observe-ms` (1000–10000, default 10000).
+
+`--overall-ms` must exceed observe + response + 3000 + visibility + 500. Visibility options without `--hall-visibility`, or `--hall-visibility` without `--hall-announce`, are rejected before any socket opens.
+
+Announcement-only and receive-only modes keep their allowlists. In announcement-only mode `hall_outbound_permitted` allows only 0x6201 and 0x6205, so status 2 is unreachable.
+
+Every visibility submission still passes the continuous one-expected-peer, group BSSID and generation restriction, before submission and before every pump.
+
+### Lifecycle
+
+The order follows the 4B.4.8 joiner. Timings are policy constants, not captured timings.
+
+| # | Phase | Outbound | Rule |
+|---|---|---|---|
+| 1 | Announce (unchanged 4B.6.1) | 0x6201 status 1, ≤ 2 copies | Gate, then a verified 0x6202 status 0 from the expected peer |
+| 2 | Join hold, 3000 ms | 0x6003 presence at T0 (the verified reply), then every 2000 ms | The joiner's join window (0x5A frames, about 3 s; call order CONFIRMED, duration INFERRED). Presence first, as in the reference |
+| 3 | Status 2 | 0x6101 status 2 (template minidata). Copy 2, byte-identical, 250 ms later only if no valid type 14 has arrived | The member's syncSlots gives a status 2–4 record a slot (CONFIRMED) |
+| 4 | Observation, 10 s from the status-2 local send | Presence every 2 s; 0x6101 status 2 refreshed as a new record every 2 s (sender-side refresh, INFERRED); one type-15 unicast reply per valid type 14 | Window bounded by `--visibility-observe-ms` |
+| 5 | Departure | 0x6205, then 0x6101 status 1 once the 0x6205 is locally sent (VERIFIED pairing) | Any unsent visibility send is cancelled first. Status 1 only if status 2 was sent |
+| 6 | Grace, 500 ms | none | Control processing, Session time, bridge pumping and membership checks continue. It stops early if the restriction breaks. **Proposed mitigation, not a confirmed PPSSPP fix** |
+| 7 | PRO DISCONNECT, cleanup | — | Unchanged |
+
+**Type 14 is not sent by MHNet.** The joiner's own type 14 only serves the joiner rendering the member, and MHNet takes its initial pose from the template. The member's type 14 *after our status 2* is recorded as **supporting evidence** of game-side participant initialization. The documented producer `0x09A6DED0` runs after syncSlots assigns new slots, but a second producer (`0x09A7D698`) exists, so the type 14 is neither proof of slot assignment nor proof of rendering.
+
+**Type-14 validation:** it must come from the expected MAC in the current generation, the outer destination must be broadcast and the nested destination must be broadcast. The codec already enforces broadcast for 0x6402 and equal nested and outer destinations.
+- A request before status 2 is counted `early` and not answered.
+- A request during departure is counted `late`.
+- Requests from another sender, or unicast-addressed ones, are rejected before they reach the diagnostic.
+- At most 3 replies are sent; extra requests are counted `unanswered`.
+
+**Late hall-full.** A valid hall-full 0x6202 from the expected peer *after* an accepted reply is a conflicting response and is never ignored. No transaction correlation is assumed.
+- During the response window, it gives the existing conflicting-statuses verdict (`failed`).
+- During the join hold (status 2 not yet sent), visibility is aborted, and only the 0x6205 departure follows.
+- After status 2, visibility traffic stops, and 0x6205 plus 0x6101 status 1 follow.
+
+In both visibility cases the announcement verdict stays `accepted_response` (an initial hall-full remains verdict `hall_full`). The report records `late_hall_full` and visibility status `refused`.
+
+**Type 10 is not sent.** The static evidence does not show that it is indispensable: type 15 sets the current and target pose. Whether a hunter needs periodic type 10 to stay drawn is an open question for the live run.
+
+### Per-message caps (exact, enforced)
+
+| Message | Cap | Basis |
+|---|---|---|
+| 0x6201 status 1 | 2 (`--announce-copies`) | 4B.6.1 |
+| 0x6003 presence | 7 | Times 0, 2, …, 12 s across the 3 s hold plus 10 s window |
+| 0x6101 status 2 | 6 | First record + copy 2 + 4 refreshes (at +2, +4, +6, +8 s; none at the window end) |
+| 0x6404 type 15 | 3 | One per valid type 14 |
+| 0x6205 | 1 | Departure |
+| 0x6101 status 1 | 1 | Departure pairing |
+| **Total** | **20** | `kMaxVisibilityOutbound`, also enforced as a total |
+
+Departure and status 1 have their own caps, so earlier traffic can never use up the departure budget. Never sent: type 14, type 10, guild-card types 2/3/16, 0x6004/0x6005/0x6202, anything on 20001, PTP. No acknowledgement is synthesized for unsupported exchanges.
+
+### Sequence and transaction progression
+
+Joiner counters, VERIFIED against 4B.4.8:
+- **Sequenced records** (0x6201, 0x6003, 0x6101) take the current prefix, which then advances by the record's **PSP datagram length** (206, 24 or 186).
+- **Single-send records** (0x6404, 0x6205) use prefix 0.
+- **Transaction:** each constructed record takes the next value. Copies reuse both the prefix and the transaction of their record.
+
+A full run with one type-14 request (the scripted `full` scenario) produces:
+
+| Record | Prefix | Transaction |
+|---|---|---|
+| 0x6201 | 1 | 1 |
+| 0x6003 (T0) | 207 | 2 |
+| 0x6003 (+2 s) | 231 | 3 |
+| 0x6101 status 2 (+3 s) | 255 | 4 |
+| 0x6404 type 15 | 0 | 5 |
+| 0x6003 | 441 | 6 |
+| 0x6101 status 2 refresh | 465 | 7 |
+
+The same pattern continues; the 0x6205 takes prefix 0 and the next transaction, and the closing 0x6101 status 1 takes the next prefix. The report prints the final prefix and transaction. Receivers only require strictly newer nonzero prefixes (CONFIRMED). The joiner-style progression is used for fidelity.
+
+### Synthetic hunter data and pose
+
+- **Hunter data:** the 0x6101 records carry the same participant minidata as the announcement: template 0x00–0x70, synthetic save ID, flag 0. Only the status byte changes (2, then 1). Name and identity are unchanged. Native → PSP goes through the existing codec contracts; every record type is checked offline (dry-run construction report) and byte-checked in tests.
+- **Pose:** `multiplayer/tools/extract_pose_template.py` writes the 14 type-15 payload bytes (0x0–0xD) from the joiner's **first state reply after entering the hall** in the 4B.4.8 capture to ignored `local/stage4b63/pose-template.bin`. It uses the same path containment as the hunter extractor.
+  - **Chronology:** it keeps the selected status-1 0x6201's packet index and only accepts a type-15 reply from the same joiner *after* that announcement and before the joiner's next new 0x6201 or 0x6205. A retransmission with the same transaction stays in the lifecycle.
+  - **Record check:** the reply must be a complete 74-byte 0x6404 record (family 1, body 50, descriptor 18, X length 28, type 15).
+  - **Provenance:** records the announcement and reply indices and times (packets 361 → 435, 6.03 s apart).
+  - **Regenerated:** the result is byte-identical; the SHA-256 is unchanged. The capture contains no earlier type-15 from the joiner.
+- **Stationary profile:** the diagnostic validator, and the extractor, accept only the observed stationary entrance profile: bytes 0xA–0xD (area, state, motion, flag) all 0. This was re-verified in both 4B.4.8 type-15 replies. X and Z must be finite, and the length is exact. Other values are rejected with `unsupported_profile`. The general lobby codec's accepted repertoire is unchanged, and no coordinate range or scaling is assumed.
+  - **Evidence:** that reply, and both hunters' type-10 traffic at the moment of entry, carry the same hall **entry spawn pose**, with state, motion, area and flag all 0 in the reply. So it is a pose the game itself produces for a freshly entered hunter. No coordinate, scaling, enum or offset is invented.
+  - **Limitation:** there is no evidence-backed way to derive a *distinguishable* position. In the reference the resident hunter was standing on the same spawn point, so overlap happens in the genuine game too.
+  - **Conservative strategy:** the operator walks the real hunter clearly away from the hall entrance before the run, so a hunter appearing at the spawn is distinguishable.
+- **Values:** pose values are never printed or tracked. Tests use an invented pose.
+
+### Send failures, outcome and grace health
+
+- **Per-kind failures:** physical-send failures are counted per kind (`presence_failed`, `status2_failed`, `state_reply_failed`, `status1_failed`). Each send's result also appears in the per-operation log.
+- **Outcome:** a completed observation window does not imply success. `outcome=complete` requires the window to complete, no failed presence, status-2 or type-15 send, and a reply to every valid state request. Otherwise the result is `partial`: visibility status `transport_failure`, exit code 1, with the departure still sent. An unfinished window is `failed`.
+- **Grace health:** the grace counts as completed only if the bridge stays open, the bridge pump does not fail and the membership restriction holds. A degraded bridge, pump failure or control loss ends it early with `completed=0` and its status. Grace outcomes never replace the primary result.
+
+### Report additions
+
+Beyond the 4B.6.1 report:
+- **`hall_report.13_visibility`:**
+  - the accepted 0x6202;
+  - status 2 physically sent;
+  - presence sent;
+  - state requests (valid, early, late, invalid, unanswered);
+  - state replies sent;
+  - `initialization_evidence`;
+  - observation completed and its duration;
+  - status 1 sent;
+  - other failures;
+  - `rendered_visibility=operator_confirmation_required`.
+- **`hall_report.14_departure_grace`:** whether the grace completed, its duration and status, plus the final prefix and transaction.
+
+The application departure, PRO departure and socket closure lines are unchanged. Grace failures are recorded separately and never replace the primary outcome.
+
+**Leave-phase fix (probe only).** After DISCONNECT, the control owner's terminal step reports the Session's most recent *diagnostic* failure, for example an earlier consumed lobby rejection. The probe used to treat that as a departure failure. It now logs it during the leave phase, and the leave outcome plus the confirmed closure decide. This matters because visibility runs can legitimately see rejected traffic (unsupported guild-card messages, for example). No core component changed.
+
+### Verification (synthetic, isolated)
+
+**`mhnet.pro_probe` (2,561 checks)** adds:
+- the visibility authorization and option checks;
+- allowlist and cap tables (announcement-only rejects status 2; the visibility total is 20);
+- sequencer progression;
+- pose validation (size, ±inf, NaN, all-zero) and builders;
+- visibility scenarios: full lifecycle, silent peer (copy 2 and the status-2 cap), more requests than the reply cap, an early request, foreign requests (unknown source and unicast-addressed), a peer joining during visibility, the peer leaving during visibility, hall full, status-2 send failure (the departure still sent), cancellation, a membership change during the grace, announcement-only mode receiving a type 14, a late hall-full during the join hold, a late hall-full after status 2, a failed presence send, a failed type-15 send, and a control loss during the grace. That makes 17 scenarios. Also tested:
+- stationary-profile pose rejection for each of 0xA–0xD;
+- the extractor, through `multiplayer/tools/test_extract_pose_template.py` (9 synthetic cases): chronology, retransmission, member reply, lifecycle end, status-2 announcement, incomplete record, non-stationary profile, non-finite values.
+
+Every scenario checks:
+- **exact bytes** of every outbound datagram against independently built PSP datagrams, in send order, with prefix and transaction progression including failed attempts;
+- per-kind caps and the total;
+- destination = expected peer only;
+- the presence schedule (2000–2040 ms apart, first within 40 ms of acceptance);
+- status 2 at least 3000 ms after acceptance;
+- status 1 immediately after 0x6205;
+- PRO socket closure at least 500 ms after the last departure datagram (grace);
+- confirmed closure of every UDP and TCP descriptor.
+
+The existing 4B.6.1 scenarios pass unchanged, now including the grace.
+
+**`mhnet.hall_probe_loopback` (actual sockets)** runs announcement-only mode and then visibility mode (1 s window) against a fake PRO listener and a scripted PSP endpoint that answers status 2 with a synthetic type 14. The visibility run checks:
+- one type-15 reply and initialization evidence;
+- the received datagram counts equal the report counts;
+- 0x6205 then status 1 last;
+- a grace of at least 500 ms;
+- 2/2 UDP and 1/1 TCP closures.
+
+Both builds pass 19/19 (normal and ASan+UBSan).
+
+### Stage 4B.6.3B live procedure (not executed)
+
+**Do not run until separately authorized.**
+
+**Prerequisites:** those of the 4B.6.1 template, plus:
+1. **Clean PPSSPP peer list:**
+   - restart PPSSPP, or leave and re-enter the online group;
+   - in the SCENET log, confirm that no `Peer [02:4d:48:00:00:01]` line appears before the run.
+2. MHFU is in the Gathering Hall **alone**, and the real hunter has been **walked away from the entrance**.
+3. A fresh savestate exists.
+4. Both local templates exist:
+   - `multiplayer/local/stage4b61/hunter-template.bin` (113 bytes);
+   - `multiplayer/local/stage4b63/pose-template.bin` (14 bytes). If it is missing, regenerate it from the repository root:
+
+```bash
+python3 -I multiplayer/tools/extract_pose_template.py multiplayer/local/stage4b48/decoded.json multiplayer/local/stage4b63/pose-template.bin
+```
+
+**PPSSPP logging** (SCENET at Debug):
+
+```bash
+/Applications/PPSSPPSDL.app/Contents/MacOS/PPSSPPSDL 2>&1 | tee "$HOME/Desktop/ppsspp-hall-visibility-debug.txt"
+```
+
+**Dry run** (opens no sockets; checks every record through the codec):
+
+```bash
+/Users/kolynlin/Code/FUPatch4iPad/multiplayer/local/build/mhnet/mhnet_pro_probe --dry-run \
+  --server 127.0.0.1 --port 27312 --source-ip 127.0.0.2 \
+  --mac 02:4D:48:00:00:01 --nickname MHNetProbe \
+  --room-family Q --room-index <nn> --require-existing-group \
+  --expect-peer-mac <PPSSPP-virtual-MAC> --expect-peer-ip 127.0.0.1 \
+  --timeout-ms 5000 --observe-ms 2000 --cleanup-ms 1000 --cycles 1 \
+  --pdp-port-offset 0 --product ULUS10391 \
+  --hall-announce --experimental-hall --allow-hall-announce-transmission \
+  --hunter-template /Users/kolynlin/Code/FUPatch4iPad/multiplayer/local/stage4b61/hunter-template.bin \
+  --hall-visibility --allow-status2-transmission \
+  --pose-template /Users/kolynlin/Code/FUPatch4iPad/multiplayer/local/stage4b63/pose-template.bin \
+  --hall-name MHNet --announce-copies 2 --response-ms 3000 --visibility-observe-ms 10000 \
+  --overall-ms 30000 --hall-max-datagrams 512
+```
+
+**Live run:** the same arguments with `--execute` in place of `--dry-run`, with output saved locally:
+
+```bash
+/Users/kolynlin/Code/FUPatch4iPad/multiplayer/local/build/mhnet/mhnet_pro_probe --execute \
+  --server 127.0.0.1 --port 27312 --source-ip 127.0.0.2 \
+  --mac 02:4D:48:00:00:01 --nickname MHNetProbe \
+  --room-family Q --room-index <nn> --require-existing-group \
+  --expect-peer-mac <PPSSPP-virtual-MAC> --expect-peer-ip 127.0.0.1 \
+  --timeout-ms 5000 --observe-ms 2000 --cleanup-ms 1000 --cycles 1 \
+  --pdp-port-offset 0 --product ULUS10391 \
+  --hall-announce --experimental-hall --allow-hall-announce-transmission \
+  --hunter-template /Users/kolynlin/Code/FUPatch4iPad/multiplayer/local/stage4b61/hunter-template.bin \
+  --hall-visibility --allow-status2-transmission \
+  --pose-template /Users/kolynlin/Code/FUPatch4iPad/multiplayer/local/stage4b63/pose-template.bin \
+  --hall-name MHNet --announce-copies 2 --response-ms 3000 --visibility-observe-ms 10000 \
+  --overall-ms 30000 --hall-max-datagrams 512 \
+  2>&1 | tee "$HOME/Desktop/mhnet-hall-visibility-live.txt"
+```
+
+**Manual observation procedure:**
+1. Keep the game screen visible from launch until about 2 s after the tool exits. The run takes about 2 s verification, 3 s hold, 10 s window, then departure.
+2. Watch the hall entrance. Note whether a hunter named "MHNet" appears, roughly when, and with what appearance (unarmored, template weapon).
+3. During the window, move the real hunter briefly and confirm it still walks normally.
+4. After the tool reports departure, confirm the MHNet hunter disappears. Note any leave notice.
+5. Afterwards, check the PPSSPP log:
+   - 186-byte receives (status 2);
+   - a 59-byte send (type 14), if any;
+   - a 74-byte receive (type 15);
+   - "Removing Friend Peer" for MHNet's MAC;
+   - and then **no** further `Peer [02:4d:48:00:00:01]` lines and no sends to 127.0.0.2.
+6. Keep both logs local and untracked. Restore the savestate if the game misbehaves.
+
+**Full success** requires all of these; report each one independently:
+1. an accepted 0x6202;
+2. status 2 physically sent (`13_visibility status2_sent ≥ 1`);
+3. game-side initialization evidence (`initialization_evidence=1`, member type 14 after status 2, and the matching 59-byte send in the PPSSPP log);
+4. the operator visually confirms the MHNet hunter;
+5. the real hunter keeps operating normally;
+6. the synthetic hunter disappears after departure;
+7. clean PPSSPP peer removal (no listing after "Removing Friend Peer");
+8. MHNet resource closure confirmed (UDP 2/2, TCP 1/1).
+
+Anything less is a partial success. Record which criteria were met. Typical cases are acceptance without visibility, visibility without a clean peer removal, or rendering without disappearance.
+
+**Maximum application transmissions:** 20 (in practice about 16 with one state request).
+
+### Remaining uncertainties (4B.6.3A)
+
+1. Whether status 2 plus template minidata plus type 15 is enough to draw the hunter, and whether periodic type 10 is needed.
+2. The member's inactivity timeout, and whether presence plus status-2 refreshes cover it.
+3. Whether the 3 s hold and the status-2 refresh are necessary (both are conservative choices).
+4. The pose is the shared entry spawn, so it is distinguishable only by operator procedure.
+5. Whether the 500 ms grace fixes the lingering-peer issue (proposed mitigation).
+6. Armor-slot meanings stay INFERRED.
+7. Native iOS acceptance is untouched.
