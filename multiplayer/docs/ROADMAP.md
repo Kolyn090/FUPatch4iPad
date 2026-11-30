@@ -291,6 +291,12 @@ Committed `a7908a6`.
 
 Exact caps allow 20 datagrams at most. Type 14, type 10 and guild-card messages are never sent. The departure grace also applies to announcement-only mode. Verified offline and on actual loopback sockets only.
 
+Committed `0cbcafa`.
+
+## Stage 4B.6.3B live visibility succeeded
+
+Two live runs rendered a synthetic MHNet hunter in actual MHFU in PPSSPP: an overhead name, a roster entry, entry and leave notices, a separate position, and removal on departure. All eight success criteria were met. The real-hunter criterion is operator-confirmed in run 2. The PPSSPP peer list was clean after both runs ([result](STAGE4B_HALL_DIAGNOSTIC.md#stage-4b63b-live-visibility-result)).
+
 **Next (separately authorized):**
-1. Stage 4B.6.3B: one live visibility run with the [procedure and success criteria](STAGE4B_HALL_DIAGNOSTIC.md#stage-4b63b-live-procedure-not-executed), after confirming a clean PPSSPP peer list.
-2. The native ABI shim and bridged acceptance test remain later gates.
+1. Stage 4B.6.4: a [minimum movement diagnostic](STAGE4B_HALL_DIAGNOSTIC.md#stage-4b64-proposed-minimum-movement-diagnostic-not-implemented). It sends one short observed walk from the entrance as type 10 at the genuine 667 ms cadence, then standing samples.
+2. Later: long-duration presence, the native ABI shim, a cross-platform hall session, and quests.

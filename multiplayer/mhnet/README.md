@@ -546,3 +546,4 @@ Review refinements (Stage 4B.6):
 - Contract, provenance and the live command template: [STAGE4B_HALL_DIAGNOSTIC.md](../docs/STAGE4B_HALL_DIAGNOSTIC.md).
 - Stage 4B.6.2: one live run returned an accepted 0x6202 from actual MHFU in PPSSPP ([result](../docs/STAGE4B_HALL_DIAGNOSTIC.md#stage-4b62-live-result)).
 - Stage 4B.6.3A: `--hall-visibility --allow-status2-transmission --pose-template FILE` (requires `--hunter-template`) adds presence, status 2, type-15 replies and the departure grace, with at most 20 datagrams. The pose template comes from `multiplayer/tools/extract_pose_template.py` into ignored `local/` ([spec](../docs/STAGE4B_HALL_DIAGNOSTIC.md#stage-4b63a-bounded-visibility-mode-implemented-not-run-live)).
+- Stage 4B.6.3B: two live runs rendered the synthetic hunter in actual MHFU in PPSSPP ([result](../docs/STAGE4B_HALL_DIAGNOSTIC.md#stage-4b63b-live-visibility-result)).

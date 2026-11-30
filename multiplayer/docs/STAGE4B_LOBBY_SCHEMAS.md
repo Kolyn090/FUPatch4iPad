@@ -762,3 +762,12 @@ All other X types stay rejected. Use golden fixtures from both local corpora. Th
 - **Live PSP → native translation:** 0x6101, 0x6402 type 10, 0x6003 and 0x6202 from the live game all translated with zero rejections.
 - **0x6205 (row 7):** a native 0x6205 reached the game as a 24-byte datagram. Its game-level effect was not observed. Read after PPSSPP processed the PRO disconnect, it is the INFERRED trigger of a lingering emulator peer entry. That entry belongs to PPSSPP, not the game protocol.
 - **Visibility path:** the 4B.4.8 joiner sequence (0x6003 → type 14/15 → 0x6101 status 2 → member type 14 → joiner type 15) is the basis of the [Stage 4B.6.3 proposal](STAGE4B_HALL_DIAGNOSTIC.md#stage-4b63-proposed-minimum-visibility-diagnostic-superseded-by-4b63a).
+
+## Stage 4B.6.3B live runtime evidence
+
+- **Visibility path (VERIFIED, two live runs):** a native-built 0x6201 status 1, then 0x6003 presence, then 0x6101 status 2 (hunter template), translated to PSP, made actual PSP MHFU render and list a synthetic hunter.
+- **Game responses:** the member sent a type-14 state request 0.82–0.83 s after the first status 2, the same delay as the 4B.4.8 reference. MHNet's type-15 reply (the observed entry-spawn pose) was accepted.
+- **Entry notice:** "has entered the Gathering Hall" appeared at the 0x6201 receipt, before status 2. That is consistent with event 5 (participant record) driving the notice and status 2 driving rendering (INFERRED from timing).
+- **Departure:** 0x6205 followed by 0x6101 status 1 produced "has left the Gathering Hall" and removed the hunter.
+
+Details: [STAGE4B_HALL_DIAGNOSTIC.md](STAGE4B_HALL_DIAGNOSTIC.md#stage-4b63b-live-visibility-result).

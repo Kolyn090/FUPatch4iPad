@@ -2,7 +2,7 @@
 
 ## Status
 
-**Implemented (committed `fc90fc1`) and run once live in Stage 4B.6.2.** The [live result](#stage-4b62-live-result) demonstrates the primary objective with corroborating runtime evidence: actual MHFU in PPSSPP answered the translated 0x6201 with an accepted 0x6202. A separate issue is still unresolved: PPSSPP kept MHNet in its peer list after departure ([investigation](#stage-4b62-lingering-ppsspp-peer-investigation)). **Stage 4B.6.3A** adds a separately authorized [visibility mode](#stage-4b63a-bounded-visibility-mode-implemented-not-run-live). It is implemented and verified offline and on isolated loopback, but has not been run live. It also adds a 500 ms departure grace to both modes.
+**Implemented (committed `fc90fc1`) and run once live in Stage 4B.6.2.** The [live result](#stage-4b62-live-result) demonstrates the primary objective with corroborating runtime evidence: actual MHFU in PPSSPP answered the translated 0x6201 with an accepted 0x6202. A separate issue is still unresolved: PPSSPP kept MHNet in its peer list after departure ([investigation](#stage-4b62-lingering-ppsspp-peer-investigation)). **Stage 4B.6.3A** adds a separately authorized [visibility mode](#stage-4b63a-bounded-visibility-mode-implemented-not-run-live) (committed `0cbcafa`), with a 500 ms departure grace in both modes. **Stage 4B.6.3B succeeded:** two live runs rendered a synthetic MHNet hunter inside actual PSP MHFU in PPSSPP and removed it cleanly ([result](#stage-4b63b-live-visibility-result)). The next proposal is a [movement diagnostic](#stage-4b64-proposed-minimum-movement-diagnostic-not-implemented).
 
 The question it is built to answer: does an actual PPSSPP MHFU game accept a translated **0x6201** hall-entry announcement and answer with **0x6202**?
 
@@ -794,3 +794,129 @@ Anything less is a partial success. Record which criteria were met. Typical case
 5. Whether the 500 ms grace fixes the lingering-peer issue (proposed mitigation).
 6. Armor-slot meanings stay INFERRED.
 7. Native iOS acceptance is untouched.
+
+## Stage 4B.6.3B live visibility result
+
+**Runs:** two user-executed runs of the 4B.6.3A live command (`--hall-visibility`, local hunter and pose templates) against owned PPSSPP 1.20.4, ULUS10391, group MHP2Q000. MHFU was alone in the Gathering Hall each time.
+
+**Evidence** is preserved byte-identical in ignored `multiplayer/local/stage4b63/evidence/` (originals untouched):
+
+| File | SHA-256 |
+|---|---|
+| `mhnet-hall-visibility-live.txt` (run 1) | `e0d586a6518a64219d39577952d132dfcfed881335827389b5029bb0803fb461` |
+| `mhnet-hall-visibility-repeat.txt` (run 2) | `f81c4b2bf193389c4b51c552dfe7a3ea52fa314410419d3e3c08a42ccbfbb0d9` |
+| `ppsspp-hall-visibility-debug.txt` (both runs; complete log ending in "Leaving main") | `8349c6a36a8e35f25375245820604f72816f775f2cdf35594e05e4d4c3cb24a5` |
+| Screen recording, 21:04:05, 28 s, covering run 1 | `88f67849864c4fd9357e103b02e042a926559a3765702e5374637320e12868eb` |
+
+The two screenshots referenced at about 9:05:09 and 9:05:22 PM were **not found on disk** (no image files from that period, and screenshots are saved to the Desktop by default). The screen recording, which covers run 1, was preserved instead, and stills were extracted to `evidence/frames/`. Visual claims for run 2 are operator-reported only.
+
+### Machine-verified results
+
+From the MHNet logs (MHNet monotonic clock):
+
+| Item | Run 1 | Run 2 |
+|---|---|---|
+| Product / group | ULUS10391 / MHP2Q000 | same |
+| Accepted 0x6202 latency | **41 ms** (status 0, remote lobby status 2) | 63 ms |
+| Restriction checks / membership change | **1,962** / none | 1,956 / none |
+| 0x6201 / 0x6003 / 0x6101 status 2 | **1 / 7 / 6** | 1 / 7 / 6 |
+| Valid type 14 / type-15 replies | **1 / 1** (type 14 arrived 831 ms after status 2) | 1 / 1 (817 ms) |
+| Observation window | **10,017 ms**, `outcome=complete` | 10,010 ms, complete |
+| Translated inbound / translation rejections | **80 / 0** | 77 / 0 |
+| Failed outbound sends | **0** | 0 |
+| Departure | 0x6205 + 0x6101 status 1, both sent | same |
+| Grace | **519 ms**, completed | 518 ms, completed |
+| Outbound total | **17** (final prefix 1491, transaction 17) | 17 |
+| Sockets | UDP 2/2, TCP 1/1 confirmed closed | same |
+
+Notes:
+- Status-2 copy 2 was sent in both runs, because the type 14 came later than 250 ms. The total stayed 17, within the 20 cap.
+- The type-14 delay matches the 0.83 s seen in the 4B.4.8 reference.
+
+**From the PPSSPP log** (PPSSPP wall clock; packet lengths, directions and API events only; the clocks are not aligned):
+
+| Item | Run 1 | Run 2 |
+|---|---|---|
+| PRO join / OPCODE_CONNECT | 21:04:14.074 / .076 | 21:08:50.651 / .661 |
+| Received from 127.0.0.2:10000 | 206 × 1, 24 × 8, 186 × 7, 74 × 1 = **17** | same = 17 |
+| Sent to MHNet | includes **one 59-byte** send (the type-14 size) at 21:04:19.967, plus two 206-byte sends (0x6202 and its repeat) | one 59-byte send at 21:08:56.547; two 206-byte |
+| Last datagrams received from MHNet | 24 + 186 bytes (0x6205 then status 1) at 21:04:29.177 | at 21:09:05.752 |
+| PRO leave / "Removing Friend Peer" | 21:04:29.690 / .691, **about 513 ms after** the departure datagrams were read | 21:09:06.270 / .272, about 518 ms after |
+| After removal | **0** `Peer [MHNet]` lines, **0** sends to 127.0.0.2, every `PeerList [Active: 0]` (1,289 samples) | 0 / 0 / Active 0 (1,286 samples) |
+
+The 17 receive lengths match MHNet's 17 outbound datagrams exactly by PSP size:
+- 206 = 0x6201;
+- 24 = 7 × 0x6003 + 0x6205;
+- 186 = 6 × status 2 + status 1;
+- 74 = type 15.
+
+### Visual and operator evidence
+
+**Run 1, from the recording stills (`evidence/frames/`; the PPSSPP to recording time mapping is approximate):**
+- About 2 s after the PRO join, consistent with the 0x6201 receipt at 21:04:16.097, the game shows **"MHNet has entered the Gathering Hall."** and the hall roster panel lists **MHNet** below the real hunter. This notice comes from the participant record (event 5), before status 2.
+- Shortly after the first status-2 datagram (21:04:19.163), **a rendered hunter with the overhead name "MHNet"** stands at the hall entrance, clearly apart from the real hunter. Its appearance is consistent with the template: no armor pieces visible and a sword-and-shield weapon.
+- At about 21:04:29 the game shows **"MHNet has left the Gathering Hall."**, the synthetic hunter is gone, and the roster lists only the real hunter.
+
+**Run 2:** the operator reports reproduced visibility, and confirmed that the real hunter moved normally during the run. These points are operator observations, not machine-verified. Run 2's logs independently verify the protocol and cleanup results above.
+
+### Success criteria
+
+| # | Criterion | Run 1 | Run 2 | Evidence type |
+|---|---|---|---|---|
+| 1 | Accepted 0x6202 | ✓ | ✓ | MHNet log; PPSSPP 206 receive/send |
+| 2 | Status 2 physically sent | ✓ (6) | ✓ (6) | MHNet log; PPSSPP 186-byte receives |
+| 3 | Game-side initialization evidence | ✓ | ✓ | Member type 14 (MHNet) plus a 59-byte PPSSPP send |
+| 4 | Visual confirmation of the MHNet hunter | ✓ | ✓ (operator) | Recording stills (run 1); operator (run 2) |
+| 5 | Real hunter operates normally | not exercised (the real hunter stood still in the recording) | ✓ (operator) | Operator, run 2 |
+| 6 | Synthetic hunter disappears after departure | ✓ | ✓ (operator) | Recording stills plus leave notice (run 1) |
+| 7 | Clean PPSSPP peer removal | ✓ | ✓ | PPSSPP log: no listing or sends after removal, Active 0 |
+| 8 | MHNet resource closure | ✓ | ✓ | MHNet log: UDP 2/2, TCP 1/1 |
+
+**Stage 4B.6.3B is successful.** A synthetic MHNet participant, built natively and translated by MHNet, is accepted, rendered, listed and removed by actual PSP MHFU.
+
+### Departure mitigation
+
+The lingering peer seen in 4B.6.2 **did not recur in either run**. In both, PPSSPP read the 0x6205 and the status-1 minidata about 0.5 s *before* processing the PRO disconnect. In 4B.6.2, the 0x6205 was read 17 ms *after* removal.
+
+The improvement **cannot be attributed to the 500 ms grace alone**: the departure sequence also gained the 0x6101 status 1, and the earlier run had no status-2 lifecycle. The ordering explanation stays INFERRED, and the installed-build behaviour behind the 4B.6.2 issue remains unverified at source level.
+
+### Limitations that remain
+
+- No outbound synthetic hunter **movement** (type 10) has been tested; the synthetic hunter stood still.
+- No **long-duration** synchronization: each window was 10 s, and inactivity timeouts are unknown.
+- No **native iOS** integration: the participant was synthesized by a standalone process.
+- No **cross-platform** Gathering Hall session between a native game and PPSSPP.
+- No **cooperative quest** synchronization.
+- Equipment fidelity beyond the unarmored template and armor-slot meanings stay INFERRED.
+
+## Stage 4B.6.4 proposed minimum movement diagnostic (not implemented)
+
+**Goal.** Make the visible synthetic hunter walk one short, deterministic path between observed valid positions, then stand still and depart. The successful 4B.6.3B lifecycle and departure stay unchanged.
+
+**Evidence (CONFIRMED static, 4B.4.4/4B.4.6; VERIFIED capture, 4B.4.8):**
+- **Type-10 payload:** f32 X, f32 Z, u16 heading, state 0xB and motion 0xC. Bytes 0xA, 0xD and 0xE–0xF are not written or read, and are zero-filled by the codec. The receiver looks the sender up through its slot identity, so type 10 only takes effect after slot assignment (status 2).
+- **Cadence:** the genuine producer sends every 20 frames, about 667 ms (VERIFIED 665–668 ms), unconditionally, even when standing still.
+- **Receiver interpolation:** it sets current to target over **20 steps** (per-axis delta / 20), which matches the cadence. It **snaps** when the target is far; the snap threshold is UNKNOWN. Heading is applied only when the Cockpit check for that state and motion passes.
+- **State and motion:** state was always 0 in the capture. Motion values seen: 0 (standing), 1 (walking; about 110 units per sample), 2 (faster; 224–366 units per sample, likely running), and 4 once (a transition). The receivers' "normal" motion set is {0, 1, 2, 3, 4, 12}; state 6 and motion changes trigger state transitions.
+- **Observed walk from the entrance (VERIFIED):**
+  - Both hunters, independently, walked from the hall entrance spawn: two or three motion-1 samples (steps of about 78–114 units, constant heading), then motion 0 at the final position, with a repeated motion-0 sample one cadence later.
+  - The iPad joiner's segment starts exactly at the spawn pose used by the 4B.6.3A pose template.
+
+**Proposed design (PROPOSED; implementation separately authorized):**
+1. **Path template.** A new offline extractor writes a short *movement template* to ignored `local/`: the joiner's first walk segment starting at the entrance spawn, as consecutive type-10 payloads 0x0–0xD (for example 3 walk samples plus 2 standing samples). It applies the same chronology and containment rules as the pose extractor. Validation:
+   - finite X/Z;
+   - state 0;
+   - motion in {0, 1};
+   - the last sample has motion 0;
+   - each step no larger than the largest observed walking step;
+   - the first sample within one walking step of the pose template.
+
+   Values are game-produced, and nothing is interpolated or invented.
+2. **Lifecycle.** The 4B.6.3A sequence runs unchanged up to the first valid type 14 and its type-15 reply, plus a short settle (about 1 s, PROPOSED). Then the template samples are sent **once each at the 667 ms cadence**, followed by the standing sample repeated at that cadence for the rest of the window, to mirror the unconditional genuine producer. Type-15 replies after movement report the **current** template pose, not the spawn.
+3. **Budget.** At most 5 path samples, plus standing repeats until the window ends (≤ 15 for a 10 s window). The total cap rises from 20 to about 40 and is fixed exactly at implementation. Everything else is unchanged: presence, the status-2 refresh, departure, grace and continuous restrictions. No autonomous or continuous movement, no running (motion 2) and no state 6.
+4. **Observation.** The operator confirms that the MHNet hunter walks a short distance from the entrance, plays a walking animation, stops and faces the template heading. Real-hunter movement and clean departure are checked as in 4B.6.3B. Success needs operator confirmation.
+5. **Remaining uncertainties it would answer:**
+   - whether the receiver interpolates smoothly with genuine cadence and step sizes;
+   - whether the standing repeats are needed;
+   - whether heading applies (it depends on the Cockpit check);
+   - whether type-15 pose updates matter mid-window.

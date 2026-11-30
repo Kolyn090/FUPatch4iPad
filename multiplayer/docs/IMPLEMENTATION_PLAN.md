@@ -191,4 +191,4 @@ Contract, field provenance, the participant-record blocker and the Stage 4B.6.2 
 
 ## Stage 4B.6.3A visibility mode checkpoint
 
-Implemented (uncommitted), with offline and loopback verification only. It extends the 4B.6.1 probe with no new transport, schema or registry. The extensions are visibility builders, a joiner-style sequencer, an allowlist with exact caps, the visibility phase scheduler and the departure grace. Contract: [STAGE4B_HALL_DIAGNOSTIC.md](STAGE4B_HALL_DIAGNOSTIC.md#stage-4b63a-bounded-visibility-mode-implemented-not-run-live). Next gate: the separately authorized Stage 4B.6.3B live run.
+Committed `0cbcafa`. Live visibility succeeded in Stage 4B.6.3B ([result](STAGE4B_HALL_DIAGNOSTIC.md#stage-4b63b-live-visibility-result)). It extends the 4B.6.1 probe with no new transport, schema or registry. The extensions are visibility builders, a joiner-style sequencer, an allowlist with exact caps, the visibility phase scheduler and the departure grace. Contract: [STAGE4B_HALL_DIAGNOSTIC.md](STAGE4B_HALL_DIAGNOSTIC.md#stage-4b63a-bounded-visibility-mode-implemented-not-run-live). Next gate: the Stage 4B.6.4 movement diagnostic (proposed).

@@ -109,5 +109,10 @@ Real UDP PDP transport for logical ports 10000/20001 is implemented and loopback
 | PSP 0x6202 / 0x6101 / 0x6402 type 10 / 0x6003 → native translation of live traffic | **VERIFIED (translation only)** | 11 live datagrams translated, 0 rejected; native delivery to a game not exercised |
 | Native 0x6205 departure → PSP | Sent and received (PPSSPP log); game-level effect not observed | — |
 | PPSSPP peer removal after MHNet departure | **Unresolved** | MHNet stayed listed after "Removing Friend Peer" (INFERRED installed-build resurrection by a late 0x6205). [Investigation](STAGE4B_HALL_DIAGNOSTIC.md#stage-4b62-lingering-ppsspp-peer-investigation) |
-| Synthetic hunter visibility, equipment rendering, movement synchronization | Not demonstrated | Status 2 never sent live. Visibility mode implemented offline ([4B.6.3A](STAGE4B_HALL_DIAGNOSTIC.md#stage-4b63a-bounded-visibility-mode-implemented-not-run-live)) |
+| Synthetic hunter visibility in actual PSP MHFU (PPSSPP) | **VERIFIED (two live runs; visual plus logs)** | Rendered hunter with name, roster entry, entry and leave notices, removal on departure. [4B.6.3B](STAGE4B_HALL_DIAGNOSTIC.md#stage-4b63b-live-visibility-result) |
+| Native → PSP 0x6003, 0x6101 status 2/1, 0x6404 type 15 over the bridge | **VERIFIED (live)** | 17 datagrams per run received by PPSSPP; member type 14 answered |
+| Clean PPSSPP peer removal after departure | **VERIFIED in 4B.6.3B** (cause of the 4B.6.2 issue still INFERRED) | No listing or sends after "Removing Friend Peer" |
+| Equipment rendering beyond the unarmored template | Not demonstrated | Template only |
+| Synthetic hunter movement (type 10 outbound) | Not demonstrated | [4B.6.4 proposal](STAGE4B_HALL_DIAGNOSTIC.md#stage-4b64-proposed-minimum-movement-diagnostic-not-implemented) |
+| Long-duration sync, cross-platform hall session, quests | Not demonstrated | — |
 | Native iOS MHFU acceptance | Not demonstrated | No native endpoint |
