@@ -25,12 +25,31 @@ public:
 };
 ControlSocketSyscalls& posix_control_socket_syscalls() noexcept;
 
+// Stage 4C.2.0 OS seam for LAN mode: IPv4 interface addresses with their flags.
+struct LocalInterface { Ipv4Address ipv4{}; bool up{}, running{}, loopback{}; };
+inline constexpr std::size_t kMaxLocalInterfaces = 32;
+struct LocalInterfaceList { std::array<LocalInterface, kMaxLocalInterfaces> entries{}; std::size_t count{}; bool truncated{}; };
+class LocalInterfaceSource {
+public:
+    virtual ~LocalInterfaceSource() = default;
+    virtual Status list(LocalInterfaceList& out) noexcept = 0;
+};
+LocalInterfaceSource& posix_local_interfaces() noexcept; // getifaddrs(AF_INET)
+// ok: `local` is assigned to an up, running, non-loopback interface. not_found: no interface has
+// it. invalid_state: present but down, not running or loopback. transport_failure: listing failed,
+// or the listing was truncated without an active match (fails closed).
+Status require_local_interface(const Ipv4Address& local, LocalInterfaceSource& source) noexcept;
+
 enum class ControlSocketPhase : std::uint8_t { idle, connecting, establishing, connected, closed, closure_uncertain };
 enum class ControlSocketAction : std::uint8_t { open, configure, bind, connect, verify, read, write, receipt, input, eof, deadline, cancel, close, pump, failure };
 struct ControlSocketToken { std::uint64_t incarnation{}; int descriptor{-1}; };
 struct ControlSocketOptions {
     TransportTime connect_timeout_ms{5000};
-    std::optional<TransportEndpoint> source{}; // If supplied, exactly 127.0.0.1 or 127.0.0.2; port zero allowed.
+    // Default (SessionConfiguration::lan absent): if supplied, exactly 127.0.0.1 or 127.0.0.2.
+    // LAN mode (SessionConfiguration::lan present): required and equal to lan->local. Port zero allowed.
+    std::optional<TransportEndpoint> source{};
+    // LAN mode only: borrowed interface source (must outlive the owner); nullptr = getifaddrs.
+    LocalInterfaceSource* interfaces{};
     std::size_t work_per_step{8}; // 1..32 bounded state-machine actions (one syscall per I/O action).
     std::size_t write_chunk{1024}; // 1..1024; a smaller value deliberately limits each send.
 };
@@ -100,6 +119,7 @@ private:
     void trace(ControlSocketAction action, Status status, int error = 0, std::size_t bytes = 0) noexcept;
     Status fail(Status reason, int error, bool eof = false) noexcept;
     Status close_owned() noexcept;
+    Status lan_preflight() noexcept;
     bool terminal() noexcept;
     Status connected_action() noexcept;
     static bool pressure(Status status) noexcept;

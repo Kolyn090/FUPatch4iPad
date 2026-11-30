@@ -24,6 +24,10 @@ Session::Session(SessionConfiguration c, SimulatedTransportIo& io, std::unique_p
 Session::~Session() { pdp_.reset(); ptp_.reset(); clear_framing(); }
 Status Session::create(const SessionConfiguration& c, SimulatedTransportIo& io, std::unique_ptr<Session>& out) noexcept {
     if (c.events < 8 || c.events > 256 || c.diagnostics == 0 || c.diagnostics > 128 || !ipv4(c.server.ipv4) || c.server.port == 0) return Status::invalid_argument;
+    if (c.lan) {
+        const auto lan = validate_lan_policy(*c.lan); if (lan != Status::ok) return lan;
+        if (c.lan->server.ipv4 != c.server.ipv4 || c.lan->server.port != c.server.port || c.local.ipv4 != c.lan->local) return Status::invalid_endpoint;
+    }
     ProductIdentifier product{}; auto status = validate_product(c.product.data(), c.product.size(), product);
     if (status != Status::ok) return status;
     GroupName group{}; status = format_room(c.room, group); if (status != Status::ok) return status;
@@ -88,7 +92,7 @@ void Session::untrack(SessionLayer layer, TransportOperation operation) noexcept
 SessionHealth Session::health() const noexcept {
     return {joined_, control_blocked_, clock_pending_, fatal_counter_, registry_->generation(), connection_, now_, failure_, failure_layer_,
             event_count_, control_batch_.size() - control_cursor_, pdp_batch_.size() - pdp_cursor_ + pdp_.stats().completions,
-            ptp_batch_.size() - ptp_cursor_ + ptp_.stats().completions, diagnostic_drops_, diagnostic_exhausted_};
+            ptp_batch_.size() - ptp_cursor_ + ptp_.stats().completions, diagnostic_drops_, diagnostic_exhausted_, rejected_peers_};
 }
 Status Session::refresh_transports() noexcept {
     auto status = pdp_.synchronize(); if (status != Status::ok && status != Status::missing_membership) return status;
@@ -112,6 +116,18 @@ Status Session::process_control(ProControlEvent& event) noexcept {
         if (membership_stage_ == 0) {
             PeerSnapshot before; auto status = registry_->snapshot(before); if (status != Status::ok) return status;
             if (const auto* p = std::get_if<ProPeerConnect>(&m->record)) {
+                bool known_mac = false;
+                for (const auto* list : {&before.peers, &before.retiring}) for (const auto& old : *list) if (old.peer.mac == p->peer.mac) known_mac = true;
+                if (config_.lan && !lan_peer_allowed(*config_.lan, p->peer.ipv4) && !known_mac) {
+                    // LAN mode: never admit an unlisted, loopback or non-LAN peer. The session
+                    // continues; such an address is never in the roster, so a later disconnect for
+                    // it resolves to not_found and cannot remove a valid member. A MAC that is
+                    // already a member re-advertised elsewhere is not hidden here: the registry
+                    // reports identity_conflict and membership fails closed, as before.
+                    if (rejected_peers_ != max_counter) ++rejected_peers_;
+                    trace(SessionLayer::membership, Status::invalid_endpoint, 0, m->token.operation, 0, 0, 0, false, {}, m->generation, m->token.connection);
+                    return Status::ok;
+                }
                 bool existed = false; for (const auto& old : before.peers) if (old.peer.mac == p->peer.mac) existed = true;
                 status = registry_->connect(membership_, p->peer);
                 if (status == Status::resource_exhausted) return status;

@@ -28,7 +28,7 @@ using mhnet_probe::Field;
 
 namespace {
 
-constexpr const char* kVersion = "4C.1B-1";
+constexpr const char* kVersion = "4C.2.0-1";
 
 // Channels for rate limiting and summaries; order matches kSpecs.
 enum Channel : unsigned {
@@ -67,7 +67,7 @@ struct StateTrack {
     std::atomic<int> recorded{kUnset};
     std::atomic<bool> gap{false};
 };
-StateTrack g_last_update, g_last_first, g_last_proc, g_last_auth, g_last_live_auth;
+StateTrack g_last_update, g_last_first, g_last_proc, g_last_auth, g_last_live_auth, g_last_force;
 
 // ---------------------------------------------------------------------------------------
 // Bounded packet metadata. Reads at most `size` bytes of a buffer that is valid for the
@@ -388,7 +388,10 @@ void h_disconnect(id self, SEL cmd) {
 void (*o_setForceDisconnect)(id, SEL, bool);                  // v20@0:8B16
 void h_setForceDisconnect(id self, SEL cmd, bool value) {
     Scope s(kSetForceDisconnect);
-    if (s.outermost()) post_simple("setForceDisconnectFlg", "value", value);
+    // Change-only (Stage 4C.2.0): update's matchOnline-false gate calls this with NO on every
+    // poll (about 30 Hz in 4C.1C). The first value and every transition are recorded; calls are
+    // still counted per selector in the periodic summary.
+    if (s.outermost()) note_change(g_last_force, value ? 1 : 0, "setForceDisconnectFlg", kSetForceDisconnect);
     o_setForceDisconnect(self, cmd, value);
 }
 

@@ -135,3 +135,16 @@ A send that stays would-block finalizes as `timeout` at the configured `write_ti
 - **UDP source validation limit:** the datagram carries no membership generation. A delayed packet from an earlier session whose sender still holds the same IPv4 address in the current roster cannot be distinguished by local bookkeeping. Source validation is IP-based, not cryptographic.
 
 **Native integration still required:** a native ABI shim at the game's PDP facade, mapping native buffers and status codes onto `submit_lobby`/`receive_lobby`; GameKit replacement; thread affinity; and actual native acceptance. None is established.
+
+## Stage 4C.2.0 explicit LAN policy
+
+The control owner remains loopback-only unless `SessionConfiguration::lan` supplies an explicit `LanPolicy`:
+- one exact private or link-local local source on an active interface;
+- one exact PRO server endpoint;
+- a peer allowlist of 1–8 addresses.
+
+In that mode:
+- `ControlSocket` binds the configured source explicitly and verifies the peer and effective source exactly, as before;
+- `Session` admits only allowlisted LAN peers.
+
+PDP/PTP owners are unchanged, and no UDP path uses LAN mode yet. Rules, tests and decisions: [STAGE4C2_0_LAN_TRANSPORT](STAGE4C2_0_LAN_TRANSPORT.md).

@@ -13,6 +13,9 @@
 #include <cstring>
 #include <unistd.h>
 #include <map>
+#include <mutex>
+#include <thread>
+#include <vector>
 #include <string>
 
 #include "../mhnet_probe.h"
@@ -29,7 +32,8 @@ static bool g_return_bool = false;
 static std::string g_received_text;
 static int g_recv_forced = 0;     // Nonzero: receiveUDP returns this without writing anything.
 
-static void called(const char* name) { g_calls[name] += 1; }
+static std::mutex g_calls_lock;   // Concurrent-caller tests.
+static void called(const char* name) { std::lock_guard<std::mutex> l(g_calls_lock); g_calls[name] += 1; }
 
 // Native lobby datagram used for framing tests: BE32 prefix + one 30-byte header with a
 // 2-byte body (key 0x6101 is illustrative; only header structure matters here).
@@ -92,7 +96,7 @@ static NSData* native_datagram(bool envelope) {
 - (void)matchEnd { called("matchEnd"); static int depth = 0; if (g_return_int == 77 && depth == 0) { ++depth; [self matchEnd]; --depth; } }
 - (void)matchCancel { called("matchCancel"); if (g_return_int == 78) [self disconnect]; }
 - (void)disconnect { called("disconnect"); }
-- (void)setForceDisconnectFlg:(bool)value { called("setForceDisconnectFlg:"); g_arg[0] = value; }
+- (void)setForceDisconnectFlg:(bool)value { called("setForceDisconnectFlg:"); std::lock_guard<std::mutex> l(g_calls_lock); g_arg[0] = value; }
 @end
 
 // Same selectors, but `disconnect` is missing.
@@ -249,7 +253,7 @@ int main() {
         mhnet_probe::flush();
         std::string text = read_file(path.c_str());
         CHECK(count_of(text, " loaded ") == 1);
-        CHECK(text.find("\"4C.1B-1\"") != std::string::npos);
+        CHECK(text.find("\"4C.2.0-1\"") != std::string::npos);
         CHECK(text.find(" install status=0 hooks=25 \"GameCenterSupport\"") != std::string::npos);
         CHECK(text.find("setPlayerGroup group=2073741825") != std::string::npos);
         CHECK(text.find("update.result value=10001 previous=-1 \"first\"") != std::string::npos);
@@ -344,6 +348,63 @@ int main() {
         [obj sendUDPALL:nil];
         [obj sendUDPALL:(id)token];   // not NSData: forwarded, length 0
         CHECK(g_ptr[0] == token);
+
+        // Stage 4C.2.0: setForceDisconnectFlg is change-only. The earlier call above recorded the
+        // first value (YES). Repeated unchanged values add no lines; transitions are recorded;
+        // every call is still forwarded exactly once and counted in the summary.
+        usleep(600 * 1000);                       // Refill the channel bucket.
+        g_calls.clear();
+        for (int i = 0; i < 1000; ++i) { [obj setForceDisconnectFlg:true]; }
+        mhnet_probe::flush();
+        CHECK(g_calls["setForceDisconnectFlg:"] == 1000);
+        CHECK(count_of(read_file(path.c_str()), "setForceDisconnectFlg value=") == 1);   // first YES only
+        CHECK(read_file(path.c_str()).find("setForceDisconnectFlg value=1 previous=-1 \"first\"") != std::string::npos);
+        [obj setForceDisconnectFlg:false];
+        for (int i = 0; i < 1000; ++i) { [obj setForceDisconnectFlg:false]; }
+        [obj setForceDisconnectFlg:true];
+        [obj setForceDisconnectFlg:false];
+        mhnet_probe::flush();
+        text = read_file(path.c_str());
+        CHECK(count_of(text, "setForceDisconnectFlg value=") == 4);
+        CHECK(text.find("setForceDisconnectFlg value=0 previous=1") != std::string::npos);
+        CHECK(text.find("setForceDisconnectFlg value=1 previous=0") != std::string::npos);
+        // Concurrent callers: forwarding count exact, log lines bounded by actual transitions.
+        g_calls.clear();
+        {
+            std::vector<std::thread> threads;
+            for (int t = 0; t < 4; ++t) {
+                threads.emplace_back([obj] { for (int i = 0; i < 2000; ++i) [obj setForceDisconnectFlg:false]; });
+            }
+            for (auto& th : threads) th.join();
+        }
+        CHECK(g_calls["setForceDisconnectFlg:"] == 8000);
+        mhnet_probe::flush();
+        CHECK(count_of(read_file(path.c_str()), "setForceDisconnectFlg value=") == 4);   // value stayed NO
+        // Suppression accounting: rapid YES/NO alternation exhausts the channel bucket. Every call
+        // is forwarded; logged lines stay bounded; suppressions are counted; once tokens return,
+        // the current value is recorded with a "gap" marker.
+        g_calls.clear();
+        const unsigned long long suppressed_before = mhnet_probe::stats().suppressed;
+        for (int i = 0; i < 400; ++i) [obj setForceDisconnectFlg:(i & 1) != 0];   // ends on YES
+        CHECK(g_calls["setForceDisconnectFlg:"] == 400);
+        mhnet_probe::flush();
+        const int lines_after_burst = count_of(read_file(path.c_str()), "setForceDisconnectFlg value=");
+        CHECK(lines_after_burst - 4 <= 33);                       // At most the burst (32) + refill.
+        // Calls equal to the last recorded value return early, so about half the burst reaches
+        // the bucket; all but the burst allowance of those are counted as suppressed.
+        CHECK(mhnet_probe::stats().suppressed - suppressed_before >= 150);
+        usleep(600 * 1000);                                       // Tokens return.
+        const std::string before_gap = read_file(path.c_str());
+        [obj setForceDisconnectFlg:false];
+        mhnet_probe::flush();
+        if (read_file(path.c_str()) == before_gap) {              // Recorded value was already NO.
+            [obj setForceDisconnectFlg:true];
+            mhnet_probe::flush();
+        }
+        const std::string after_gap = read_file(path.c_str());
+        CHECK(after_gap.size() > before_gap.size());
+        const std::string added = after_gap.substr(before_gap.size());
+        CHECK(added.find("setForceDisconnectFlg value=") != std::string::npos && added.find("\"gap\"") != std::string::npos);
 
         // Orderly shutdown writes a final summary; later posts are ignored safely.
         mhnet_probe::shutdown();

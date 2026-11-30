@@ -269,7 +269,7 @@ Otherwise, after the original's 15 s matchmaking wait (15,000,000 µs, CONFIRMED
 
 | Step | Content | Verification |
 |---|---|---|
-| 4C.2.0 | MHNet explicit LAN mode (section 6) and the probe change-only `setForceDisconnectFlg:` | ctest normal + ASan; loopback defaults unchanged; probe host tests |
+| 4C.2.0 | MHNet explicit LAN mode (section 6) and the probe change-only `setForceDisconnectFlg:` (implemented: [STAGE4C2_0_LAN_TRANSPORT](STAGE4C2_0_LAN_TRANSPORT.md)) | ctest normal + ASan; loopback defaults unchanged; probe host tests |
 | 4C.2.1 | Adapter state, mode lock, roster/identity rules, the configuration parser, the hall rule (section 3), the Tcp\* unsupported path | Host fixture tests: modes, the success rule (no peer means no flag 2), timeout, cross-thread cancel/reset with generations, Tcp\* return values with untouched out-parameters, entry 0 empty outside a session |
 | 4C.2.2 | Owner queue with ControlSocket/Session, PRO join/leave, no UDP | Host integration against an owned loopback PRO server, then a LAN check on the Mac |
 | 4C.2.3 | iOS build; separately approved identity and local-network key; IPA from the original decrypted IPA with the `ipad-air-m2` profile | The 4C.1B packaging checks |

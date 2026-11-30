@@ -4,6 +4,8 @@
 #include "mhnet/ptp_transport.hpp"
 #include "mhnet/lobby_codec.hpp"
 #include "mhnet/gameplay_framer.hpp"
+#include "mhnet/lan_policy.hpp"
+#include <optional>
 
 namespace mhnet {
 enum class SessionLayer : std::uint8_t { none, configuration, control, membership, pdp, ptp, codec, lifecycle, diagnostic };
@@ -21,6 +23,9 @@ struct SessionConfiguration {
     // Stage 4B.5/4B.6 opt-in, default off: experimental minimum Gathering Hall lobby schemas.
     // Never enabled implicitly by joining; grants no gameplay (port 20001) translation.
     bool experimental_hall{};
+    // Stage 4C.2.0 opt-in, default absent (loopback-only owners). When present, the server and
+    // local identity address must match it and PRO peers outside its allowlist are not admitted.
+    std::optional<LanPolicy> lan{};
 };
 struct SessionControlResult { ProOutcome original{}; Status status{Status::ok}; SessionLayer layer{SessionLayer::control}; std::optional<PeerSnapshot> joined_roster{}; };
 struct SessionMembershipChange { MembershipGeneration generation{}; SessionPeerChange change{}; MacAddress peer{}; PeerSnapshot roster{}; };
@@ -44,6 +49,7 @@ struct SessionHealth {
     Status last_failure{Status::ok}; SessionLayer failure_layer{SessionLayer::none};
     std::size_t events{}, pending_control_events{}, pending_pdp_results{}, pending_ptp_results{};
     std::uint64_t diagnostic_drops{}; bool diagnostic_counter_exhausted{};
+    std::uint64_t rejected_peers{}; // LAN mode: PRO peer records refused by the peer allowlist.
 };
 struct SessionPendingOperation { SessionLayer layer{}; TransportOperation operation{}; };
 struct SessionSnapshot {
@@ -153,6 +159,7 @@ private:
     std::array<std::optional<SessionEvent>, 256> events_{}; std::size_t event_count_{};
     std::array<SessionDiagnostic, 128> diagnostics_{}; std::size_t diagnostic_start_{}, diagnostic_count_{};
     std::uint64_t event_sequence_{}, diagnostic_sequence_{}, diagnostic_drops_{};
+    std::uint64_t rejected_peers_{};
     bool diagnostic_exhausted_{}, fatal_counter_{}, joined_{}, bssid_seen_{}, control_blocked_{}, stop_control_{}, clock_pending_{}, scan_completed_{};
     struct ControlLoss { ProConnectionId connection{}; bool eof{}; std::int32_t error{}; };
     std::optional<ControlLoss> control_loss_{};
