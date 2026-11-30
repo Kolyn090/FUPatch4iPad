@@ -52,7 +52,9 @@ def resolve_additions(spec, names, base_dir):
 
 
 def patch_info_plist(raw, manifest, version, marker_suffix=None,
-                     profile=None):
+                     profile=None, identity=None):
+    """Apply the manifest's Info.plist changes. ``identity`` (optional, explicit operator
+    choice only) maps CFBundleIdentifier / CFBundleDisplayName to new values."""
     pl = plistlib.loads(raw)
     changes = profile_info_changes(manifest, profile)
     for key in changes.get('remove', []):
@@ -61,6 +63,8 @@ def patch_info_plist(raw, manifest, version, marker_suffix=None,
         pl[key] = value
     pl['CFBundleShortVersionString'] = version
     pl['CFBundleVersion'] = version
+    for key, value in (identity or {}).items():
+        pl[key] = value
     marker_key = (manifest.get('version') or {}).get('marker_key')
     if marker_key:
         marker = manifest['id']

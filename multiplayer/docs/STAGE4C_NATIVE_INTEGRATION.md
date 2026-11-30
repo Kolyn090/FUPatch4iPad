@@ -255,7 +255,8 @@ sequenceDiagram
 |---|---|---|
 | **4C.0** | This design | Reviewed |
 | **4C.1A** | Patcher load-command insertion (done, [details](STAGE4C1A_DYLIB_INJECTION.md)) | Synthetic tests pass; real-executable copy differs only by the new command |
-| **4C.1B** | Logging-only dylib, build identity, one device run | Loads; patches intact; selector/thread/room/`update` trace captured |
+| **4C.1B** | Logging-only dylib built and verified offline ([details](STAGE4C1B_INSTRUMENTATION.md)); probe IPA generated from the production iPad build, not installed | Host fixture tests pass; iOS arm64 dylib accepted by the 4C.1A injector |
+| **4C.1C** | One device run of the probe build | Loads; patches intact; selector/thread/room/`update` trace captured |
 | **4C.2** | Adapter replaces lifecycle + roster with MHNet ControlSocket over an allowlisted LAN; UDP still dropped | Native enters a hall as an MHP2Q0nn member; PPSSPP sees the PRO peer; `firstMatchMakingFlg` 2; clean departure |
 | **4C.3** | UDP 10000 through PdpBridge (`experimental_hall`) | The native hunter is visible in PPSSPP and the PSP hunter natively, with real data; framing confirmed; clean departure |
 | **4C.4** | Type 10/14/15 both directions under real play | Smooth movement both ways; heading and unit equivalence confirmed |

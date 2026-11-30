@@ -562,6 +562,30 @@ class EngineInjectionTest(unittest.TestCase):
                          {report['dylib']['member']})
         self.assertEqual(Path(self.ipa).read_bytes(), before)    # Source IPA untouched.
 
+    def test_identity_default_unchanged_and_explicit_override(self):
+        self.patch('plain.ipa')
+        plain = plistlib.loads(self.read('plain.ipa', 'Payload/MH Unite.app/Info.plist'))
+        self.assertEqual(plain['CFBundleIdentifier'], 'test.mhfu.local')
+        self.assertNotIn('CFBundleDisplayName', plain)
+        report = self.patch('id.ipa', inject_dylib=self.lib_path, bundle_id='test.mhfu.local.probe',
+                            display_name='MHFU Probe')
+        self.assertEqual(report['identity'], {'CFBundleIdentifier': 'test.mhfu.local.probe',
+                                              'CFBundleDisplayName': 'MHFU Probe'})
+        changed = plistlib.loads(self.read('id.ipa', 'Payload/MH Unite.app/Info.plist'))
+        self.assertEqual(changed['CFBundleIdentifier'], 'test.mhfu.local.probe')
+        self.assertEqual(changed['CFBundleDisplayName'], 'MHFU Probe')
+        for key in plain:
+            if key != 'CFBundleIdentifier':
+                self.assertEqual(changed[key], plain[key], key)
+        self.assertIsNone(self.patch('plain2.ipa')['identity'])
+
+    def test_invalid_identity_rejected_without_output(self):
+        for kw in ({'bundle_id': 'bad id'}, {'bundle_id': 'nodot'}, {'bundle_id': 'a.b\n'},
+                   {'bundle_id': 'a..b'}, {'display_name': ''}, {'display_name': 'x' * 31},
+                   {'display_name': 'bad\nname'}, {'display_name': ' lead'}):
+            with self.subTest(kw=kw):
+                self.assert_rejected('invalid', **kw)
+
     def test_dry_run_validates_and_writes_nothing(self):
         report = self.patch('dry.ipa', inject_dylib=self.lib_path, dry_run=True)
         self.assertEqual(report['dylib']['padding_after'],

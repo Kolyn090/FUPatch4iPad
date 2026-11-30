@@ -202,7 +202,8 @@ path/libname.dylib` adds the thin arm64 dylib as `Frameworks/libname.dylib` and
 appends one `LC_LOAD_DYLIB` for `@executable_path/Frameworks/libname.dylib`
 inside the executable's existing header padding. `python3 -m mhfu_patch
 macho-check --binary <executable>` checks the capacity read-only. Both are
-CLI-only; the re-signer must sign the dylib too. Details:
+CLI-only; the re-signer must sign the dylib too. `--bundle-id ID` and
+`--display-name NAME` (optional, default unchanged) set a separate build identity. Details:
 [STAGE4C1A_DYLIB_INJECTION.md](multiplayer/docs/STAGE4C1A_DYLIB_INJECTION.md).
 
 The suggested output name is `MHFU_patched.ipa`; if it already exists the CLI

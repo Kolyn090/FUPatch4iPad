@@ -11,6 +11,22 @@ from . import manifest as mf
 from . import ziprewrite
 
 VERSION_RE = re.compile(r'^\d{1,3}(\.\d{1,3}){1,3}$')
+BUNDLE_ID_RE = re.compile(r'[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+')
+DISPLAY_NAME_RE = re.compile(r'[A-Za-z0-9][A-Za-z0-9 ._()-]{0,29}')
+
+
+def identity_overrides(bundle_id=None, display_name=None):
+    """Validated, explicitly requested Info.plist identity changes (default: none)."""
+    out = {}
+    if bundle_id is not None:
+        if not isinstance(bundle_id, str) or len(bundle_id) > 155 or not BUNDLE_ID_RE.fullmatch(bundle_id):
+            raise PatchError('invalid bundle identifier %r' % (bundle_id,))
+        out['CFBundleIdentifier'] = bundle_id
+    if display_name is not None:
+        if not isinstance(display_name, str) or not DISPLAY_NAME_RE.fullmatch(display_name):
+            raise PatchError('invalid display name %r' % (display_name,))
+        out['CFBundleDisplayName'] = display_name
+    return out
 
 
 class PatchError(RuntimeError):
@@ -254,14 +270,19 @@ def _prepare_injection(path, info):
 
 def patch(ipa_path, out_path, version=None, keep_fat=False, dry_run=False,
           on_event=None, is_cancelled=None, directory=None, patch_set=None,
-          force=False, profile=None, inject_dylib=None):
+          force=False, profile=None, inject_dylib=None, bundle_id=None,
+          display_name=None):
     """Patch the IPA and write the result. Returns a report.
 
     inject_dylib: optional path to a thin arm64 dylib. Only when given, the dylib is
     added as <App>.app/Frameworks/<name> and one LC_LOAD_DYLIB for
     @executable_path/Frameworks/<name> is appended inside the executable's header
     padding (see mhfu_patch/dylib.py). The default path is unchanged.
+
+    bundle_id / display_name: optional, explicit operator choice only; set
+    CFBundleIdentifier / CFBundleDisplayName. Default: unchanged.
     """
+    identity = identity_overrides(bundle_id, display_name)
     started = time.monotonic()
     ipa_path = os.path.abspath(ipa_path)
     out_path = os.path.abspath(out_path)
@@ -299,6 +320,9 @@ def patch(ipa_path, out_path, version=None, keep_fat=False, dry_run=False,
         ziprewrite.read_member(ipa_path, info['info_member']))
 
     changes = mf.profile_info_changes(m, selected)
+    if identity:
+        changes = {'set': dict(changes.get('set', {}), **identity),
+                   'remove': list(changes.get('remove', []))}
 
     plist_matches = (
         all(
@@ -362,7 +386,7 @@ def patch(ipa_path, out_path, version=None, keep_fat=False, dry_run=False,
     _emit(on_event, 'plist', 25, 'version %s -> %s' % (info['info_version'], ver))
     raw_plist = ziprewrite.read_member(ipa_path, info['info_member'])
     new_plist = package.patch_info_plist(
-        raw_plist, m, ver, profile=selected)
+        raw_plist, m, ver, profile=selected, identity=identity)
 
     idx = ziprewrite.read_index(ipa_path)
     names = [_decode(e['name']) for e in idx['entries']]
@@ -397,6 +421,7 @@ def patch(ipa_path, out_path, version=None, keep_fat=False, dry_run=False,
         'exe_kind_out': 'fat' if fat_out else 'thin',
         'patch_set': m['id'],
         'dry_run': bool(dry_run),
+        'identity': identity or None,
         'dylib': ({key: injection[key] for key in (
             'member', 'load_path', 'install_name', 'minos', 'sha256', 'size', 'command_size',
             'padding_before',

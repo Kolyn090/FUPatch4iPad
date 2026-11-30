@@ -85,7 +85,8 @@ def cmd_patch(args):
                               patch_set=args.patch_set, force=args.force,
                               profile=args.profile,
                               inject_dylib=(os.path.expanduser(args.inject_dylib)
-                                            if args.inject_dylib else None))
+                                            if args.inject_dylib else None),
+                              bundle_id=args.bundle_id, display_name=args.display_name)
     except engine.StepMismatch as exc:
         print('\nFAILED: %s' % exc, file=sys.stderr)
         return 3
@@ -131,6 +132,8 @@ def cmd_patch(args):
 
 
 def _print_dylib(report):
+    for key, value in (report.get('identity') or {}).items():
+        print('  plist   : %s = %s' % (key, value))
     info = report.get('dylib')
     if not info:
         return
@@ -218,6 +221,10 @@ def build_parser():
                    help='optional, experimental: add this thin arm64 dylib as '
                         'Frameworks/<name> and an LC_LOAD_DYLIB for '
                         '@executable_path/Frameworks/<name> (off by default)')
+    p.add_argument('--bundle-id', metavar='ID',
+                   help='optional: set CFBundleIdentifier (default: unchanged)')
+    p.add_argument('--display-name', metavar='NAME',
+                   help='optional: set CFBundleDisplayName (default: unchanged)')
     p.set_defaults(func=cmd_patch)
 
     p = sub.add_parser('macho-check',
