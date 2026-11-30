@@ -2,7 +2,7 @@
 
 ## Status
 
-**Implemented and verified offline and on isolated loopback only.** The diagnostic has **not** been run against PPSSPP, MHFU or a live PRO server. The live experiment is Stage 4B.6.2 and needs separate authorization ([command template](#stage-4b62-live-command-template-not-executed)).
+**Implemented (committed `fc90fc1`) and run once live in Stage 4B.6.2.** The [live result](#stage-4b62-live-result) demonstrates the primary objective with corroborating runtime evidence: actual MHFU in PPSSPP answered the translated 0x6201 with an accepted 0x6202. A separate issue is still unresolved: PPSSPP kept MHNet in its peer list after departure ([investigation](#stage-4b62-lingering-ppsspp-peer-investigation)). The next diagnostic is the [Stage 4B.6.3 proposal](#stage-4b63-proposed-minimum-visibility-diagnostic-not-implemented).
 
 The question it is built to answer: does an actual PPSSPP MHFU game accept a translated **0x6201** hall-entry announcement and answer with **0x6202**?
 
@@ -388,6 +388,148 @@ cmake --build /Users/kolynlin/Code/FUPatch4iPad/multiplayer/local/build/mhnet --
 
 1. **Participant record:** game-owned 0x00–0x70 now comes from an observed unarmored status-1 record (slot meanings INFERRED). Save-ID bytes 3–7 remain zero because their RTC encoding is UNKNOWN; no traced consumer on this path reads them.
 2. A matching 0x6202 is strong evidence, not causal proof; UDP source validation is IP-based.
-3. Acceptance of 0x6201 does not establish visibility. That needs 0x6101 status 2, type 14/15 and type 10, which this stage forbids.
+3. Acceptance of 0x6201 does not establish visibility. That needs 0x6101 status 2, type 14/15 and type 10, which this stage forbids (see the [4B.6.3 proposal](#stage-4b63-proposed-minimum-visibility-diagnostic-not-implemented)).
+6. PPSSPP peer removal after MHNet's departure is unresolved ([investigation](#stage-4b62-lingering-ppsspp-peer-investigation)).
 4. No native endpoint, ABI shim or GameKit replacement exists. The diagnostic plays a synthetic native joiner from a standalone process.
 5. Coordinate/heading unit equivalence and the PSP name repertoire beyond ASCII remain open (not exercised here).
+
+## Stage 4B.6.2 live result
+
+**Run:** one user-executed run of the 4B.6.1 command template, with `--hunter-template`, against owned PPSSPP 1.20.4 (MHFU ULUS10391 in the Gathering Hall of MHP2Q023, alone). Original logs, preserved byte-identical, with copies and derived artifacts in ignored `multiplayer/local/stage4b62/`:
+
+| Log | SHA-256 |
+|---|---|
+| `~/Desktop/mhnet-hall-announce-live.txt` (MHNet stdout, 65 lines) | `b7f3824f0192afcd1452d033ab1bd68f61145966cfd6c42d26121b6a9f3f3acc` |
+| `~/Desktop/ppsspp-hall-announce-debug.txt` (PPSSPP SCENET debug, 48,749 lines) | `2b2261879e8390b50f2aa4df70646dacae8f419d25a569a291e7a6a58c4d58d4` |
+
+**Independently verified from the MHNet log** (MHNet monotonic clock; message identities decoded by MHNet):
+- LOGIN, SCAN (one observation of the group), existing-group check and CONNECT succeeded. The roster held exactly the local identity and the expected peer.
+- The transmission gate passed with 1 active remote peer. The continuous restriction ran 19 checks with no membership change.
+- During the 2 s verification window, 10 translated datagrams arrived before the announcement: 5 × 0x6101, 3 × 0x6402 and 2 × 0x6003.
+- One 0x6201 copy was locally sent (242 native → 206 PSP bytes), with no refusal.
+- A 0x6202 arrived **63 ms** after copy 1's local completion. It came from the expected MAC, was addressed to the local identity, carried status 0 and the remote lobby status **2**, and translated to 242 native bytes. Copy 2 was not needed.
+- One 0x6205 (24 PSP bytes) was locally sent.
+- Totals: 2 outbound application datagrams, `status2_minidata_sent=0`, 11 translated inbound datagrams, 0 translation rejections, 0 rejected sources.
+- Cleanup: UDP 2 opened / 2 confirmed closes, TCP 1/1, terminal 4/4, verdict `accepted_response`.
+
+**Independently verified from the PPSSPP log** (PPSSPP wall clock; packet lengths and API calls only, no message decoding):
+- `AdhocServer` logged that MHNetProbe started playing, requested group information, and joined MHP2Q023 from 127.0.0.2 (20:57:821–20:57:843). FriendFinder logged OPCODE_CONNECT for MHNet's MAC.
+- Between the connect and the announcement, PPSSPP sent 10 datagrams to 127.0.0.2:10000: 5 × 186 bytes, 3 × 74 bytes and 2 × 24 bytes. That matches MHNet's 10 pre-announcement receipts in count and PSP lengths.
+- `sceNetAdhocPdpRecv` received **206 bytes from 127.0.0.2:10000 at 20:59:881**. `sceNetAdhocPdpSend` sent **206 bytes to 127.0.0.2:10000 at 20:59:911**, 30 ms later on PPSSPP's clock. A second 206-byte send at 21:00:177 is consistent with the game's own repeat-2 resubmission of its reply, which arrived after MHNet had closed.
+- `AdhocServer` logged that MHNetProbe left the group at 20:59:919 and stopped playing at 20:59:930. FriendFinder processed OPCODE_DISCONNECT and logged "Removing Friend Peer" for MHNet's MAC at 20:59:930.
+- `sceNetAdhocPdpRecv` received **24 bytes from 127.0.0.2 at 20:59:947**, which is MHNet's 0x6205 *after* the removal.
+
+The two clock domains are not aligned. Only intervals inside each clock are compared: the 30 ms PPSSPP receive-to-send interval is consistent with MHNet's 63 ms round trip, which also includes the game's frame polling and MHNet's ≤ 20 ms service granularity.
+
+**User-reported (not in either log):** the actual hunter could still walk normally afterwards.
+
+**Evidence that the game accepted the message.**
+1. CONFIRMED static: the only emitter of 0x6202 is the 0x6201 receiver.
+2. VERIFIED, MHNet log: a unicast 0x6202 to MHNet's MAC with status 0 arrived 63 ms after the only 0x6201 sent.
+3. VERIFIED, PPSSPP log (mandatory corroboration): a 206-byte receive from MHNet's endpoint followed 30 ms later by a 206-byte send to it, with no other 206-byte traffic in between.
+4. The game's repeat-2 resend of a 206-byte reply.
+
+Together these establish, with corroborating runtime evidence, that **actual PSP MHFU accepted a translated synthetic 0x6201** and replied with an accepted 0x6202. This is still not cryptographic causal proof (section 5).
+
+It does **not** establish native iOS acceptance, synthetic hunter visibility, equipment rendering or movement synchronization. No status-2 data was sent.
+
+## Stage 4B.6.2 lingering PPSSPP peer investigation
+
+**Observation (VERIFIED, PPSSPP log).** After "Removing Friend Peer" at 20:59:930:
+- `sceNetAdhocctlGetPeerList` kept listing MHNetProbe for the rest of the log, 6,139 lines up to 24:24:753 (about 3.5 minutes), with a last-receive timestamp that kept advancing;
+- the game's broadcast fan-out kept sending to 127.0.0.2:10000: 1,004 sends of 186, 74, 24 and one 206 bytes. The rates of about 2.4/s, 1.5/s and 1/s match the normal 0x6101/type-10/0x6003 cadence (lengths only; INFERRED identities).
+
+**Pinned FriendFinder behaviour (CONFIRMED, pinned source `454387f4`).**
+- OPCODE_DISCONNECT calls `deleteFriendByIP` (`Core/HLE/proAdhoc.cpp`). It does **not** unlink the peer. It sets `last_recv = 0` and `left_at = now`, keeping the entry because "Matching games … may still need the peer data".
+- `isPeerVisible` lists a peer with `last_recv == 0` for only about 11 ms after `left_at` (`PEER_GONE_DELAY_US`).
+- `GetPeerList` refreshes `last_recv` only when it is nonzero.
+- The PDP receive path refreshes `last_recv` only when it is nonzero, with the comment "Reading what a peer sent before it left doesn't bring it back (pspautotests net/adhoc/pair/leftdata)". The PTP receive path has the same rule (`leftptp`).
+- Peers are only fully timed out or freed when the local game itself disconnects from or terminates adhocctl (`timeoutFriendsRecursive` / `freeFriendsRecursive`).
+
+**Comparison with earlier experiments (VERIFIED from those logs).**
+
+| Run | Datagram received from the removed peer after "Removing Friend Peer" | Peer listed afterwards | Sends to it afterwards |
+|---|---|---|---|
+| 4B.4.2 receive-only (MHNet) | none | no | no |
+| 4B.4.8 two-player, all 5 removals (two iPad identities) | none | no | no |
+| **4B.6.2** | **yes: 24 bytes, 17 ms after removal** | **yes, until end of log** | **yes (1,004)** |
+
+**Findings.**
+- **Installed build differs from pinned.** The log's source line numbers differ from the pinned source (for example `proAdhoc.cpp:511` against pinned `:528` for "Removing Friend Peer", and `sceNetAdhoc.cpp:5983` against `:5222` for the peer-list line). The installed 1.20.4 build is therefore not the pinned revision.
+- **Pinned source predicts no lingering.** Under the pinned code, a datagram received after removal cannot restore the peer, and it disappears from `GetPeerList` within about 11 ms. The persistence seen here is the behaviour that the pinned `leftdata` guard was written to prevent.
+- **INFERRED cause:** the installed build refreshes `last_recv` from zero when a datagram from a just-removed peer is read (it lacks the pinned guard). From then on, its per-call peer-list refresh keeps the entry alive indefinitely. This is consistent with every reference removal staying clean when no late datagram arrived. The installed source was not inspected (no download), so this remains INFERRED.
+- **Trigger: MHNet departure ordering.** MHNet sent 0x6205 and then DISCONNECT within the same millisecond. PPSSPP's FriendFinder thread handled the TCP disconnect (20:59:930) before the game's per-frame PDP poll read the already-queued UDP 0x6205 (20:59:947). In the genuine reference, the game-level 0x6205 precedes adhocctl departure by far more than a frame.
+- **Not a game-level lifecycle issue.** The abbreviated status-1 lifecycle did not cause it. The entry is in PPSSPP's emulated adhocctl peer list, which the game only reads. The game's later fan-out is a consequence, not a cause.
+- **Effect of 0x6205 itself:** game-level removal from the hall roster is expected (CONFIRMED receiver path to event 6). Its arrival as a *PDP datagram* after OPCODE_DISCONNECT is what (INFERRED) resurrected the PPSSPP peer.
+- **Would leaving the Gathering Hall clear it?** The pinned source times out or frees every friend when the local game disconnects from adhocctl. That clear-up is INFERRED for the installed build and not observed: the log ends with the game still in the group.
+
+**Classification:** an installed-PPSSPP behaviour (INFERRED; contradicted by the pinned source's documented fix), triggered by MHNet's departure ordering. It is not a protocol or game defect, and it stays **unresolved** until a run with corrected ordering shows a clean removal.
+
+**Mitigation for the next diagnostic (PROPOSED, not implemented):** after the application departure, hold the PRO connection for a bounded linger (for example 500 ms, at least several game frames) before DISCONNECT, so the game reads the departure before FriendFinder removes the peer. Verify in the PPSSPP log: "Removing Friend Peer", then no further `Peer [MHNet]` lines and no sends to 127.0.0.2. **Operator workaround between runs:** leave and re-enter the online group, or restart PPSSPP, and confirm in the log that MHNet is no longer listed.
+
+**Does it block Stage 4B.6.3?** No, provided the departure linger is implemented and the operator confirms a clean peer list before each run. A stale entry from an earlier run with the same MAC and IP would be "updated" on the next OPCODE_CONNECT (pinned `addFriend`), but it would confuse removal evidence.
+
+## Stage 4B.6.3 proposed minimum visibility diagnostic (not implemented)
+
+**Goal.** Make one synthetic MHNet hunter appear in PPSSPP MHFU's Gathering Hall and confirm it in the PPSSPP log and on screen. This is not a game client: no guild card, no input, no autonomous movement.
+
+**Reference joiner sequence (VERIFIED, 4B.4.8 capture).** It follows the iPad's re-entry after the Mac's 0x6202. Times are relative; prefixes are the PSP byte-offset counter; transactions are the joiner's shared counter.
+
+| Δ from 0x6201 | Joiner | Prefix / txn | Member response |
+|---|---|---|---|
+| 0 | 0x6201 status 1 (two copies) | 1 / 1 | 0x6202 status 0 after 56 ms (two copies) |
+| +1.95 s | 0x6003 (two copies) | 207 / 2 | — |
+| +3.0 s | Guild-card type 2/3 exchange; first type 10 at +3.07 s | 0 / 3–0x10 | Type 16/3 (only in reply to the joiner's guild card) |
+| +3.83 s | **Type 14** broadcast | 0 / 0x11 | **Type 15** unicast after 61 ms |
+| +4.03 s | 0x6003 | 231 / 0x12 | — |
+| +5.14 s | **0x6101 status 2** (repeat 5) + type 10 | 255 / 0x14 | **Type 14** broadcast after 0.83 s (member's syncSlots assigned a slot) |
+| +6.03 s | **Type 15** unicast reply | 0 / 0x17 | — |
+| ongoing | 0x6003 every ~2 s, 0x6101 every ~2 s, type 10 every ~0.67 s | sequenced / single-send | — |
+
+**Relationships (CONFIRMED static unless noted).**
+- **0x6201 → 0x6202:** creates the member's roster record (event 5). Verified live in 4B.6.2.
+- **0x6101 status 2:** syncSlots gives the record a local slot (status 2–4), and the overlay spawns the hunter from the record's minidata. This is the visibility trigger.
+- **Member type 14 after our status 2:** its producer `0x09A6DED0` runs after syncSlots assigns new slots. Receiving it is the strongest MHNet-observable sign of slot assignment.
+- **Type 15:** sets current and target position, heading, state and motion, and starts a 10-frame timer. Without it, the hunter starts at default state until type 10.
+- **Type 10:** updates position within 20 frames. Whether a hunter needs periodic type 10 to stay visible is UNKNOWN.
+- **0x6003:** refreshes the member's low-level entry. An inactivity timeout exists, but its duration is UNKNOWN.
+- **Sequence:** receivers accept any strictly newer nonzero prefix. Follow the joiner's PSP progression (1, 207, 231, 255, …). Single-send records (0x6402/0x6404) use 0.
+- **Transaction:** one counter incremented per constructed record. It is never correlated.
+- **Departure:** 0x6205 immediately followed by 0x6101 status 1 (VERIFIED in the reference), then the departure linger, then PRO DISCONNECT.
+
+**Proposed minimum message sequence** (one cycle, after the 4B.6.1 gate and a verified 0x6202):
+
+| Step | Outbound | Bound | Source of values |
+|---|---|---|---|
+| 1 | 0x6201 status 1 (unchanged) | ≤ 2 copies | 4B.6.1 |
+| 2 | 0x6003 presence | 2 copies at +250 ms, then every 2 s while visible | Header only (existing allowlisted schema) |
+| 3 | Type 14 broadcast (optional, recommended) | 1 | Header-only X. The member's type 15 reply gives a live, game-produced position, heading, state, motion, area byte 0xA and flag 0xD |
+| 4 | **0x6101 status 2** | ≤ 2 copies (repeat byte 5) | The same validated hunter template. Prefix and transaction continue |
+| 5 | Type 15 unicast, once per member type 14 | ≤ 2 | Position and heading from the member's latest type 10 or type 15; state, motion, 0xA and 0xD from the member's type 15. Game-produced values only, no constants. The hunter appears at the member's spot (unit equivalence is irrelevant PSP → PSP) |
+| 6 | Type 10 (optional) | 0 at first; at most 3 copies of the stationary type-15 pose if the hunter vanishes | Same pose |
+| 7 | 0x6205, then 0x6101 status 1 | 1 + ≤ 1 | Departure |
+| 8 | Linger, then PRO DISCONNECT | 500 ms (PROPOSED) | Fixes the 4B.6.2 ordering issue |
+
+**Observation window.** After status 2, observe for up to 10 s (PROPOSED), with 0x6003 at its 2 s cadence.
+
+**Success:**
+- the member's type 14 arrives after our status 2;
+- the operator sees a hunter named "MHNet" in the hall;
+- the PPSSPP log corroborates the datagram lengths (186 receive, 59 send, 74 receive);
+- departure then removes the hunter, and the peer list is clean afterwards.
+
+**Outbound budget** (PROPOSED): about 2 + 6 + 1 + 2 + 2 + 3 + 2 ≈ 18 application datagrams. Never sent: guild-card types 2/3/16, other X types, PTP.
+
+**Implementation scope for 4B.6.3 (separately authorized).**
+- Extend the 4B.6.1 active mode with explicit opt-ins for status-2 transmission and visibility.
+- Add a prefix/transaction progression helper.
+- Build 0x6003, type 14, type 15 and status-1/status-2 0x6101 natively. The schemas are already supported or experimental; nothing new is activated.
+- Copy type-15 pose fields from the member's own translated datagrams.
+- Add the departure linger and the post-run peer-list check.
+- Reuse the continuous single-peer restriction, budgets and cleanup.
+
+**Open questions it would answer:**
+- whether status 2 plus type 15 suffices to render the hunter with template equipment;
+- whether periodic type 10 is required;
+- the inactivity timeout;
+- whether the corrected departure ordering avoids the lingering peer.

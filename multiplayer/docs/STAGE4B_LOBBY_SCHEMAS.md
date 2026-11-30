@@ -755,3 +755,10 @@ All other X types stay rejected. Use golden fixtures from both local corpora. Th
 3. Movement and turning stay consistent, with no snapping drift attributable to units.
 4. A voluntary 0x6205 removes the hunter on the other side.
 5. No unsupported record is forwarded, and the guild-card exchange is observably dropped without breaking the hall.
+
+## Stage 4B.6.2 live runtime evidence
+
+- **0x6201 → 0x6202 (rows 5/6), PSP game behaviour (VERIFIED, one live run):** actual MHFU in PPSSPP accepted a translated synthetic 0x6201. It carried lobby status 1 and the hunter template, and was sent as a single copy with prefix 1 and transaction 1. The game answered with a unicast 0x6202 status 0 carrying its own lobby status 2, and resubmitted that reply (repeat 2) about 266 ms later. This confirms at runtime the static contract that the 0x6201 receiver always replies, and that a native-built record passes the PSP game's receiver after translation. Details: [STAGE4B_HALL_DIAGNOSTIC.md](STAGE4B_HALL_DIAGNOSTIC.md#stage-4b62-live-result).
+- **Live PSP → native translation:** 0x6101, 0x6402 type 10, 0x6003 and 0x6202 from the live game all translated with zero rejections.
+- **0x6205 (row 7):** a native 0x6205 reached the game as a 24-byte datagram. Its game-level effect was not observed. Read after PPSSPP processed the PRO disconnect, it is the INFERRED trigger of a lingering emulator peer entry. That entry belongs to PPSSPP, not the game protocol.
+- **Visibility path:** the 4B.4.8 joiner sequence (0x6003 → type 14/15 → 0x6101 status 2 → member type 14 → joiner type 15) is the basis of the [Stage 4B.6.3 proposal](STAGE4B_HALL_DIAGNOSTIC.md#stage-4b63-proposed-minimum-visibility-diagnostic-not-implemented).

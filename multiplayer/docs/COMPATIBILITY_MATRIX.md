@@ -100,3 +100,14 @@ The minimum hall set is implemented offline behind `experimental_hall`. Native-g
 ## Stage 4B.6 transport status
 
 Real UDP PDP transport for logical ports 10000/20001 is implemented and loopback-verified with synthetic data. Lobby translation can run over it behind the opt-in. Gameplay port 20001 traffic is dropped, because no gameplay translation exists. No native or PPSSPP interoperability is verified.
+
+## Stage 4B.6.2 runtime status
+
+| Capability | Status | Evidence |
+|---|---|---|
+| Native-format 0x6201 → PSP over the real bridge, accepted by actual PSP MHFU (PPSSPP) | **VERIFIED (one live run, corroborated)** | 0x6202 status 0 after 63 ms (MHNet); 206-byte receive then send 30 ms later (PPSSPP log). [Result](STAGE4B_HALL_DIAGNOSTIC.md#stage-4b62-live-result) |
+| PSP 0x6202 / 0x6101 / 0x6402 type 10 / 0x6003 → native translation of live traffic | **VERIFIED (translation only)** | 11 live datagrams translated, 0 rejected; native delivery to a game not exercised |
+| Native 0x6205 departure → PSP | Sent and received (PPSSPP log); game-level effect not observed | — |
+| PPSSPP peer removal after MHNet departure | **Unresolved** | MHNet stayed listed after "Removing Friend Peer" (INFERRED installed-build resurrection by a late 0x6205). [Investigation](STAGE4B_HALL_DIAGNOSTIC.md#stage-4b62-lingering-ppsspp-peer-investigation) |
+| Synthetic hunter visibility, equipment rendering, movement synchronization | Not demonstrated | Status 2 never sent; [4B.6.3 proposal](STAGE4B_HALL_DIAGNOSTIC.md#stage-4b63-proposed-minimum-visibility-diagnostic-not-implemented) |
+| Native iOS MHFU acceptance | Not demonstrated | No native endpoint |

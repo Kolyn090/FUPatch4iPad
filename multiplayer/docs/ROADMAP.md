@@ -270,7 +270,14 @@ One static gap remains: how a joiner's game roster learns pre-existing members (
 
 [Stage 4B.6.1](STAGE4B_HALL_DIAGNOSTIC.md) narrows the proposal above and implements it as `mhnet_pro_probe --hall-announce`. Step 4 changed: **no 0x6101 status 2 is sent**. The announcement carries lobby status 1, at most two byte-identical copies are sent, and a single 0x6205 departure follows (3 UDP datagrams at most). The game-owned hunter fields come from a gitignored local template, taken from an observed unarmored status-1 record (identical across both captured hunters); zero values remain available only behind an explicit acknowledgement. Verified offline and on isolated loopback only.
 
+Committed `fc90fc1`.
+
+## Stage 4B.6.2 live announcement result
+
+One authorized live run: actual MHFU in PPSSPP **accepted the translated synthetic 0x6201 and replied with an accepted 0x6202**. MHNet measured 63 ms; the PPSSPP log shows a 206-byte receive followed by a 206-byte send 30 ms later, as the mandatory corroboration. Two outbound datagrams were sent, no status-2 data, and every socket was confirmed closed ([result](STAGE4B_HALL_DIAGNOSTIC.md#stage-4b62-live-result)).
+
+**Unresolved:** PPSSPP kept MHNet listed as a peer after departure. INFERRED: the installed build resurrects a just-removed peer when a datagram (MHNet's 0x6205) is read after OPCODE_DISCONNECT, which the pinned source explicitly prevents ([investigation](STAGE4B_HALL_DIAGNOSTIC.md#stage-4b62-lingering-ppsspp-peer-investigation)).
+
 **Next (separately authorized):**
-1. Stage 4B.6.2: run the [live command template](STAGE4B_HALL_DIAGNOSTIC.md#stage-4b62-live-command-template-not-executed) once against owned PPSSPP with the local hunter template.
-2. If accepted: plan visibility (0x6101 status 2, types 14/15/10) as its own authorized stage.
-3. The native ABI shim and bridged acceptance test remain later gates.
+1. Stage 4B.6.3: the [minimum hunter-visibility diagnostic](STAGE4B_HALL_DIAGNOSTIC.md#stage-4b63-proposed-minimum-visibility-diagnostic-not-implemented). It adds 0x6003 presence, an optional type 14, 0x6101 status 2 from the hunter template, type 15 replies with game-produced pose values, the departure with 0x6101 status 1, and a departure linger before PRO DISCONNECT.
+2. The native ABI shim and bridged acceptance test remain later gates.

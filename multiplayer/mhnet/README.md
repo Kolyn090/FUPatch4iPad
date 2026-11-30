@@ -544,3 +544,4 @@ Review refinements (Stage 4B.6):
 - Supporting code: `tools/hall_announce.{hpp,cpp}`, and the explicit data-io factory `ControlSocket::create(..., data_io)` with `data_plane_session()`.
 - Tests: `mhnet.pro_probe` (scripted) and `mhnet.hall_probe_loopback` (actual sockets, skip code 77).
 - Contract, provenance and the live command template: [STAGE4B_HALL_DIAGNOSTIC.md](../docs/STAGE4B_HALL_DIAGNOSTIC.md).
+- Stage 4B.6.2: one live run returned an accepted 0x6202 from actual MHFU in PPSSPP ([result](../docs/STAGE4B_HALL_DIAGNOSTIC.md#stage-4b62-live-result)).
