@@ -1,148 +1,276 @@
-# Stage 4C — native iOS integration assessment (read-only)
+# Stage 4C — native iOS integration design (Stage 4C.0, static)
 
-**Status:** architectural assessment only. Nothing is implemented, no hook exists, and nothing was run. Evidence labels follow the project convention. Native addresses refer to the identified MHFU iOS 1.00.11 image ([BINARY_IDENTITY](../analysis/ios/BINARY_IDENTITY.md)). Static findings come from the Stage 3A/3B/4B research linked below, not from new runtime observation.
+**Status:** architectural design only. No hook, dylib, IPA change or run exists.
+- Evidence labels follow the project convention.
+- Native addresses refer to the identified MHFU iOS 1.00.11 image ([BINARY_IDENTITY](../analysis/ios/BINARY_IDENTITY.md)).
+- Stage 4C.0 re-verified the native interface from the local disassembly, ObjC metadata and selector references. The full inventory, wrapper map and ownership table are in [GAMECENTERSUPPORT_SURFACE](../analysis/ios/GAMECENTERSUPPORT_SURFACE.md).
+- This document holds the design decisions built on that inventory.
 
-**Goal of the stage sequence:** an actual iOS MHFU hunter, using its own game-generated hunter data, appears and moves inside PPSSPP's Gathering Hall. MHNet sits between the native game and a PRO server and translates native lobby datagrams to PSP form.
+**Goal:** an actual iOS MHFU hunter, using its own game-generated data, appears and moves in PPSSPP's Gathering Hall. MHNet sits between the native game and a PRO server.
 
-## 1. What Stage 4B already proved, and what changes natively
+## 1. Baseline and what changes natively
 
-**Proven on the PSP side (Stages 4B.6.2–4B.6.4B):**
-- the native-format lobby records MHNet constructs, translated by the codec, are accepted by actual PSP MHFU: hall entry, presence, status, state replies, movement and departure;
-- the PDP bridge, Session and identity registry carry them correctly over a real PRO group.
+- **Baseline:** commit `e1c7688` (Stage 4B.6.4B), clean tree.
+- **Proven on the PSP side (4B.6.2–4B.6.4B):** codec-translated native-format lobby records are accepted by actual PSP MHFU (entry, presence, status, state replies, movement, departure) over a real PRO group.
+- **What changes natively.** The native game generates every lobby record itself:
+  - minidata builder `0x1001FDCCC` from real save data;
+  - type 10/14/15 from its player object;
+  - its own departure sequence.
 
-**What changes natively.** The synthetic templates (hunter fields, pose, path) and MHNet's own lifecycle scheduler are **not needed**. The native game builds and sends every lobby record itself:
-- 0x6201/0x6202/0x6101, from its own minidata builder `0x1001FDCCC`, real save data and lobby state machine;
-- type 10/14/15, from its player object.
+  So the synthetic templates and MHNet's diagnostic scheduler are **not used** natively. MHNet's job shrinks to:
+  - transport and translation of the bytes the game already produces;
+  - providing what GameKit provided: identity, roster, room membership and completion signals.
 
-MHNet only has to deliver bytes between the game's networking boundary and the PDP bridge, translating identities, and provide what GameKit provided: identity, peers and matchmaking. The visibility and movement diagnostics become the **reference** for what a correct native exchange looks like.
+  The 4B diagnostics remain the **reference** for a correct exchange.
 
-## 2. Native networking hook boundary
+## 2. Verified native interface (summary)
 
-The game reaches the network only through a small facade cluster at `0x10035F0C8`–`0x10035F30B` ([NATIVE_ABI](../analysis/ios/NATIVE_ABI.md)). That cluster calls into the Objective-C class `GameCenterSupport` ([GAMEKIT](../analysis/ios/GAMEKIT.md), [NETWORKING](../analysis/ios/NETWORKING.md)).
+From [GAMECENTERSUPPORT_SURFACE](../analysis/ios/GAMECENTERSUPPORT_SURFACE.md), all CONFIRMED:
+- **13 facades** at `0x10035F0C8`–`0x10035F308`, each with **one game caller** in the game net-wrapper layer `0x100217460`–`0x100217F00`. The two identity facades are the exception: each serves several callers.
+- **27 C wrappers** at `0x100456980`–`0x100457198`. Each is `[GameCenterSupport sharedManager]` + one selector (or a short fixed sequence).
+- **An exhaustive scan** of the `GameCenterSupport` class reference shows no other game code talks to the object. The only exception is singleton creation in `-[AppDelegate applicationDidFinishLaunching:]`.
+- **Lifecycle callers into the wrappers:**
+  - `applicationDidEnterBackground:` (cancel/force-disconnect, then `update`);
+  - `BackGroundGCDisconnectTimer:`;
+  - `AudioSessionDelegate beginSuspend:`/`beginSuspendFailur:`.
+- **The rest of the object's state** changes only through GameKit callbacks (auth handler, `findMatchForRequest` completions, `match:player:didChangeState:`, `match:didReceiveData:fromPlayer:`, `match:didFailWithError:`).
 
-| Facade VA | Role | Downstream | Relevance |
+**Therefore the complete game ↔ backend contract is:** the selector set used by the 27 wrappers, plus the values those selectors return. That is the property the boundary decision rests on.
+
+## 3. Integration-boundary comparison
+
+| Criterion | A. Swizzle every `GameCenterSupport` selector the wrappers use (replace backend) | B. Replace the 13 facades (binary branch patches) | C. Hybrid: swizzle the lifecycle, roster and UDP selectors; leave TCP/PTP selectors original |
 |---|---|---|---|
-| `0x10035F1A8` | PDP send (peer[16], port, payload, length) | `0x100456D44` → `sendUDP:playerID:` / `sendUDPALL:` (twelve-`X` sentinel = broadcast) | **Lobby send.** Port 10000 lobby queue (`0x10000E7E4`, `0x100218584`/`0x100218814`); port 20001 gameplay (`0x100008270`) |
-| `0x10035F154` | PDP receive (peer[16] out, port out, payload, length in/out) | `0x100456E44` (dequeues GameKit type-0 records) | **Lobby receive**, polled by `0x100008634` and the lobby receive path |
-| `0x10035F138` / `0x10035F13C` | PDP create / delete | `UdpOpen` / `UdpClose:` (refcount) | Endpoint lifetime |
-| `0x10035F2AC`, `0x10035F2E4`, `0x10035F218`–`0x10035F294` | PTP receive/send/open/connect/listen/accept/close | `Tcp*` methods (GameKit virtual connections, [VIRTUAL_CONNECTIONS](../analysis/ios/VIRTUAL_CONNECTIONS.md)) | Gameplay/quests; **out of scope** for the hall |
-| `0x10035F0C8`, `0x10035F100` | Local identity (copies roster entry 0, peer[16]) | `0x1004570DC` | Must return MHNet's local alias |
+| Hooks | About 25 instance methods via `method_setImplementation` on one class | 13 VA patches reimplementing the free-function ABI | About 20 methods (A minus Tcp*) |
+| State-machine compatibility | Replaces `update` with an MHNet-driven implementation of the same return contract; the GameKit machine is bypassed | **Insufficient alone:** lifecycle (`update`, `firstMatchMakingFlg`, `matchOnline`, roster) is reached through wrappers, not facades, so the GameKit machine still runs and fails | Same as A for the hall |
+| Object ownership | The singleton stays (allocated by the game); no GameKit objects are created; game-visible values (class 1) live in the adapter | Facades own nothing, but the GameKit object still drives the lobby | As A |
+| ABI risk | ObjC method type encodings are known from metadata | Hand-written arm64 at hardcoded VAs; register conventions per facade | Low |
+| Threading risk | Methods are called on game and AppDelegate threads; the adapter must marshal (section 7) | The same, plus GameKit callbacks continue | As A |
+| Patch compatibility | No byte ranges touched; independent of the 36–39 UI ranges | New `__text` byte ranges | As A |
+| Hardcoded addresses | None at runtime (selectors and the class looked up by name) | 13 VAs, version-specific | None |
+| Instrumentation | Natural: log entry, arguments and return of each selector (4C.1 uses exactly this) | Requires trampolines | Natural |
+| Failure behaviour | If the adapter cannot start, `update` and the first flag return the game's existing failure values (-1), so the game shows its normal error | Partial patches can leave the GameKit machine half-driven | As A; untouched TCP selectors keep their original "not connected" failure |
+| Maintainability | One adapter class mirroring the selector list | Version-pinned assembly | Best |
 
-**Recommended boundary: the `GameCenterSupport` methods, not raw facade VAs.** That means swizzling the Objective-C selectors for authentication, matchmaking, roster and UDP send/receive.
-- **Why:** it keeps the game's own code, register conventions and facade error mapping untouched (WOULD_BLOCK `0x80410709`, the length semantics). It also avoids binary branch patches near existing UI patches, and selectors are stable names in the metadata ([OBJC_METADATA](../analysis/ios/OBJC_METADATA.md)).
-- **Fallback:** facade-level replacement keeps exactly the documented free-function ABI.
+**Recommendation (evidence-supported; PROPOSED for implementation): C, the hybrid selector-level boundary.**
+- **It is the smallest reliable boundary.** The 27-wrapper block is the game's only contract (CONFIRMED). Facades alone (B) cannot replace lifecycle, because `update`, `isFirstMatchMaking`, `matchOnline` and the roster wrappers do not pass through facades.
+- **What gets swizzled:**
+  - lifecycle: `authenticatePlayer`, `authenticated`, `isAuthenticatePlayer`, `initMatchMaking`, `setMatchOnline:`, `setMatchProc:`, `setFirstMatchMakingFlg:`, `isFirstMatchMaking`, `update`, `matchEnd`, `matchCancel`, `setForceDisconnectFlg:`, `matchOnline`, `setPlayerGroup:`;
+  - roster: `getMatchPlayers:`, `deletePlayer:`, `deleteAllPlayerPerson`;
+  - UDP: `UdpOpen`, `UdpClose:`, `matchingFlg`, `sendUDP:playerID:`, `sendUDPALL:`, `receiveUDP:maxLength:sender:recvPort:`.
+- **TCP stays original.** The hall does not use PTP (gameplay-only callers, CONFIRMED).
+- **No fake GameKit objects and no swizzling of GameKit classes.** GameKit is simply never asked to authenticate or matchmake, because `authenticatePlayer` and the `update` request states are replaced.
 
-**Payload framing (UNKNOWN, first item to verify).** The game's lobby builder produces the native lobby datagram: BE32 prefix plus 30-byte records with a peer[16] destination. The four-byte GameKit envelope (type 0 plus port) is added *below* the facade by `GameCenterSupport` ([LOBBY_TRANSLATION](../analysis/protocol/LOBBY_TRANSLATION.md)). So the bytes crossing `sendUDP:`/the facade should be exactly what `PdpBridge::submit_lobby` consumes. This is INFERRED and must be confirmed by the first instrumentation run.
+**What would invalidate the recommendation (check in 4C.1):**
+1. A game path reaching `GameCenterSupport` through a dynamically built selector, or another class touching GameKit directly (the static scan found none).
+2. `update` side effects the game depends on beyond its return value and the first flag (none seen).
+3. The lobby task requiring Lobi status transitions driven by GameKit state (`0x10000F100` reads the roster to set Lobi status; [STATE_MACHINE](../analysis/ios/STATE_MACHINE.md)).
+4. GameKit-originated calls before the swizzle is installed. The swizzle must be installed in the dylib constructor, before `applicationDidFinishLaunching:` creates the singleton.
+5. Inlined callers bypassing the wrappers (not observed).
 
-## 3. GameKit and Lobi responsibilities to replace or adapt
+## 4. Architecture
 
-| Responsibility | Native today | MHNet replacement |
-|---|---|---|
-| Authentication / local identity | `GKLocalPlayer` auth handler; `localPlayerDidChange:` copies `playerID` into roster entry 0 (16 bytes, strncpy) | Report "authenticated". Local identity = MHNet's native alias (12 lowercase MAC hex + 4 NUL) for a configured locally administered MAC |
-| Matchmaking / room | `matchMaking:` builds `GKMatchRequest` (2–4 players, numeric `playerGroup` from the selected room, attributes), `findMatchForRequest` on the main queue; `requestEnterHall` (`0x10022A35C`) selects the room ([IDENTITY_AND_ROOMS](../analysis/ios/IDENTITY_AND_ROOMS.md)) | PRO LOGIN / SCAN / CONNECT to MHP2Q0nn. The native room selection maps to the room index (mapping UNKNOWN; observe it first) |
-| Roster / peer events | `match:player:didChangeState:` adds and removes char[16] entries (max 4); `getMatchPlayers:`; `isLeader` | Synthesize add/remove for PRO peers using their native aliases; departure on PRO DISCONNECT |
-| UDP data | `sendUDP:`/`sendUDPALL:` (GKMatch mode 1); `match:didReceiveData:fromPlayer:` queues type-0 records | `PdpBridge::submit_lobby` (port 10000) / `receive_lobby` → the native receive queue; port 20001 dropped (no gameplay translation) |
-| Reliable "TCP" slots | Type-1/2 GKMatch records, 4 slots | Not needed for the hall; later PTP stage |
-| Reachability / errors / state machine | The `update` state machine consults auth, matching flags, roster, reachability and timeouts; error codes stored from GameKit | Must drive the same flags (matching, online, error status) without GKMatch objects. **The largest unknown** (see blockers) |
-| Lobi | Legacy social and room UI integration ([LOBI](../analysis/ios/LOBI.md)) | Not needed for transport; UI paths left as patched in Phase 15-A |
+```mermaid
+flowchart TB
+    subgraph Game["MHFU iOS game (code unchanged)"]
+        L["Lobby task / hall UI"]
+        N["Lobby send queue and receive poll"]
+    end
+    subgraph Dylib["Injected dylib (Objective-C++)"]
+        S["Swizzled GameCenterSupport selectors (adapter)"]
+        Q["Bounded queues: submit, deliver; immutable state snapshot"]
+        O["Serial owner queue: one MHNet context"]
+    end
+    subgraph MHNet["MHNet static libraries"]
+        C["ControlSocket (PRO TCP)"]
+        SE["Session and PeerRegistry"]
+        P["PdpBridge (UDP 10000) with experimental_hall codec"]
+    end
+    L -->|"C wrappers"| S
+    N -->|"facades then C wrappers"| S
+    S <--> Q
+    Q <--> O
+    O --> C
+    O --> SE
+    O --> P
+    C <-->|"LAN TCP"| PRO["PRO server"]
+    P <-->|"LAN UDP"| PSP["PPSSPP PSP MHFU"]
+```
 
-## 4. Peer identity and discovery
+Swizzled methods never touch sockets. They read the snapshot or push into bounded queues and return immediately.
 
-- **Native peer IDs are opaque 16-byte strings,** compared with memcmp/strncmp. MHNet's alias format fits: ASCII, NUL-padded, unique per MAC. The twelve-`X` broadcast sentinel is already MHNet's broadcast alias, and the registry already converts aliases to MACs.
-- **Local alias:** derived from a configured virtual MAC. The save-data ID was generated once at save creation from the GameKit identity bytes, so it is unaffected (stored, preserved opaquely).
-- **Discovery:** PRO peer records → roster add, so the native lobby's 0x6003/0x6004/0x6005 and 0x6201/0x6202 logic runs as designed. The native leader rule (`isLeader`, lowest name) operates on aliases and must not elect itself wrongly; INFERRED harmless for the hall.
+## 5. Native lobby packet flow and framing
 
-## 5. Game-owned participant and movement data
+```mermaid
+sequenceDiagram
+    participant G as Game lobby send queue
+    participant F as Facade 0x10035F1A8
+    participant W as Wrapper 0x100456D44
+    participant A as Adapter sendUDP or sendUDPALL
+    participant O as Owner and MHNet
+    participant R as Adapter receiveUDP
+    G->>F: peer16, port 10000, payload, len
+    F->>W: sentinel memcmp gives nil playerID for broadcast
+    W->>W: matchingFlg gate, envelope type 0 and port LE, then payload
+    W->>A: NSData of envelope plus payload
+    A->>A: check type 0 and port, strip 4 bytes, copy payload
+    A->>O: submit destination alias or broadcast, port, payload copy
+    O->>O: PdpBridge submit_lobby, codec native to PSP
+    O->>O: receive_lobby, codec PSP to native
+    O->>R: deliver sender alias, port 10000, native payload
+    R->>G: copy min of capacity and length, sender16, port; empty returns 0 so WOULD_BLOCK
+```
 
-Everything is native-generated, so there are no templates:
-- descriptor = save-block name (UTF-16; the native→PSP codec accepts only printable ASCII, so **the native hunter name must be ASCII**);
-- minidata from the real save (equipment, appearance, save ID), with lobby status from the native state machine;
-- type 10 from the player object every 20 frames, type 14/15 on slot assignment;
-- 0x6205 + 0x6101 status 1 on leaving.
+**Envelope rule (decision):**
+- **Outbound:** the adapter receives *envelope + payload*, because the envelope is built in the unswizzled C wrapper before `sendUDP:`. It **strips** exactly 4 bytes after checking byte 0 == 0 and port == 10000, and hands only the payload to MHNet. Port 20001 (gameplay) is dropped with a counter.
+- **Inbound:** the swizzled `receiveUDP:maxLength:sender:recvPort:` serves records from MHNet's delivery queue **directly**. No envelope is recreated, because the envelope's only consumer was the original `receiveUDP:`, which is replaced. `_recvDataUDP` is not used, so there is no double delivery.
+- **Result:** there is exactly one framing layer (the native lobby datagram), one translation (the codec in `PdpBridge`) and one delivery path.
+- **Length checks:** outbound length must be ≥ 4 and the payload no longer than the codec's native maximum. Inbound copies `min(maxLength, len)`, matching the original truncation semantics (CONFIRMED). The record is removed even when truncated, as in the original.
+- **Ownership:** NSData bytes are copied into an owned buffer before return. Delivered buffers belong to the delivery queue until copied into the game buffer.
+- **Payload format (INFERRED; the first observation target):** the payload equals the native lobby datagram the codec expects (BE32 prefix + native records).
 
-MHNet enables `experimental_hall` and forwards. Unsupported native records (guild-card types 2/3/16, other X types) are rejected and never forwarded; the 4B.4.8 analysis INFERS this is harmless. Coordinate and heading unit equivalence native ↔ PSP is still INFERRED (Stage 4B.4.6) and becomes testable here for the first time.
+## 6. Identity, roster and room
 
-## 6. Threading and callback requirements
+**Identity:**
+- **Local alias:** MHNet's native alias for a configured locally administered virtual MAC (12 lowercase hex + 4 NUL = 16 bytes).
+- `getMatchPlayers:` copies the 68-byte `gcMatchingInfo` block (four 16-byte names + count) under a lock (CONFIRMED: type encoding plus `memcpy` 0x44 at `0x100455B18`). Entry 0 is local.
+- **Remote entries:** aliases of PRO peers in the joined group, maximum 3, in join order.
+- **Save format untouched:** the save-data ID was minted at save creation and is stored opaquely.
+- **Sentinel:** twelve-`X` = broadcast, already MHNet's broadcast alias.
 
-- **Game side:** the game polls PDP receive from its own loop (`0x100008634`; the lobby path) and sends synchronously through the facades. Callers expect immediate status and copy semantics (payload copied before return).
-- **GameKit side:** request creation is main-queue dispatched; receive callbacks append to locked queues (`NSLock`). The framework callback thread is UNKNOWN.
-- **MHNet:** a single-threaded pump, no internal threads. Recommended pattern:
-  - run the ControlSocket step, `Session::advance_time`, the bridge pump and the receive drain from **one serial owner**: a dedicated serial dispatch queue or timer at about 10–20 ms;
-  - hand data to the game via the same locked receive queue the game already polls;
-  - native sends enqueue into MHNet through a lock-protected submission queue drained by the owner.
+**Roster semantics:**
+- Peer add/remove come from Session state on the owner queue. The adapter publishes an immutable roster snapshot under one lock, which `getMatchPlayers:` copies.
+- `deletePlayer:` / `deleteAllPlayerPerson` affect only the published view (the game uses them when it drops a member). They never disconnect PRO peers.
+- **Minimum population (INFERRED from states 4 and 6):** the original machine signals success (`firstMatchMakingFlg` = 2) only with roster count > 1. The adapter mirrors that: success when the local member plus at least one PRO peer is present, failure (-1) after a bounded timeout. Solo hall presence is out of scope for 4C.2.
 
-  This avoids calling MHNet from arbitrary GameKit or framework threads and never blocks the game thread on sockets.
-- **Background and foreground:** iOS suspends sockets in the background. On resignActive: leave, linger, DISCONNECT. On return: fresh login only on explicit user action. No silent reconnection (consistent with Stage 4B rules).
+**Room mapping:**
+- `requestEnterHall` (`0x10022A35C`) passes its selection to `setPlayerGroup:` unchanged.
+- Observed sources are `GameSys+0x68614`, `n | 0x40000000` for n in 1,000,000,000…1,000,000,003, and user-entered values 1…999,999,999 (CONFIRMED).
+- **There is no numeric relation to MHP2Q0nn,** and the displayed hall number is not assumed to equal the PRO index.
+- **Design:** an explicit configured table `playerGroup → RoomSelection`. Unknown values are refused (the first flag becomes -1, with no silent default).
+- **4C.1 logs** every `setPlayerGroup:` value together with the hall the operator chose. That is the minimum logging needed.
 
-## 7. MHNet library integration and iOS build
+## 7. Threads and lifecycle
 
-- **Library:** MHNet core is platform-neutral C++17. `mhnet_control_socket` and `mhnet_pdp_socket` use BSD sockets, which iOS supports. Build arm64 iOS static libraries (clang, iOS SDK, `-fno-exceptions` compatible paths to be checked) linked into one **injected dylib**, with a small Objective-C++ shim for swizzling.
-- **Required MHNet changes (separately authorized):**
-  - **LAN endpoints:** `ControlSocket` and the probe accept only 127.0.0.1/127.0.0.2 today. A native device reaches the PRO server and the PSP peer over the LAN, so allowlisted explicit LAN IPv4 endpoints are needed, with the same exact-bind discipline;
-  - **local IPv4:** the PDP bridge binds the Session's local IPv4, which must be the device's LAN address;
-  - **native-facing adapter:** an adapter (the conceptual API in [CLIENT_INTERFACE](../analysis/ios/CLIENT_INTERFACE.md)) between the shim and Session/PdpBridge.
-- **Packaging:** the patcher (`mhfu_patch`) applies byte ranges, member add/remove and Info.plist changes. It does **not** yet insert a load command, so a new `LC_LOAD_DYLIB` capability (with Mach-O header space checks) is needed. The dylib ships as an added package member; signing follows the user's sideload re-signing.
-- **Info.plist:** `NSLocalNetworkUsageDescription` (iOS 14+ local-network privacy) via the existing `info_changes`. No Bonjour services are needed for unicast UDP/TCP. Entitlements beyond standard networking are not expected (UNKNOWN until tested).
+- **One owned MHNet context** on a serial dispatch queue (the owner) with a 10–20 ms timer that:
+  - steps ControlSocket;
+  - calls `Session::advance_time`;
+  - pumps PdpBridge;
+  - drains submissions;
+  - publishes snapshots.
 
-## 8. Native lifecycle and resource cleanup
+  No MHNet call happens off the owner.
+- **Game-facing methods** (game thread; AppDelegate on main) take a short lock, push or pop, and return. They never wait on the owner.
+- **Bounded queues:**
+  - submit: 64, refused when full, so the wrapper returns nonzero, the facade returns -1 and the game's resend path retries;
+  - deliver: 64, drop oldest, matching the original `_recvDataUDP` policy (CONFIRMED).
+- **No game structures are written from the owner.** The only shared data are the adapter's queues and snapshot.
+- **`update` contract:**
+  - -1 when `matchOnline` is false;
+  - otherwise it reflects the owner snapshot: 0 while pending, with `firstMatchMakingFlg` 0 → 2 on joined + peer, and -1 on failure;
+  - -10000 once on forced disconnect, which mirrors state 31 (CONFIRMED codes).
+- **Startup:** create the context lazily at `setMatchProc:1`/`18`, after `setPlayerGroup:`.
+- **Cancellation** (`matchEnd`; the cancel wrapper with `setFirstMatchMakingFlg:-2`): the owner forwards the game's own departure datagrams already queued, waits the 500 ms grace, then sends PRO DISCONNECT with close attestation (the proven 4B ordering).
+- **Repeated hall entry:** each entry creates a fresh generation, and stale deliveries are discarded by generation.
+- **Background:** the existing AppDelegate path already calls the cancel wrapper with force-disconnect and then `update` (CONFIRMED). The adapter treats that as an immediate teardown and never reconnects silently.
+- **Failed connection:** a bounded connect timeout leads to flag -1, and the game shows its normal failure.
+- **Runtime assumptions to verify:**
+  - the game-thread identity and the AppDelegate calling thread;
+  - that `update` is polled regularly from the lobby task;
+  - that the hall-entry-to-first-send timing fits the timeouts;
+  - that no GameKit callback fires when auth and match requests are never made.
 
-Map native events to the proven Stage 4B lifecycle:
+## 8. iOS build and injection feasibility
 
-| Native event | MHNet action |
+| Item | Finding |
 |---|---|
-| Room selection | PRO login, scan, join |
-| Peer add/remove | Roster updates |
-| Lobby datagrams | Bridge |
-| Hall exit (native 0x6205 + status 1) | Forward; then linger about 500 ms; DISCONNECT |
-| `disconnect` / `matchEnd` | Bridge close, then PRO DISCONNECT and closure attestation |
+| Architecture | Thin arm64 (CONFIRMED). The dylib is arm64 only |
+| Deployment target | App minimum iOS 7.0, SDK 13.0 (CONFIRMED). MHNet uses `std::get` on `std::variant` and exception handling (`bad_alloc` catches), which libc++ availability gates to iOS 12+, so **the dylib minimum is iOS 12** (INFERRED; current devices are far newer) |
+| C++ runtime | The app already links `libc++.1.dylib` (CONFIRMED). Build MHNet as static libs with `-std=c++17`, exceptions on, `-fvisibility=hidden`, linked into one dylib that exports nothing but a constructor |
+| Adapter | Objective-C++ (`.mm`) using the runtime API only (`class_getInstanceMethod`, `method_setImplementation`), with no GameKit linkage |
+| Load command | 40 load commands, `sizeofcmds` 5,104, `__text` at file offset `0x764C`. That leaves about 25 KB of header padding, which fits `LC_LOAD_DYLIB @executable_path/Frameworks/<dylib>` (CONFIRMED arithmetic) |
+| Patcher | Has Info.plist edits and member add, but **no load-command insertion** (`mhfu_patch/macho.py`). A separately authorized capability is needed: insert `LC_LOAD_DYLIB`, update `ncmds`/`sizeofcmds` with a padding check, and leave `LC_CODE_SIGNATURE` to the re-signer |
+| Signing | The patcher outputs an unsigned IPA, re-signed by AltStore/Sideloadly (README). These sign embedded dylibs in `Frameworks/` (INFERRED from their documented behaviour; to verify) |
+| Entitlements | The re-signed build very likely lacks the Game Center entitlement (INFERRED). That favours bypassing GameKit. No entitlement is needed for BSD sockets |
+| Local network | iOS 14+ asks for local-network permission on the first LAN traffic: add `NSLocalNetworkUsageDescription` through `info_changes`. Bonjour keys are not needed |
+| iPad patches | Byte ranges are UI-only. Phase 15-A keeps Online Guild reachable. The dylib touches none of them; layout must be re-verified after injection |
+| Logging-only dylib | Feasible with the same packaging. It needs no MHNet, no networking and no local-network prompt |
 
-The proven ordering is that the departure datagrams are read before PRO removal (4B.6.3B/4B.6.4B), and it must be preserved. Every terminal path closes UDP and TCP with confirmed-close accounting, as in the probe.
+## 9. LAN audit (exact adaptations for an authorized iOS ↔ Mac LAN experiment)
 
-## 9. Existing patch compatibility
+| Location | Today | Needed |
+|---|---|---|
+| `mhnet/src/control_socket.cpp:15-16`, `:96` (`create_owner`) | Server must be 127.0.0.1; source 127.0.0.1/127.0.0.2 | An explicit allowlist: one configured server IPv4 and one configured local source IPv4 (private or link-local only); reject public addresses |
+| `mhnet/src/control_socket.cpp:213-217` (verify stage 2) | Effective local IP must equal the source or loopback | Equal to the configured source (keep exactness) |
+| `mhnet/src/pdp_socket.cpp:90` | Exact bind to the Session local IPv4 | Unchanged (already exact) |
+| `mhnet/tools/pro_probe.cpp:115-116, 135, 157, 220-221, 328`; `mhnet/tools/pdp_capture.cpp:66` | Probe validation for 127.0.0.1/127.0.0.2 | The probe stays loopback; the native adapter has its own option validation |
+| Session / registry | Already accept LAN peers (4B.4.8 capture) | Keep the expected-peer restriction option |
 
-- **Byte ranges:** the current 36 to 39 byte ranges cover UI scale, safe area, HUD, analog, loading text, map, coating frame and null guards. None touches networking, so a swizzling dylib does not overlap them.
-- **Phase 15-A** skips one UIKit view attachment so Online Guild room selection is reachable. The integration relies on that path.
-- **Code caves:** none are needed if the dylib approach is used.
-- **Re-verification:** after injection, the iPad layout features (safe area, controller support) must be re-checked, because load-order changes can affect early initialization.
+**Preserve:**
+- explicit destinations;
+- one bounded control connection;
+- the expected-peer restriction;
+- generation checks;
+- confirmed-close ownership;
+- `experimental_hall` off by default;
+- no public PRO;
+- no unrestricted listening.
 
-## 10. Minimum instrumentation for the first native runtime experiment
+## 10. Technical debt (recorded separately, not fixed)
 
-**Stage 4C.1: observe only, no network behaviour change.** An injected dylib swizzles the `GameCenterSupport` methods (`sendUDP:playerID:`, `sendUDPALL:`, `match:didReceiveData:fromPlayer:`, `matchMaking:`, the `requestEnterHall` caller path, `localPlayerDidChange:`, the peer-state callback) to **log only**, then calls the originals. It logs:
-- payload length;
-- the first 34 bytes (prefix and native header);
-- port, the destination class (sentinel or peer) and the thread.
+1. The probe report omits `outbound_total` (cap enforcement is correct).
+2. A scheduler stall longer than the write timeout times out the next queued send (4B.6.4A).
+3. Long-duration synchronization is unverified.
+4. Post-movement type 15 is verified offline only.
 
-Logs stay local; no hunter name or save data is printed. It answers:
-1. **framing:** whether the bytes at the facade equal the native lobby datagram format the codec expects;
-2. **room mapping:** room selection → `playerGroup` values;
-3. which thread GameKit callbacks and game sends run on;
-4. that injection preserves existing patch behaviour.
+**None blocks the logging-only dylib,** which links no MHNet. Items 2 and 3 matter from 4C.3 on, because app suspension can delay the owner queue.
 
-GameKit is unauthenticated offline, so 4C.1 may only reach the pre-matchmaking states. That alone confirms injection, threads and room values. Framing needs at least one lobby send, which may require 4C.2.
+## 11. Stage 4C.1 proposal (logging only)
 
-## 11. Proposed staged plan
+**Objectives:**
+- the dylib loads;
+- no offline regression;
+- the iPad layout is intact;
+- record every call to the wrappers' selectors and the GameKit delegate callbacks (selector, arguments, return, thread ID), `setPlayerGroup:` values, and the `update` return and `firstMatchMakingFlg` sequence;
+- if reachable: outbound envelope + payload length and the first 34 bytes.
+
+**Constraints:**
+- each swizzle calls the original implementation and returns its result unchanged;
+- no authentication replacement, matchmaking, packet injection, PRO or MHNet linkage;
+- logs go to an app-container file. Nothing beyond 34 payload bytes is logged, and no hunter name or save data (neither occurs in that range).
+- The original failure (likely the missing Game Center entitlement) probably stops progress before any send. That is an accepted limitation: framing observation then moves to 4C.3.
+
+**Build identity:** a separate display name and version suffix (for example "MHFU-log"), a separate IPA filename, and the existing patched IPA kept unchanged.
+
+**Rollback:** reinstall the unchanged patched IPA. The dylib writes nothing outside its log file, and the save format is untouched.
+
+**Prerequisites (each separately authorized):**
+- the patcher `LC_LOAD_DYLIB` capability, as an opt-in patch variant;
+- the dylib build;
+- a device run.
+
+## 12. Revised roadmap
 
 | Stage | Scope | Exit criterion |
 |---|---|---|
-| **4C.0** | Static: complete the `GameCenterSupport` selector and flag inventory used by `update`; specify the shim interface; design the patcher `LC_LOAD_DYLIB` insertion and iOS build of MHNet; LAN endpoint policy | Reviewed design; no device run |
-| **4C.1** | Logging-only injected dylib (above) on the user's device or iPad-on-Mac | Injection works; existing patches intact; room values, threads and (if reachable) framing observed |
-| **4C.2** | Replace authentication, matchmaking and roster with MHNet ControlSocket (LAN PRO server); data still dropped | Native enters an online room as a PRO member of MHP2Q0nn; PPSSPP lists the native peer; clean leave |
-| **4C.3** | Route port-10000 lobby datagrams through PdpBridge (`experimental_hall`) | **The native hunter appears in PPSSPP's hall**, and the PSP hunter appears natively, using real hunter data on both sides; clean departure |
-| **4C.4** | Both directions of type 10/14/15 under real play | Native hunter moves smoothly in PPSSPP and vice versa; heading and unit equivalence confirmed visually |
-| Later | PTP/gameplay translation for quests (separate research) | — |
+| **4C.0** | This design | Reviewed |
+| **4C.1** | Logging-only dylib + patcher load-command insertion | Loads; patches intact; selector/thread/room/`update` trace captured |
+| **4C.2** | Adapter replaces lifecycle + roster with MHNet ControlSocket over an allowlisted LAN; UDP still dropped | Native enters a hall as an MHP2Q0nn member; PPSSPP sees the PRO peer; `firstMatchMakingFlg` 2; clean departure |
+| **4C.3** | UDP 10000 through PdpBridge (`experimental_hall`) | The native hunter is visible in PPSSPP and the PSP hunter natively, with real data; framing confirmed; clean departure |
+| **4C.4** | Type 10/14/15 both directions under real play | Smooth movement both ways; heading and unit equivalence confirmed |
+| **4C.5** | Robustness: repeated entries, background, long sessions, stall-timeout fix | Bounded, leak-free, no stale peers |
+| Later | PTP/gameplay (quests) | Separate research |
 
-Each stage needs separate authorization, follows the Stage 4B discipline (explicit opt-ins, bounded sessions, no silent reconnection, local-only logs), and is not a standalone game client.
+## 13. Unresolved assumptions and blockers
 
-## 12. Unresolved assumptions and blockers
-
-1. **The native state machine without GKMatch.** `update` and the completion handlers check GameKit objects, flags, reachability and error codes. Faking them may need more than method swizzling, for example a stub GKMatch-like object. This is the main blocker, to be scoped in 4C.0.
-2. **Facade framing:** INFERRED equal to the codec's native format; verify in 4C.1/4C.2.
-3. **Room selection → PRO group mapping:** UNKNOWN.
-4. **Injection mechanics:** load-command insertion, signing and device trust.
-5. **LAN endpoints:** loopback-only restrictions in ControlSocket and the probe must be extended under the same exact-bind and allowlist discipline; iOS local-network permission flow.
-6. **Threading:** framework callback threads UNKNOWN; the serial-owner design must be validated.
-7. **Native hunter name must be printable ASCII** (codec rule), or a repertoire policy is needed.
-8. **Unit equivalence** (coordinates and heading) native ↔ PSP: INFERRED.
-9. **Guild-card traffic** from both sides is dropped: INFERRED non-gating.
-10. **Known MHNet limitation:** a scheduler stall longer than the write timeout can time out the first queued datagram (Stage 4B.6.4A).
-11. No mixed-platform session, long-duration synchronization or quest synchronization has been tested.
+1. **Payload framing:** INFERRED; first observed in 4C.1 (if a send is reached) or 4C.3.
+2. **The `playerGroup` → MHP2Q0nn table:** needs 4C.1 logging.
+3. **Lobi status coupling** in the hall task (`0x10000F100`): unknown whether it gates entry without GameKit.
+4. **Solo hall presence** (roster count 1) is unsupported by the original machine (INFERRED).
+5. **Thread identities** of the game loop and the AppDelegate calls.
+6. **The Game Center entitlement** is absent from sideloaded builds (INFERRED). This may stop 4C.1 observation early.
+7. **The native hunter name must be printable ASCII** (codec rule).
+8. **Coordinate/heading equivalence:** INFERRED.
+9. **The dylib needs iOS 12+** (INFERRED from libc++ availability).
+10. **Patcher capability, and re-signer handling** of the injected dylib: unverified.
+11. **The MHNet LAN allowlist:** design only.
