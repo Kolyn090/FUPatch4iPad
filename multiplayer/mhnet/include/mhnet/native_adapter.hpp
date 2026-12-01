@@ -86,6 +86,7 @@ struct AdapterStats {
     std::uint64_t results_accepted{}, results_stale{}, results_rejected{}, config_loads{};
     std::uint64_t attempts{}, refusals{}, deadline_failures{}, udp_dropped{}, tcp_unsupported{};
     std::uint64_t roster_reads{}, roster_reads_outside_session{};
+    std::uint64_t refusals_disabled{};     // Hall entries refused after permanent backend shutdown.
 };
 
 enum class SlotState : std::uint8_t { free, queued, taken, retire_requested, leave_sent };
@@ -152,6 +153,11 @@ public:
     Status attach_backend(std::size_t& unretired);
     void detach_backend();
     bool backend_attached() const;
+    // Stage 4C.2.3 permanent shutdown: every later hall entry (setMatchProc 1/18) is refused at
+    // once (first flag -1) and no join is queued or issued. An active attempt fails like a
+    // deadline (its taken slot stays owed: retirement is never fabricated). Irreversible.
+    void disable_backend();
+    bool backend_disabled() const;
 
     // ---- Introspection for tests and diagnostics ----
     AttemptState attempt_state() const;
@@ -160,6 +166,7 @@ public:
     NativeConfig config() const;
     std::array<LedgerEntry, kLedgerCapacity> ledger() const;
     std::size_t outstanding() const;     // Slots not yet confirmed retired.
+    std::uint32_t roster_count() const;  // Diagnostics only: not counted as a game roster read.
 
 private:
     bool active_locked() const;
@@ -195,7 +202,7 @@ private:
     std::uint64_t started_ms_{};
     bool session_active_{};               // From join success until reset: alias in entry 0.
     std::array<LedgerEntry, kLedgerCapacity> ledger_{};
-    bool backend_attached_{}, backend_ever_attached_{};
+    bool backend_attached_{}, backend_ever_attached_{}, backend_disabled_{};
     mutable AdapterStats stats_{};
 };
 } // namespace mhnet::native

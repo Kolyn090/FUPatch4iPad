@@ -13,10 +13,16 @@ from . import ziprewrite
 VERSION_RE = re.compile(r'^\d{1,3}(\.\d{1,3}){1,3}$')
 BUNDLE_ID_RE = re.compile(r'[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+')
 DISPLAY_NAME_RE = re.compile(r'[A-Za-z0-9][A-Za-z0-9 ._()-]{0,29}')
+# Printable ASCII sentence for the iOS local-network permission prompt (Stage 4C.2.3, opt-in).
+USAGE_TEXT_RE = re.compile(r'[A-Za-z0-9][\x20-\x7e]{0,199}')
 
 
-def identity_overrides(bundle_id=None, display_name=None):
-    """Validated, explicitly requested Info.plist identity changes (default: none)."""
+def identity_overrides(bundle_id=None, display_name=None, local_network_usage=None):
+    """Validated, explicitly requested Info.plist identity changes (default: none).
+
+    local_network_usage: optional NSLocalNetworkUsageDescription (experimental MHNet builds
+    only); never set by default or by any profile.
+    """
     out = {}
     if bundle_id is not None:
         if not isinstance(bundle_id, str) or len(bundle_id) > 155 or not BUNDLE_ID_RE.fullmatch(bundle_id):
@@ -26,6 +32,10 @@ def identity_overrides(bundle_id=None, display_name=None):
         if not isinstance(display_name, str) or not DISPLAY_NAME_RE.fullmatch(display_name):
             raise PatchError('invalid display name %r' % (display_name,))
         out['CFBundleDisplayName'] = display_name
+    if local_network_usage is not None:
+        if not isinstance(local_network_usage, str) or not USAGE_TEXT_RE.fullmatch(local_network_usage):
+            raise PatchError('invalid local network usage description %r' % (local_network_usage,))
+        out['NSLocalNetworkUsageDescription'] = local_network_usage
     return out
 
 
@@ -271,7 +281,7 @@ def _prepare_injection(path, info):
 def patch(ipa_path, out_path, version=None, keep_fat=False, dry_run=False,
           on_event=None, is_cancelled=None, directory=None, patch_set=None,
           force=False, profile=None, inject_dylib=None, bundle_id=None,
-          display_name=None):
+          display_name=None, local_network_usage=None):
     """Patch the IPA and write the result. Returns a report.
 
     inject_dylib: optional path to a thin arm64 dylib. Only when given, the dylib is
@@ -281,8 +291,11 @@ def patch(ipa_path, out_path, version=None, keep_fat=False, dry_run=False,
 
     bundle_id / display_name: optional, explicit operator choice only; set
     CFBundleIdentifier / CFBundleDisplayName. Default: unchanged.
+
+    local_network_usage: optional, explicit operator choice only; sets
+    NSLocalNetworkUsageDescription for experimental MHNet builds. Default: unchanged.
     """
-    identity = identity_overrides(bundle_id, display_name)
+    identity = identity_overrides(bundle_id, display_name, local_network_usage)
     started = time.monotonic()
     ipa_path = os.path.abspath(ipa_path)
     out_path = os.path.abspath(out_path)

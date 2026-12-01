@@ -263,7 +263,7 @@ Otherwise, after the original's 15 s matchmaking wait (15,000,000 µs, CONFIRMED
 | Tcp\* (7) | Unsupported path (section 2) | Original |
 | `match:player:didChangeState:`, `match:didFailWithError:` | Observed only | Original |
 
-**Installation:** all-or-nothing at the constructor. The set is the 25 probe selectors plus `initMatchMaking`, `getMatchPlayers:`, `setFirstMatchMakingFlg:` and the seven Tcp\*, all with encodings verified in the metadata. Each hook checks the process mode.
+**Installation:** all-or-nothing at the constructor. The set is 37 selectors: the 25 probe selectors plus `initMatchMaking`, `setFirstMatchMakingFlg:`, `matchOnline`, `getMatchPlayers:`, `matchingFlg` and the seven Tcp\*, all with encodings verified in the metadata. Each hook checks the process mode.
 
 ## 9. Implementation sequence
 
@@ -272,7 +272,7 @@ Otherwise, after the original's 15 s matchmaking wait (15,000,000 µs, CONFIRMED
 | 4C.2.0 | MHNet explicit LAN mode (section 6) and the probe change-only `setForceDisconnectFlg:` (implemented: [STAGE4C2_0_LAN_TRANSPORT](STAGE4C2_0_LAN_TRANSPORT.md)) | ctest normal + ASan; loopback defaults unchanged; probe host tests |
 | 4C.2.1 | Adapter state, mode lock, roster/identity rules, the configuration parser, the hall rule (section 3), the Tcp\* unsupported path (implemented: [STAGE4C2_1_NATIVE_ADAPTER](STAGE4C2_1_NATIVE_ADAPTER.md)) | Host fixture tests: modes, the success rule (no peer means no flag 2), timeout, cross-thread cancel/reset with generations, Tcp\* return values with untouched out-parameters, entry 0 empty outside a session |
 | 4C.2.2 | Owner queue with ControlSocket/Session, PRO join/leave, no UDP. **Mandatory:** the single-backend ownership rules of [STAGE4C2_1_NATIVE_ADAPTER §7](STAGE4C2_1_NATIVE_ADAPTER.md#7-owner-contract-for-4c22-and-concurrency) (one resource-owning session; no reconnect before confirmed retirement or while closure is uncertain; expired extracted joins never connect; no fabricated `closed`) | Implemented: [STAGE4C2_2_BACKEND_OWNER](STAGE4C2_2_BACKEND_OWNER.md). Deterministic host tests run the real `ControlSocket`/`Session` against a scripted PRO server, because LAN mode refuses loopback. A LAN check on the Mac is still to come |
-| 4C.2.3 | iOS build; separately approved identity and local-network key; IPA from the original decrypted IPA with the `ipad-air-m2` profile | The 4C.1B packaging checks |
+| 4C.2.3 | iOS build; separately approved identity and local-network key; IPA from the original decrypted IPA with the `ipad-air-m2` profile (implemented: [STAGE4C2_3_NATIVE_INTEGRATION](STAGE4C2_3_NATIVE_INTEGRATION.md); 37 hooks; local-network key approved) | The 4C.1B packaging checks |
 | 4C.2.4 | Manual device run with a **disposable hunter**: Play with Friends with hall number 24000; PPSSPP joined to the same group from a LAN address | The native peer joins; PPSSPP lists it; flag 2 only after the peer is present; Lobi status 1 path; clean departure |
 | 4C.3 | Lobby UDP through PdpBridge | Native hunter visible in PPSSPP and vice versa |
 

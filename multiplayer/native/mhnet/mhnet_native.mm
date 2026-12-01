@@ -1,0 +1,797 @@
+// Stage 4C.2.3 native MHNet integration for MHFU iOS 1.00.11.
+//
+// Hooks the GameCenterSupport selector surface (37 selectors, encodings verified against the
+// identified binary's Objective-C metadata) and routes it to the portable native Adapter
+// (4C.2.1) and the process-lifetime BackendOwner (4C.2.2). Control plane only: no UDP, PdpBridge,
+// lobby, movement or gameplay transport, and no save or identity changes.
+//
+// Mode (decided exactly once, at the first authenticatePlayer, by the Adapter):
+//   * before the decision and in pass-through mode every hook calls the saved original with
+//     unchanged arguments and returns its result unchanged;
+//   * in MHNet mode no original is ever called (no GameKit, no fallback): every hook answers
+//     from the Adapter. The backend owner is created and started while the configuration is
+//     being accepted; if that fails the configuration is refused, so MHNet is never partially
+//     active (pass-through for the process lifetime).
+//
+// Threads: hooks run on the game, main and background threads. They take only the Adapter's
+// short lock (never across an Objective-C call or a socket operation) and wake the owner. All
+// sockets live on the owner's worker thread. Built with -fno-objc-arc.
+#import <Foundation/Foundation.h>
+#include <objc/runtime.h>
+#include <os/log.h>
+#include <stdlib.h>
+#include <unistd.h>
+
+#include <atomic>
+#include <chrono>
+#include <functional>
+#include <cstring>
+#include <memory>
+#include <mutex>
+#include <new>
+#include <string>
+
+#include "mhnet_native.h"
+#include "mhnet/native_owner.hpp"
+#include "../probe/probe_log.h"
+#ifdef MHNET_NATIVE_TESTING
+#include "mhnet_native_testing.h"
+#endif
+
+#if __has_feature(objc_arc)
+#error "mhnet_native.mm must be compiled with -fno-objc-arc"
+#endif
+
+using mhnet_probe::Field;
+using namespace mhnet;
+using namespace mhnet::native;
+
+namespace {
+
+constexpr const char* kVersion = "4C.2.3-1";
+
+// Diagnostic channels (rate limiting and call summaries); at most mhnet_probe::kChannels.
+enum Channel : unsigned {
+    cAuthenticatePlayer, cAuthenticated, cIsAuthenticatePlayer, cLocalPlayerDidChange, cInert,
+    cSetPlayerGroup, cSetMatchProc, cSetMatchOnline, cMatchOnline, cUpdate, cIsFirstMatchMaking,
+    cSetFirstMatchMakingFlg, cInitMatchMaking, cGameKitCallback, cDeletePlayer, cDeleteAll,
+    cGetMatchPlayers, cMatchingFlg, cUdpOpen, cUdpClose, cSend, cReceive, cMatchEnd, cMatchCancel,
+    cSetForceDisconnect, cTcp, cMonitorAdapter, cMonitorOwner, cMonitorStats, cChannelCount
+};
+static_assert(cChannelCount <= mhnet_probe::kChannels, "too many channels");
+
+// ------------------------------------------------------------------------------- runtime
+class SteadyClock final : public Clock {
+public:
+    std::uint64_t now_ms() noexcept override {
+        return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count());
+    }
+};
+
+struct Runtime;
+// Configuration source used by the Adapter's single-flight mode decision. Accepting the
+// configuration also brings the backend owner up; if the owner cannot be created or started the
+// configuration is refused (pass-through), so MHNet is never partially active.
+class Bootstrap final : public ConfigSource {
+public:
+    Runtime* runtime{};
+    ConfigStatus load(NativeConfig& out) override;
+};
+
+// Process-lifetime state. Allocated once and never destroyed: the owner thread, the hooks and
+// lifecycle observers may reference it until the process exits. Member order guarantees that
+// everything the Adapter and owner borrow is constructed first.
+struct Runtime {
+    std::string config_path;
+    Clock* clock{};
+    OwnerEnvironment environment{};
+    OwnerOptions owner_options{};
+    OwnerThreadOptions thread_options{};
+    bool fail_owner_start{};                       // Host tests only.
+    std::function<void()> before_owner_start;      // Host tests only: runs inside the lifecycle lock.
+    Bootstrap bootstrap;
+    Adapter adapter;
+    // Lifecycle lock: serializes owner creation, start and publication against permanent
+    // shutdown. Never the Adapter's state lock; held across thread creation but never across a
+    // socket operation or a worker join. Order: Adapter init mutex (during the configuration
+    // load) -> lifecycle; shutdown takes only lifecycle (and the Adapter's short state lock).
+    std::mutex lifecycle;
+    std::atomic<OwnerThread*> owner{nullptr};      // Written once, under `lifecycle`.
+    std::atomic<bool> shut_down{false};            // Written under `lifecycle`; never cleared.
+    std::atomic<bool> mode_logged{false};
+    Runtime(std::string path, Clock& c) : config_path(std::move(path)), clock(&c), adapter(bootstrap, c) { bootstrap.runtime = this; }
+};
+
+SteadyClock* g_steady = nullptr;                   // Leaked, process lifetime.
+std::atomic<Runtime*> g_runtime{nullptr};
+
+Runtime* runtime() noexcept { return g_runtime.load(std::memory_order_acquire); }
+
+ConfigStatus Bootstrap::load(NativeConfig& out) {
+    const ConfigStatus s = load_native_config(runtime->config_path.c_str(), out);
+    {
+        // Only the acceptance result and the room selection; no address, MAC or nickname.
+        const bool ok = s == ConfigStatus::ok;
+        const Field f[] = {{"status", static_cast<long long>(s)}, {"hall", ok ? out.hall.hall : 0},
+                           {"room", ok ? static_cast<long long>(out.hall.room.index) : -1},
+                           {"peers", ok ? static_cast<long long>(out.lan.peer_count) : 0}};
+        mhnet_probe::post("config", f, 4, config_status_name(s));
+    }
+    if (s != ConfigStatus::ok) return s;
+    // Startup and publication are one step against permanent shutdown: a shutdown either
+    // completes before (the owner is never created) or waits until the owner is published (and
+    // then stops it). No owner can start after a completed shutdown.
+    std::lock_guard<std::mutex> lifecycle(runtime->lifecycle);
+    if (runtime->shut_down.load()) { mhnet_probe::post("backend.init_refused", "permanently shut down"); return ConfigStatus::io_error; }
+    if (runtime->before_owner_start) runtime->before_owner_start();
+    std::unique_ptr<OwnerThread> thread;
+    Status st = OwnerThread::create(runtime->adapter, *runtime->clock, runtime->environment, runtime->owner_options,
+                                    runtime->thread_options, thread);
+    if (st == Status::ok) st = runtime->fail_owner_start ? Status::resource_exhausted : thread->start();
+    if (st != Status::ok) {
+        // `thread` (never started) is destroyed here: nothing was connected. The adapter stays
+        // attached to no running owner and the mode becomes pass-through.
+        const Field f[] = {{"status", static_cast<long long>(st)}};
+        mhnet_probe::post("backend.init_failed", f, 1, "configuration refused; original behaviour");
+        return ConfigStatus::io_error;
+    }
+    runtime->owner.store(thread.release(), std::memory_order_release);   // Process lifetime.
+    mhnet_probe::post("backend.owner_started");
+    return ConfigStatus::ok;
+}
+
+// MHNet adapter for this call, or nullptr when the original must run (no runtime, undecided,
+// pass-through). forward_to_original() waits for an in-flight decision: never a temporary
+// pass-through while the first authenticatePlayer is loading the configuration.
+Adapter* mhnet_mode() noexcept {
+    Runtime* r = runtime();
+    if (!r) return nullptr;
+    return r->adapter.forward_to_original() ? nullptr : &r->adapter;
+}
+
+void wake_owner() noexcept {
+    Runtime* r = runtime();
+    if (!r) return;
+    if (OwnerThread* o = r->owner.load(std::memory_order_acquire)) o->wake();
+}
+
+// ------------------------------------------------------------------------------- diagnostics
+constexpr int kUnset = 0x7fffffff;
+struct StateTrack { std::atomic<int> recorded{kUnset}; std::atomic<bool> gap{false}; };
+StateTrack g_update, g_first, g_proc, g_force, g_auth;
+
+void note_change(StateTrack& t, int value, const char* name, unsigned channel) {
+    int previous = t.recorded.load();
+    if (previous == value) return;
+    if (!mhnet_probe::allow(channel)) { t.gap.store(true); return; }
+    if (!t.recorded.compare_exchange_strong(previous, value)) return;
+    const bool gap = t.gap.exchange(false);
+    const Field f[] = {{"value", value}, {"previous", previous == kUnset ? -1 : previous}};
+    mhnet_probe::post(name, f, 2, previous == kUnset ? "first" : (gap ? "gap" : nullptr));
+}
+void post_value(const char* name, const char* key, long long value) { const Field f[] = {{key, value}}; mhnet_probe::post(name, f, 1); }
+
+// Change-only monitor of adapter and owner state. Runs on hook threads (try-lock: a concurrent
+// caller skips), reads only snapshots: the adapter's getters (each its short lock) and the owner
+// thread's published view. A rate-limited record is retried on the next call.
+struct Monitor {
+    long long attempt = -1, gen = -1, roster = -1, matching = -1, outstanding = -1;
+    long long phase = -1, active = -1, pending = -1, uncertain = -1, joined = -1, rejected = -1, blocked = -1;
+    long long started = -1, withdrawn = -1, refused = -1, joined_sent = -1, roster_sent = -1;
+    long long graceful = -1, forced = -1, closes = -1, uncertain_closes = -1, terminal = -1, lost = -1, unknown = -1;
+};
+std::mutex g_monitor_mutex;
+Monitor g_monitor;
+
+void monitor() noexcept {
+    Runtime* r = runtime();
+    if (!r || r->adapter.mode() != BackendMode::mhnet) return;
+    std::unique_lock<std::mutex> lock(g_monitor_mutex, std::try_to_lock);
+    if (!lock.owns_lock()) return;
+    Monitor& m = g_monitor;
+    Adapter& a = r->adapter;
+    const long long attempt = static_cast<long long>(a.attempt_state()), gen = static_cast<long long>(a.generation());
+    const long long roster = a.roster_count(), matching = a.matching_flg() ? 1 : 0, outstanding = static_cast<long long>(a.outstanding());
+    if ((attempt != m.attempt || gen != m.gen || roster != m.roster || matching != m.matching || outstanding != m.outstanding) &&
+        mhnet_probe::allow(cMonitorAdapter)) {
+        const Field f[] = {{"attempt", attempt}, {"gen", gen}, {"roster", roster}, {"matching", matching},
+                           {"first", a.is_first_match_making()}, {"outstanding", outstanding}};
+        mhnet_probe::post("adapter", f, 6);
+        m.attempt = attempt; m.gen = gen; m.roster = roster; m.matching = matching; m.outstanding = outstanding;
+    }
+    OwnerThread* o = r->owner.load(std::memory_order_acquire);
+    if (!o) return;
+    const OwnerView v = o->view();
+    const OwnerStats s = o->stats();
+    const long long phase = static_cast<long long>(v.phase), active = static_cast<long long>(v.active_generation);
+    const long long pending = static_cast<long long>(v.pending_generation), uncertain = static_cast<long long>(v.uncertain_generation);
+    const long long joined = v.health.backend_joined ? 1 : 0, rejected = static_cast<long long>(v.health.rejected_peers + s.rejected_peers);
+    const long long blocked = (v.uncertain_generation ? 1 : 0) | (v.inherited_unretired ? 2 : 0) | (v.unknown_generation ? 4 : 0);
+    if ((phase != m.phase || active != m.active || pending != m.pending || uncertain != m.uncertain || joined != m.joined ||
+         rejected != m.rejected || blocked != m.blocked) && mhnet_probe::allow(cMonitorOwner)) {
+        const Field f[] = {{"phase", phase}, {"active", active}, {"pending", pending}, {"uncertain", uncertain},
+                           {"pro_joined", joined}, {"rejected_peers", rejected}, {"blocked", blocked}};
+        mhnet_probe::post("owner", f, 7);
+        m.phase = phase; m.active = active; m.pending = pending; m.uncertain = uncertain; m.joined = joined; m.rejected = rejected; m.blocked = blocked;
+    }
+    const long long started = static_cast<long long>(s.joins_started);
+    const long long withdrawn = static_cast<long long>(s.joins_not_wanted + s.joins_withdrawn_at_start);
+    const long long refused = static_cast<long long>(s.joins_refused_blocked + s.joins_refused_busy + s.create_failures + s.start_failures);
+    const long long joined_sent = static_cast<long long>(s.joined_sent), roster_sent = static_cast<long long>(s.roster_sent);
+    if ((started != m.started || withdrawn != m.withdrawn || refused != m.refused || joined_sent != m.joined_sent || roster_sent != m.roster_sent) &&
+        mhnet_probe::allow(cMonitorStats)) {
+        const Field f[] = {{"started", started}, {"withdrawn", withdrawn}, {"refused", refused},
+                           {"joined", joined_sent}, {"roster", roster_sent}};
+        mhnet_probe::post("owner.joins", f, 5);
+        m.started = started; m.withdrawn = withdrawn; m.refused = refused; m.joined_sent = joined_sent; m.roster_sent = roster_sent;
+    }
+    const long long graceful = static_cast<long long>(s.graceful_leaves), forced = static_cast<long long>(s.forced_closes);
+    const long long closes = static_cast<long long>(s.confirmed_closes), uncertain_closes = static_cast<long long>(s.uncertain_closes);
+    const long long terminal = static_cast<long long>(s.closed_sent + s.failed_sent), lost = static_cast<long long>(s.lost_sent);
+    const long long unknown = static_cast<long long>(s.leaves_unknown);
+    if ((graceful != m.graceful || forced != m.forced || closes != m.closes || uncertain_closes != m.uncertain_closes ||
+         terminal != m.terminal || lost != m.lost || unknown != m.unknown) && mhnet_probe::allow(cMonitorStats)) {
+        // closes = confirmed LOCAL closes; server-side membership removal is never acknowledged.
+        const Field f[] = {{"graceful", graceful}, {"forced", forced}, {"local_closes", closes},
+                           {"uncertain", uncertain_closes}, {"terminal", terminal}, {"lost", lost}, {"unknown_leaves", unknown}};
+        mhnet_probe::post("owner.closes", f, 7);
+        m.graceful = graceful; m.forced = forced; m.closes = closes; m.uncertain_closes = uncertain_closes;
+        m.terminal = terminal; m.lost = lost; m.unknown = unknown;
+    }
+}
+
+// After a state change that may produce an owner command.
+void kick() noexcept { wake_owner(); monitor(); }
+
+// ------------------------------------------------------------------------------- hooks
+// C signatures follow the verified encodings: 'v' void, 'i' int, 'I' unsigned int, 'B' C99
+// bool, 'q' long long, '@' id, '^v' void*, '*' char*, 'r*' const char*, 'S' unsigned short,
+// '^S' unsigned short*, 'r^v' const void*, '^{gcMatchingInfo=...}' MatchingInfo*.
+#define COUNT(ch) mhnet_probe::count_call(ch)
+
+void (*o_authenticatePlayer)(id, SEL);                                  // v16@0:8
+void h_authenticatePlayer(id self, SEL cmd) {
+    COUNT(cAuthenticatePlayer);
+    Runtime* r = runtime();
+    if (!r) { o_authenticatePlayer(self, cmd); return; }
+    r->adapter.authenticate_player();                                   // Single-flight, once per process.
+    const BackendMode mode = r->adapter.mode();
+    if (!r->mode_logged.exchange(true)) {
+        const Field f[] = {{"mode", static_cast<long long>(mode)}, {"config", static_cast<long long>(r->adapter.config_status())}};
+        mhnet_probe::post("backend.selected", f, 2, mode == BackendMode::mhnet ? "mhnet" : "pass_through");
+        os_log(OS_LOG_DEFAULT, "MHNet backend %{public}s", mode == BackendMode::mhnet ? "mhnet" : "pass_through");
+        // A started owner with a configuration the adapter still refused (unreachable: the loader
+        // validates the MAC): stop it permanently, nothing is connected.
+        if (mode != BackendMode::mhnet) if (OwnerThread* o = r->owner.load()) (void)o->stop();
+    }
+    if (mode != BackendMode::mhnet) { o_authenticatePlayer(self, cmd); return; }
+    mhnet_probe::post("authenticatePlayer", "mhnet: no GameKit");
+}
+
+bool (*o_authenticated)(id, SEL);                                       // B16@0:8
+bool h_authenticated(id self, SEL cmd) {
+    COUNT(cAuthenticated);
+    Adapter* a = mhnet_mode();
+    if (!a) return o_authenticated(self, cmd);
+    const bool v = a->authenticated();
+    note_change(g_auth, v ? 1 : 0, "authenticated", cAuthenticated);
+    return v;
+}
+
+bool (*o_isAuthenticatePlayer)(id, SEL);                                // B16@0:8
+bool h_isAuthenticatePlayer(id self, SEL cmd) {
+    COUNT(cIsAuthenticatePlayer);
+    Adapter* a = mhnet_mode();
+    return a ? a->is_authenticate_player() : o_isAuthenticatePlayer(self, cmd);
+}
+
+void (*o_localPlayerDidChange)(id, SEL, id);                            // v24@0:8@16
+void h_localPlayerDidChange(id self, SEL cmd, id arg) {
+    COUNT(cLocalPlayerDidChange);
+    if (!mhnet_mode()) { o_localPlayerDidChange(self, cmd, arg); return; }
+    if (mhnet_probe::allow(cLocalPlayerDidChange)) mhnet_probe::post("localPlayerDidChange", "mhnet: dropped");
+}
+
+int (*o_matchMaking)(id, SEL, int);                                     // i20@0:8i16
+int h_matchMaking(id self, SEL cmd, int mode) {
+    COUNT(cInert);
+    Adapter* a = mhnet_mode();
+    return a ? a->match_making(mode) : o_matchMaking(self, cmd, mode);
+}
+
+void (*o_matchAdditional)(id, SEL);                                     // v16@0:8
+void h_matchAdditional(id self, SEL cmd) {
+    COUNT(cInert);
+    if (Adapter* a = mhnet_mode()) a->match_additional(); else o_matchAdditional(self, cmd);
+}
+
+void (*o_setPlayerGroup)(id, SEL, unsigned int);                        // v20@0:8I16
+void h_setPlayerGroup(id self, SEL cmd, unsigned int group) {
+    COUNT(cSetPlayerGroup);
+    Adapter* a = mhnet_mode();
+    if (!a) { o_setPlayerGroup(self, cmd, group); return; }
+    a->set_player_group(group);
+    post_value("setPlayerGroup", "group", group);                       // Room selection, not personal data.
+}
+
+void (*o_setMatchProc)(id, SEL, int);                                   // v20@0:8i16
+void h_setMatchProc(id self, SEL cmd, int proc) {
+    COUNT(cSetMatchProc);
+    Adapter* a = mhnet_mode();
+    if (!a) { o_setMatchProc(self, cmd, proc); return; }
+    note_change(g_proc, proc, "setMatchProc", cSetMatchProc);
+    a->set_match_proc(proc);                                            // 1 entry, 18 refused, 29 cancel.
+    kick();
+}
+
+void (*o_setMatchOnline)(id, SEL, bool);                                // v20@0:8B16
+void h_setMatchOnline(id self, SEL cmd, bool online) {
+    COUNT(cSetMatchOnline);
+    if (Adapter* a = mhnet_mode()) a->set_match_online(online); else o_setMatchOnline(self, cmd, online);
+}
+
+bool (*o_matchOnline)(id, SEL);                                         // B16@0:8
+bool h_matchOnline(id self, SEL cmd) {
+    COUNT(cMatchOnline);
+    Adapter* a = mhnet_mode();
+    return a ? a->match_online() : o_matchOnline(self, cmd);
+}
+
+int (*o_update)(id, SEL);                                               // i16@0:8
+int h_update(id self, SEL cmd) {
+    COUNT(cUpdate);
+    Adapter* a = mhnet_mode();
+    if (!a) return o_update(self, cmd);
+    const int v = a->update();
+    note_change(g_update, v, "update.result", cUpdate);
+    monitor();
+    return v;
+}
+
+int (*o_isFirstMatchMaking)(id, SEL);                                   // i16@0:8
+int h_isFirstMatchMaking(id self, SEL cmd) {
+    COUNT(cIsFirstMatchMaking);
+    Adapter* a = mhnet_mode();
+    if (!a) return o_isFirstMatchMaking(self, cmd);
+    const int v = a->is_first_match_making();
+    note_change(g_first, v, "isFirstMatchMaking", cIsFirstMatchMaking);
+    return v;
+}
+
+void (*o_setFirstMatchMakingFlg)(id, SEL, int);                         // v20@0:8i16
+void h_setFirstMatchMakingFlg(id self, SEL cmd, int flag) {
+    COUNT(cSetFirstMatchMakingFlg);
+    if (Adapter* a = mhnet_mode()) a->set_first_match_making_flg(flag); else o_setFirstMatchMakingFlg(self, cmd, flag);
+}
+
+void (*o_initMatchMaking)(id, SEL);                                     // v16@0:8
+void h_initMatchMaking(id self, SEL cmd) {
+    COUNT(cInitMatchMaking);
+    Adapter* a = mhnet_mode();
+    if (!a) { o_initMatchMaking(self, cmd); return; }
+    a->init_match_making();
+    mhnet_probe::post("initMatchMaking");
+    kick();
+}
+
+void (*o_didChangeState)(id, SEL, id, id, long long);                   // v40@0:8@16@24q32
+void h_didChangeState(id self, SEL cmd, id match, id player, long long state) {
+    COUNT(cGameKitCallback);
+    if (!mhnet_mode()) { o_didChangeState(self, cmd, match, player, state); return; }
+    if (mhnet_probe::allow(cGameKitCallback)) mhnet_probe::post("gamekit.callback", "mhnet: dropped didChangeState");
+}
+
+void (*o_didFail)(id, SEL, id, id);                                     // v32@0:8@16@24
+void h_didFail(id self, SEL cmd, id match, id error) {
+    COUNT(cGameKitCallback);
+    if (!mhnet_mode()) { o_didFail(self, cmd, match, error); return; }
+    if (mhnet_probe::allow(cGameKitCallback)) mhnet_probe::post("gamekit.callback", "mhnet: dropped didFailWithError");
+}
+
+void (*o_deletePlayer)(id, SEL, const char*);                           // v24@0:8r*16
+void h_deletePlayer(id self, SEL cmd, const char* name) {
+    COUNT(cDeletePlayer);
+    if (Adapter* a = mhnet_mode()) a->delete_player(name); else o_deletePlayer(self, cmd, name);
+}
+
+void (*o_deleteAllPlayerPerson)(id, SEL);                               // v16@0:8
+void h_deleteAllPlayerPerson(id self, SEL cmd) {
+    COUNT(cDeleteAll);
+    if (Adapter* a = mhnet_mode()) a->delete_all_player_person(); else o_deleteAllPlayerPerson(self, cmd);
+}
+
+void (*o_getMatchPlayers)(id, SEL, MatchingInfo*);                      // v24@0:8^{gcMatchingInfo=[4{gcPersonInfo=[16c]}]I}16
+void h_getMatchPlayers(id self, SEL cmd, MatchingInfo* out) {
+    COUNT(cGetMatchPlayers);
+    if (Adapter* a = mhnet_mode()) a->get_match_players(out); else o_getMatchPlayers(self, cmd, out);   // Exactly 68 bytes.
+}
+
+bool (*o_matchingFlg)(id, SEL);                                         // B16@0:8
+bool h_matchingFlg(id self, SEL cmd) {
+    COUNT(cMatchingFlg);
+    Adapter* a = mhnet_mode();
+    return a ? a->matching_flg() : o_matchingFlg(self, cmd);
+}
+
+int (*o_UdpOpen)(id, SEL);                                              // i16@0:8
+int h_UdpOpen(id self, SEL cmd) {
+    COUNT(cUdpOpen);
+    Adapter* a = mhnet_mode();
+    return a ? a->udp_open() : o_UdpOpen(self, cmd);
+}
+
+void (*o_UdpClose)(id, SEL, int);                                       // v20@0:8i16
+void h_UdpClose(id self, SEL cmd, int handle) {
+    COUNT(cUdpClose);
+    if (Adapter* a = mhnet_mode()) (void)a->udp_close(); else o_UdpClose(self, cmd, handle);
+}
+
+std::size_t data_length(id data) {
+    if (!data || ![data isKindOfClass:[NSData class]]) return 0;
+    return [static_cast<NSData*>(data) length];
+}
+
+int (*o_sendUDP)(id, SEL, id, id);                                      // i32@0:8@16@24
+int h_sendUDP(id self, SEL cmd, id data, id player) {
+    COUNT(cSend);
+    Adapter* a = mhnet_mode();
+    if (!a) return o_sendUDP(self, cmd, data, player);
+    const std::size_t length = data_length(data);                      // Objective-C call outside any adapter lock.
+    const int r = a->send_udp(length);                                  // Accepted and dropped: UDP inactive.
+    if (mhnet_probe::allow(cSend)) post_value("udp.dropped", "len", static_cast<long long>(length));
+    return r;
+}
+
+int (*o_sendUDPALL)(id, SEL, id);                                       // i24@0:8@16
+int h_sendUDPALL(id self, SEL cmd, id data) {
+    COUNT(cSend);
+    Adapter* a = mhnet_mode();
+    if (!a) return o_sendUDPALL(self, cmd, data);
+    const std::size_t length = data_length(data);
+    const int r = a->send_udp(length);
+    if (mhnet_probe::allow(cSend)) post_value("udp.dropped", "len", static_cast<long long>(length));
+    return r;
+}
+
+void (*o_didReceiveData)(id, SEL, id, id, id);                          // v40@0:8@16@24@32
+void h_didReceiveData(id self, SEL cmd, id match, id data, id player) {
+    COUNT(cGameKitCallback);
+    if (!mhnet_mode()) { o_didReceiveData(self, cmd, match, data, player); return; }
+    if (mhnet_probe::allow(cGameKitCallback)) mhnet_probe::post("gamekit.callback", "mhnet: dropped didReceiveData");
+}
+
+int (*o_receiveUDP)(id, SEL, void*, int, char*, unsigned short*);        // i44@0:8^v16i24*28^S36
+int h_receiveUDP(id self, SEL cmd, void* buffer, int max_length, char* sender, unsigned short* port) {
+    COUNT(cReceive);
+    Adapter* a = mhnet_mode();
+    return a ? a->receive_udp() : o_receiveUDP(self, cmd, buffer, max_length, sender, port);   // MHNet: 0, nothing written.
+}
+
+void (*o_matchEnd)(id, SEL);                                            // v16@0:8
+void h_matchEnd(id self, SEL cmd) {
+    COUNT(cMatchEnd);
+    Adapter* a = mhnet_mode();
+    if (!a) { o_matchEnd(self, cmd); return; }
+    a->match_end();
+    mhnet_probe::post("matchEnd");
+    kick();
+}
+
+void (*o_matchCancel)(id, SEL);                                         // v16@0:8
+void h_matchCancel(id self, SEL cmd) {
+    COUNT(cMatchCancel);
+    Adapter* a = mhnet_mode();
+    if (!a) { o_matchCancel(self, cmd); return; }
+    a->match_cancel();
+    mhnet_probe::post("matchCancel");
+    kick();
+}
+
+void (*o_disconnect)(id, SEL);                                          // v16@0:8
+void h_disconnect(id self, SEL cmd) {
+    COUNT(cInert);
+    if (Adapter* a = mhnet_mode()) a->disconnect(); else o_disconnect(self, cmd);
+}
+
+void (*o_setForceDisconnect)(id, SEL, bool);                            // v20@0:8B16
+void h_setForceDisconnect(id self, SEL cmd, bool value) {
+    COUNT(cSetForceDisconnect);
+    Adapter* a = mhnet_mode();
+    if (!a) { o_setForceDisconnect(self, cmd, value); return; }
+    note_change(g_force, value ? 1 : 0, "setForceDisconnectFlg", cSetForceDisconnect);
+    a->set_force_disconnect_flg(value);
+    if (value) kick();
+}
+
+// Unsupported gameplay TCP in MHNet mode: the original "not available" values; out-parameters
+// (sender, port, recvdata, recvlen) are never touched.
+void tcp_note(const char* name, int r) {
+    if (mhnet_probe::allow(cTcp)) { const Field f[] = {{"result", r}}; mhnet_probe::post("tcp.unsupported", f, 1, name); }
+}
+int (*o_TcpOpen)(id, SEL, const char*, unsigned short);                 // i28@0:8r*16S24
+int h_TcpOpen(id self, SEL cmd, const char* peer, unsigned short port) {
+    COUNT(cTcp);
+    Adapter* a = mhnet_mode();
+    if (!a) return o_TcpOpen(self, cmd, peer, port);
+    const int r = a->tcp_open(); tcp_note("TcpOpen", r); return r;
+}
+void (*o_TcpClose)(id, SEL, int);                                       // v20@0:8i16
+void h_TcpClose(id self, SEL cmd, int slot) {
+    COUNT(cTcp);
+    Adapter* a = mhnet_mode();
+    if (!a) { o_TcpClose(self, cmd, slot); return; }
+    a->tcp_close();
+}
+int (*o_TcpConnect)(id, SEL, int);                                      // i20@0:8i16
+int h_TcpConnect(id self, SEL cmd, int slot) {
+    COUNT(cTcp);
+    Adapter* a = mhnet_mode();
+    if (!a) return o_TcpConnect(self, cmd, slot);
+    const int r = a->tcp_connect(); tcp_note("TcpConnect", r); return r;
+}
+int (*o_TcpListen)(id, SEL, unsigned short);                            // i20@0:8S16
+int h_TcpListen(id self, SEL cmd, unsigned short port) {
+    COUNT(cTcp);
+    Adapter* a = mhnet_mode();
+    if (!a) return o_TcpListen(self, cmd, port);
+    const int r = a->tcp_listen(); tcp_note("TcpListen", r); return r;
+}
+int (*o_TcpAccept)(id, SEL, int, char*, unsigned short*);               // i36@0:8i16*20^S28
+int h_TcpAccept(id self, SEL cmd, int slot, char* sender, unsigned short* port) {
+    COUNT(cTcp);
+    Adapter* a = mhnet_mode();
+    if (!a) return o_TcpAccept(self, cmd, slot, sender, port);
+    const int r = a->tcp_accept(); tcp_note("TcpAccept", r); return r;
+}
+int (*o_TcpSend)(id, SEL, int, const void*, int);                       // i32@0:8i16r^v20i28
+int h_TcpSend(id self, SEL cmd, int slot, const void* data, int length) {
+    COUNT(cTcp);
+    Adapter* a = mhnet_mode();
+    if (!a) return o_TcpSend(self, cmd, slot, data, length);
+    const int r = a->tcp_send(); tcp_note("TcpSend", r); return r;
+}
+int (*o_TcpRecv)(id, SEL, int, void*, int);                             // i32@0:8i16^v20i28
+int h_TcpRecv(id self, SEL cmd, int slot, void* data, int length) {
+    COUNT(cTcp);
+    Adapter* a = mhnet_mode();
+    if (!a) return o_TcpRecv(self, cmd, slot, data, length);
+    const int r = a->tcp_recv(); tcp_note("TcpRecv", r); return r;
+}
+#undef COUNT
+
+// ------------------------------------------------------------------------------- installation
+struct Spec { const char* selector; const char* types; IMP hook; IMP* original; unsigned channel; };
+#define SPEC(sel, types, name, ch) {sel, types, reinterpret_cast<IMP>(h_##name), reinterpret_cast<IMP*>(&o_##name), ch}
+// Encodings exactly as in the identified binary's __objc_methlist (Stage 3A metadata); the first
+// 25 also installed at runtime on device by the 4C.1B probe (4C.1C).
+const Spec kSpecs[] = {
+    SPEC("authenticatePlayer", "v16@0:8", authenticatePlayer, cAuthenticatePlayer),
+    SPEC("authenticated", "B16@0:8", authenticated, cAuthenticated),
+    SPEC("isAuthenticatePlayer", "B16@0:8", isAuthenticatePlayer, cIsAuthenticatePlayer),
+    SPEC("localPlayerDidChange:", "v24@0:8@16", localPlayerDidChange, cLocalPlayerDidChange),
+    SPEC("matchMaking:", "i20@0:8i16", matchMaking, cInert),
+    SPEC("matchAdditional", "v16@0:8", matchAdditional, cInert),
+    SPEC("setPlayerGroup:", "v20@0:8I16", setPlayerGroup, cSetPlayerGroup),
+    SPEC("setMatchProc:", "v20@0:8i16", setMatchProc, cSetMatchProc),
+    SPEC("setMatchOnline:", "v20@0:8B16", setMatchOnline, cSetMatchOnline),
+    SPEC("update", "i16@0:8", update, cUpdate),
+    SPEC("isFirstMatchMaking", "i16@0:8", isFirstMatchMaking, cIsFirstMatchMaking),
+    SPEC("match:player:didChangeState:", "v40@0:8@16@24q32", didChangeState, cGameKitCallback),
+    SPEC("match:didFailWithError:", "v32@0:8@16@24", didFail, cGameKitCallback),
+    SPEC("deletePlayer:", "v24@0:8r*16", deletePlayer, cDeletePlayer),
+    SPEC("deleteAllPlayerPerson", "v16@0:8", deleteAllPlayerPerson, cDeleteAll),
+    SPEC("UdpOpen", "i16@0:8", UdpOpen, cUdpOpen),
+    SPEC("UdpClose:", "v20@0:8i16", UdpClose, cUdpClose),
+    SPEC("sendUDP:playerID:", "i32@0:8@16@24", sendUDP, cSend),
+    SPEC("sendUDPALL:", "i24@0:8@16", sendUDPALL, cSend),
+    SPEC("match:didReceiveData:fromPlayer:", "v40@0:8@16@24@32", didReceiveData, cGameKitCallback),
+    SPEC("receiveUDP:maxLength:sender:recvPort:", "i44@0:8^v16i24*28^S36", receiveUDP, cReceive),
+    SPEC("matchEnd", "v16@0:8", matchEnd, cMatchEnd),
+    SPEC("matchCancel", "v16@0:8", matchCancel, cMatchCancel),
+    SPEC("disconnect", "v16@0:8", disconnect, cInert),
+    SPEC("setForceDisconnectFlg:", "v20@0:8B16", setForceDisconnect, cSetForceDisconnect),
+    // Stage 4C.2.3 additions (plan §8): metadata-verified, statically.
+    SPEC("initMatchMaking", "v16@0:8", initMatchMaking, cInitMatchMaking),
+    SPEC("setFirstMatchMakingFlg:", "v20@0:8i16", setFirstMatchMakingFlg, cSetFirstMatchMakingFlg),
+    SPEC("matchOnline", "B16@0:8", matchOnline, cMatchOnline),
+    SPEC("getMatchPlayers:", "v24@0:8^{gcMatchingInfo=[4{gcPersonInfo=[16c]}]I}16", getMatchPlayers, cGetMatchPlayers),
+    SPEC("matchingFlg", "B16@0:8", matchingFlg, cMatchingFlg),
+    SPEC("TcpOpen:port:", "i28@0:8r*16S24", TcpOpen, cTcp),
+    SPEC("TcpClose:", "v20@0:8i16", TcpClose, cTcp),
+    SPEC("TcpConnect:", "i20@0:8i16", TcpConnect, cTcp),
+    SPEC("TcpListen:", "i20@0:8S16", TcpListen, cTcp),
+    SPEC("TcpAccept:sender:port:", "i36@0:8i16*20^S28", TcpAccept, cTcp),
+    SPEC("TcpSend:senddata:sendlen:", "i32@0:8i16r^v20i28", TcpSend, cTcp),
+    SPEC("TcpRecv:recvdata:recvlen:", "i32@0:8i16^v20i28", TcpRecv, cTcp),
+};
+#undef SPEC
+constexpr unsigned kSpecCount = sizeof(kSpecs) / sizeof(kSpecs[0]);
+static_assert(kSpecCount == 37, "selector set");
+
+std::atomic<bool> g_installed{false};
+std::atomic<bool> g_installing{false};
+int g_fail_install_at = -1;                        // Host tests only.
+
+Method own_method(Class cls, SEL selector) {
+    unsigned count = 0;
+    Method* list = class_copyMethodList(cls, &count);
+    Method found = nullptr;
+    for (unsigned i = 0; i < count; ++i) if (method_getName(list[i]) == selector) { found = list[i]; break; }
+    free(list);
+    return found;
+}
+
+void log_status(const char* detail, MHNetNativeStatus status) {
+    const Field f[] = {{"status", status}};
+    mhnet_probe::post("install", f, 1, detail);
+    os_log(OS_LOG_DEFAULT, "MHNet install status=%d %{public}s", status, detail ? detail : "");
+}
+
+const char* channel_name(unsigned c) {
+    static const char* const names[cChannelCount] = {
+        "authenticatePlayer", "authenticated", "isAuthenticatePlayer", "localPlayerDidChange:", "inert",
+        "setPlayerGroup:", "setMatchProc:", "setMatchOnline:", "matchOnline", "update", "isFirstMatchMaking",
+        "setFirstMatchMakingFlg:", "initMatchMaking", "gamekit_callbacks", "deletePlayer:", "deleteAllPlayerPerson",
+        "getMatchPlayers:", "matchingFlg", "UdpOpen", "UdpClose:", "sendUDP", "receiveUDP", "matchEnd", "matchCancel",
+        "setForceDisconnectFlg:", "Tcp", "monitor.adapter", "monitor.owner", "monitor.stats"};
+    return c < cChannelCount ? names[c] : "?";
+}
+
+#ifdef MHNET_NATIVE_TESTING
+void stop_runtime(Runtime* r) noexcept {
+    if (!r) return;
+    OwnerThread* o = nullptr;
+    { std::lock_guard<std::mutex> l(r->lifecycle); r->shut_down.store(true); o = r->owner.load(); r->adapter.disable_backend(); }
+    if (o) (void)o->stop();                        // Joins the worker.
+}
+#endif
+
+}  // namespace
+
+extern "C" MHNetNativeStatus mhnet_native_install(const char* class_name) {
+    if (g_installed.load()) { log_status("already installed", MHNetNativeAlreadyInstalled); return MHNetNativeAlreadyInstalled; }
+    bool expected = false;
+    if (!g_installing.compare_exchange_strong(expected, true)) return MHNetNativeAlreadyInstalled;
+    Class cls = class_name ? objc_getClass(class_name) : nullptr;
+    if (!cls) { g_installing.store(false); log_status("class unavailable; original behaviour untouched", MHNetNativeClassUnavailable); return MHNetNativeClassUnavailable; }
+    // Phase 1: verify everything before changing anything.
+    Method methods[kSpecCount];
+    for (unsigned i = 0; i < kSpecCount; ++i) {
+        methods[i] = own_method(cls, sel_registerName(kSpecs[i].selector));
+        if (!methods[i]) { g_installing.store(false); log_status(kSpecs[i].selector, MHNetNativeSelectorUnavailable); return MHNetNativeSelectorUnavailable; }
+        const char* types = method_getTypeEncoding(methods[i]);
+        if (!types || std::strcmp(types, kSpecs[i].types) != 0) {
+            g_installing.store(false); log_status(kSpecs[i].selector, MHNetNativeSignatureMismatch); return MHNetNativeSignatureMismatch;
+        }
+    }
+    // Phase 2: save every original, then swap. Runs from the dylib constructor, before the
+    // application creates its GameCenterSupport singleton, so no hooked method runs concurrently.
+    IMP saved[kSpecCount];
+    for (unsigned i = 0; i < kSpecCount; ++i) saved[i] = method_getImplementation(methods[i]);
+    for (unsigned i = 0; i < kSpecCount; ++i) *kSpecs[i].original = saved[i];
+    unsigned set = 0;
+    bool failed = false;
+    for (; set < kSpecCount; ++set) {
+        if (g_fail_install_at >= 0 && static_cast<int>(set) == g_fail_install_at) { failed = true; break; }
+        method_setImplementation(methods[set], kSpecs[set].hook);
+        if (method_getImplementation(methods[set]) != kSpecs[set].hook) { failed = true; ++set; break; }
+    }
+    if (failed) {
+        // Roll back every swapped implementation: no partially installed set.
+        for (unsigned j = 0; j < set; ++j) method_setImplementation(methods[j], saved[j]);
+        g_fail_install_at = -1;
+        g_installing.store(false);
+        log_status("rolled back", MHNetNativeInstallFailed);
+        return MHNetNativeInstallFailed;
+    }
+    for (unsigned c = 0; c < cChannelCount; ++c) mhnet_probe::set_channel_name(c, channel_name(c));
+    g_installed.store(true);
+    const Field f[] = {{"status", MHNetNativeInstalled}, {"hooks", kSpecCount}};
+    mhnet_probe::post("install", f, 2, class_name);
+    os_log(OS_LOG_DEFAULT, "MHNet installed %u hooks on %{public}s", kSpecCount, class_name);
+    return MHNetNativeInstalled;
+}
+
+extern "C" MHNetNativeStatus mhnet_native_initialize(const char* documents) {
+    if (!documents) return MHNetNativeLogUnavailable;
+    const std::string base(documents);
+    mhnet_probe::LogConfig config;
+    const auto opened = mhnet_probe::open_log((base + "/MHNetDiagnostics").c_str(), "mhnet-native", config);
+    if (opened != mhnet_probe::OpenStatus::ok) {
+        // Without diagnostics the experiment cannot be verified: install nothing.
+        os_log(OS_LOG_DEFAULT, "MHNet log unavailable (%{public}s); no hooks installed", mhnet_probe::open_status_name(opened));
+        return MHNetNativeLogUnavailable;
+    }
+    const Field f[] = {{"pid", getpid()}, {"main", mhnet_probe::is_main_thread() ? 1 : 0}};
+    mhnet_probe::post("loaded", f, 2, kVersion);
+    if (!runtime()) {
+        try {
+            g_steady = new SteadyClock();
+            g_runtime.store(new Runtime(base + "/MHNetConfig/mhnet.json", *g_steady), std::memory_order_release);
+        } catch (...) {
+            mhnet_probe::post("runtime", "unavailable; no hooks installed");
+            mhnet_probe::start_writer();
+            return MHNetNativeRuntimeUnavailable;
+        }
+    }
+    const MHNetNativeStatus status = mhnet_native_install("GameCenterSupport");
+    mhnet_probe::start_writer();
+    mhnet_probe::flush_wait(250);
+    return status;
+}
+
+extern "C" void mhnet_native_shutdown(void) {
+    Runtime* r = runtime();
+    if (!r) return;
+    OwnerThread* owner = nullptr;
+    bool first = false;
+    {
+        // Waits for an in-flight owner startup to finish publishing; afterwards no owner can be
+        // created. The Adapter refuses every later hall entry (nothing queued or issued).
+        std::lock_guard<std::mutex> lifecycle(r->lifecycle);
+        first = !r->shut_down.exchange(true);
+        owner = r->owner.load(std::memory_order_acquire);
+        r->adapter.disable_backend();
+    }
+    if (first) mhnet_probe::post("backend.shutdown", "permanent");
+    // Outside the lifecycle lock (it joins the worker). Every caller, including a repeated or
+    // concurrent one, returns only after the worker has stopped (OwnerThread serializes stop()).
+    if (owner) (void)owner->stop();                // Never on the worker.
+    monitor();
+}
+
+extern "C" unsigned mhnet_native_selector_count(void) { return kSpecCount; }
+extern "C" const char* mhnet_native_selector_name(unsigned i) { return i < kSpecCount ? kSpecs[i].selector : nullptr; }
+extern "C" const char* mhnet_native_selector_types(unsigned i) { return i < kSpecCount ? kSpecs[i].types : nullptr; }
+extern "C" const char* mhnet_native_version(void) { return kVersion; }
+
+#ifdef MHNET_NATIVE_TESTING
+bool mhnet_native_test_open_log(const char* directory) {
+    mhnet_probe::LogConfig config;
+    const auto s = mhnet_probe::open_log(directory, "mhnet-native", config);
+    if (s == mhnet_probe::OpenStatus::ok) mhnet_probe::start_writer();
+    return s == mhnet_probe::OpenStatus::ok || s == mhnet_probe::OpenStatus::already_open;
+}
+bool mhnet_native_test_reset_runtime(const MHNetNativeTestEnvironment& e) {
+    static SteadyClock steady;
+    stop_runtime(runtime());                        // Previous runtime: permanently shut down, leaked.
+    auto* r = new Runtime(e.config_path, e.clock ? *e.clock : steady);
+    r->environment = OwnerEnvironment{e.calls, e.interfaces};
+    r->owner_options = e.owner; r->thread_options = e.thread; r->fail_owner_start = e.fail_owner_start;
+    r->before_owner_start = e.before_owner_start;
+    g_runtime.store(r, std::memory_order_release);
+    { std::lock_guard<std::mutex> l(g_monitor_mutex); g_monitor = Monitor{}; }
+    return true;
+}
+Adapter* mhnet_native_test_adapter() { Runtime* r = runtime(); return r ? &r->adapter : nullptr; }
+OwnerThread* mhnet_native_test_owner() { Runtime* r = runtime(); return r ? r->owner.load() : nullptr; }
+void mhnet_native_test_fail_install_at(int index) { g_fail_install_at = index; }
+void mhnet_native_test_monitor() { monitor(); }
+#endif
+
+#ifndef MHNET_NATIVE_NO_CONSTRUCTOR
+namespace {
+// Lifecycle observers run on the posting (main) thread. Background: the game's own cancel
+// wrapper (0x100456BC4, called by -[AppDelegate applicationDidEnterBackground:]) cancels the
+// attempt through the hooks; here the owner is only woken, never stopped or destroyed.
+// Termination: permanent shutdown. Log flushes are bounded (250 ms).
+void observe(NSString* name, void (^action)(void)) {
+    [[NSNotificationCenter defaultCenter] addObserverForName:name object:nil queue:nil usingBlock:^(NSNotification*) {
+        mhnet_probe::post("app.lifecycle", [name UTF8String]);
+        action();
+    }];
+}
+}  // namespace
+
+__attribute__((constructor)) static void mhnet_native_constructor() {
+    @autoreleasepool {
+        NSString* documents = [NSHomeDirectory() stringByAppendingPathComponent:@"Documents"];
+        const MHNetNativeStatus s = mhnet_native_initialize([documents fileSystemRepresentation]);
+        if (s == MHNetNativeLogUnavailable || s == MHNetNativeRuntimeUnavailable) return;
+        observe(@"UIApplicationDidEnterBackgroundNotification", ^{ wake_owner(); monitor(); mhnet_probe::flush_wait(250); });
+        observe(@"UIApplicationWillEnterForegroundNotification", ^{ monitor(); mhnet_probe::flush_async(); });
+        observe(@"UIApplicationWillTerminateNotification", ^{ mhnet_native_shutdown(); mhnet_probe::flush_wait(250); });
+    }
+}
+#endif

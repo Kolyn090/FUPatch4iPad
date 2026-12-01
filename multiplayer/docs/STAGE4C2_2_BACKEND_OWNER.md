@@ -214,7 +214,7 @@ Audit additions: `final_authorization`, `process_lifetime_ownership`, `unaccount
 
 ## 9. Next
 
-Stage 4C.2.3 is not started and needs separate authorization.
+Stage 4C.2.3 is implemented separately: [STAGE4C2_3_NATIVE_INTEGRATION](STAGE4C2_3_NATIVE_INTEGRATION.md).
 
 ## 10. Next (historical)
 

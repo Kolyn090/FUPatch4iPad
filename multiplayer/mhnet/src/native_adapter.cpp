@@ -86,6 +86,8 @@ bool Adapter::take_command(Command& out) {
     return false;
 }
 
+std::uint32_t Adapter::roster_count() const { std::lock_guard<std::mutex> l(state_mutex_); return roster_.count; }
+
 bool Adapter::join_wanted(std::uint64_t generation) {
     const std::uint64_t now = clock_.now_ms();               // Clock read outside the lock.
     std::lock_guard<std::mutex> l(state_mutex_);
@@ -104,6 +106,15 @@ Status Adapter::attach_backend(std::size_t& unretired) {
     return Status::ok;
 }
 void Adapter::detach_backend() { std::lock_guard<std::mutex> l(state_mutex_); backend_attached_ = false; }
+void Adapter::disable_backend() {
+    std::lock_guard<std::mutex> l(state_mutex_);
+    backend_disabled_ = true;
+    if (attempt_ == AttemptState::pending || attempt_ == AttemptState::joined_waiting) {
+        retire_locked(generation_);                         // Queued: withdrawn; taken: leave stays owed.
+        attempt_ = AttemptState::failed; first_flag_ = kFlagFailure; clear_roster_locked();
+    }
+}
+bool Adapter::backend_disabled() const { std::lock_guard<std::mutex> l(state_mutex_); return backend_disabled_; }
 bool Adapter::backend_attached() const { std::lock_guard<std::mutex> l(state_mutex_); return backend_attached_; }
 
 void Adapter::clear_roster_locked() {
@@ -136,6 +147,9 @@ void Adapter::set_match_proc(int proc) {
         end_attempt_locked();                                 // Retire any previous attempt.
         ++generation_; forced_generation_ = 0; cancelled_generation_ = 0;
         if (proc == kProcRestart) { attempt_ = AttemptState::refused; first_flag_ = kFlagFailure; ++stats_.refusals; return; }
+        if (backend_disabled_) {                              // Permanent shutdown: nothing queued.
+            attempt_ = AttemptState::refused; first_flag_ = kFlagFailure; ++stats_.refusals_disabled; return;
+        }
         ++stats_.attempts;
         RoomSelection room{};
         // Only the one explicitly configured custom hall is accepted; rank keys, bit-30

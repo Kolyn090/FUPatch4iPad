@@ -86,7 +86,8 @@ def cmd_patch(args):
                               profile=args.profile,
                               inject_dylib=(os.path.expanduser(args.inject_dylib)
                                             if args.inject_dylib else None),
-                              bundle_id=args.bundle_id, display_name=args.display_name)
+                              bundle_id=args.bundle_id, display_name=args.display_name,
+                              local_network_usage=args.local_network_usage)
     except engine.StepMismatch as exc:
         print('\nFAILED: %s' % exc, file=sys.stderr)
         return 3
@@ -225,6 +226,9 @@ def build_parser():
                    help='optional: set CFBundleIdentifier (default: unchanged)')
     p.add_argument('--display-name', metavar='NAME',
                    help='optional: set CFBundleDisplayName (default: unchanged)')
+    p.add_argument('--local-network-usage', metavar='TEXT',
+                   help='optional, experimental: set NSLocalNetworkUsageDescription '
+                        '(default: unchanged)')
     p.set_defaults(func=cmd_patch)
 
     p = sub.add_parser('macho-check',

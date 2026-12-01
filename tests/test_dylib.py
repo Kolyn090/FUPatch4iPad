@@ -579,6 +579,27 @@ class EngineInjectionTest(unittest.TestCase):
                 self.assertEqual(changed[key], plain[key], key)
         self.assertIsNone(self.patch('plain2.ipa')['identity'])
 
+    def test_local_network_usage_opt_in(self):
+        # Stage 4C.2.3: only the explicit option adds the key; nothing else changes.
+        self.patch('plain.ipa')
+        plain = plistlib.loads(self.read('plain.ipa', 'Payload/MH Unite.app/Info.plist'))
+        self.assertNotIn('NSLocalNetworkUsageDescription', plain)
+        text = 'MHFU MHNet connects to a PRO server on your local network.'
+        report = self.patch('net.ipa', inject_dylib=self.lib_path, bundle_id='test.mhfu.local.mhnet',
+                            display_name='MHFU MHNet', local_network_usage=text)
+        self.assertEqual(report['identity'], {'CFBundleIdentifier': 'test.mhfu.local.mhnet',
+                                              'CFBundleDisplayName': 'MHFU MHNet',
+                                              'NSLocalNetworkUsageDescription': text})
+        changed = plistlib.loads(self.read('net.ipa', 'Payload/MH Unite.app/Info.plist'))
+        self.assertEqual(changed['NSLocalNetworkUsageDescription'], text)
+        self.assertEqual(set(changed) - set(plain), {'CFBundleDisplayName', 'NSLocalNetworkUsageDescription'})
+        for key in plain:
+            if key != 'CFBundleIdentifier':
+                self.assertEqual(changed[key], plain[key], key)
+        for bad in ('', ' lead', 'x' * 201, 'line\nbreak', 'caf\u00e9'):
+            with self.subTest(bad=bad):
+                self.assert_rejected('invalid local network', local_network_usage=bad)
+
     def test_invalid_identity_rejected_without_output(self):
         for kw in ({'bundle_id': 'bad id'}, {'bundle_id': 'nodot'}, {'bundle_id': 'a.b\n'},
                    {'bundle_id': 'a..b'}, {'display_name': ''}, {'display_name': 'x' * 31},

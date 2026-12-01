@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "server": "<PRO-SERVER-LAN-IPV4>",
+  "port": 27312,
+  "local": "<THIS-IPAD-LAN-IPV4>",
+  "peers": ["<ALLOWED-PEER-LAN-IPV4>"],
+  "mac": "<LOCALLY-ADMINISTERED-MAC, e.g. 02:xx:xx:xx:xx:xx>",
+  "nickname": "<ASCII-NICKNAME>",
+  "halls": { "24000": "MHP2Q000" }
+}

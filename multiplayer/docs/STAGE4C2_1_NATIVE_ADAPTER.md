@@ -52,7 +52,9 @@
 - `undecided` becomes `mhnet` with a valid configuration, or `pass_through` otherwise.
 - **The configuration is loaded once** under a dedicated initialization mutex, never under the state mutex.
 - A concurrent `authenticatePlayer` waits for that decision and returns.
-- `forward_to_original()` returns the original behaviour *before* the first `authenticatePlayer`. A call that arrives *while* the load is in flight waits for the decision, so there is no temporary pass-through.
+- `forward_to_original()` returns the original behaviour *before* the first `authenticatePlayer`. A call that observes the load in progress (`resolving_`) waits for the decision; a call that races ahead of that flag forwards as if it preceded the decision (see the note below and [4C.2.3 §10](STAGE4C2_3_NATIVE_INTEGRATION.md#10-independent-audit-closeout)).
+
+**Pre-decision forwarding window (independent audit F-1, documentation correction).** `forward_to_original()` waits only when it observes `resolving_ == true`. A call can still forward to the original concurrently with the first `authenticatePlayer`, in two cases: when it runs after that call took `init_mutex_` but before it set `resolving_`, or between its own `mode()` and `resolving_` reads. Such a call is linearized *before* the decision, which the contract allows: before the decision, behaviour is original. The guarantee is therefore: a call that observes the load in progress waits; no call forwards after the mode is published as MHNet; and the decision itself is single-flight. The earlier wording ("a call that arrives while the load is in flight waits … no temporary pass-through") overstated this.
 - A loader exception counts as `io_error`, which means pass-through.
 - The decision never changes.
 

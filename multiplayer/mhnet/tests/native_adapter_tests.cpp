@@ -570,10 +570,34 @@ void backend_attachment() {
       a->match_end(); confirm_leaves(*a); CHECK(a->outstanding() == 0); }
 }
 
+void permanent_disable() {
+    // Stage 4C.2.3 audit B: after permanent shutdown no hall entry is queued or issued.
+    FakeClock clock; FakeConfig cfg;
+    { auto a = mhnet_adapter(cfg, clock); clock.now = 1000;
+      enter(*a, 24000); const auto g1 = a->generation(); CHECK(drain(*a).size() == 1);     // Taken.
+      a->disable_backend();
+      CHECK(a->backend_disabled() && a->is_first_match_making() == kFlagFailure && a->attempt_state() == AttemptState::failed);
+      auto c = drain(*a); CHECK(c.size() == 1 && c[0].kind == CommandKind::leave && c[0].generation == g1);   // Still owed.
+      CHECK(a->outstanding() == 1);
+      for (int i = 0; i < 3; ++i) {
+          enter(*a, 24000); CHECK(a->is_first_match_making() == kFlagFailure && a->attempt_state() == AttemptState::refused);
+          a->set_match_proc(kProcRestart); CHECK(a->is_first_match_making() == kFlagFailure);
+      }
+      CHECK(drain(*a).empty() && a->outstanding() == 1 && a->stats().refusals_disabled == 3 && a->generation() == g1 + 6);
+      CHECK(a->deliver(result(ResultKind::closed, g1)) == Status::ok && a->outstanding() == 0);
+      a->disable_backend(); CHECK(a->backend_disabled() && drain(*a).empty());                // Repeated: no effect.
+      CHECK(a->update() == kUpdateOk || a->update() == kUpdateOffline); }
+    { auto a = mhnet_adapter(cfg, clock); clock.now = 1000;
+      enter(*a, 24000); a->disable_backend();                                                 // Queued: withdrawn.
+      CHECK(drain(*a).empty() && a->outstanding() == 0 && a->stats().joins_withdrawn == 1); }
+    { FakeConfig off; off.status = ConfigStatus::missing; Adapter a(off, clock); a.authenticate_player();
+      a.disable_backend(); a.set_match_proc(kProcStart); CHECK(drain(a).empty() && a.stats().refusals_disabled == 0); }
+}
+
 void suite() {
     mode_selection(); single_flight_initialization(); hall_mapping(); success_requires_remote_peer(); roster_integrity();
     native_roster_contract(); deadline_boundaries(); terminal_results(); guaranteed_cleanup(); forced_notification_scope();
-    cancellation_everywhere(); reset_flag_semantics(); repeated_cycles(); unsupported_transport(); clock_outside_lock(); deadline_at_extraction(); join_revalidation(); backend_attachment(); concurrency();
+    cancellation_everywhere(); reset_flag_semantics(); repeated_cycles(); unsupported_transport(); clock_outside_lock(); deadline_at_extraction(); join_revalidation(); backend_attachment(); permanent_disable(); concurrency();
 }
 }
 int main() { return test::run("native_adapter", suite); }
