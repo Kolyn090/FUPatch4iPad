@@ -470,6 +470,21 @@ LobbyResult inspect_lobby_route(const LobbyContext& context, LobbyInput input, L
     return {Status::ok, input.size, route.records};
 }
 
+Status preflight_outbound_lobby_route(const LobbyContext& context, const MacAddress& outer_destination,
+                                      LobbyInput input, LobbyRoute& route) noexcept {
+    const auto routed = inspect_lobby_route(context, input, route);
+    if (routed.status != Status::ok) return routed.status;
+    if (route.conflicting_unicast || (route.broadcast != 0 && route.unicast != 0)) return Status::invalid_endpoint;
+    if (outer_destination != kBroadcastMac && route.unicast != 0) {
+        // A unicast request must match its records' destination; a broadcast request may carry one
+        // unicast destination (PSP-style targeted inner broadcast; receivers filter).
+        NativePeerAlias outer{};
+        if (encode_unicast(outer_destination, outer) != Status::ok) return Status::invalid_mac;
+        if (!std::equal(outer.begin(), outer.end(), route.destination.begin())) return Status::invalid_endpoint;
+    }
+    return Status::ok;
+}
+
 LobbyResult translate_lobby_datagram(const PeerRegistry& registry, const LobbyContext& context,
                                      LobbyInput input, LobbyBytes& out) noexcept {
     try {

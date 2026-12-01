@@ -139,6 +139,35 @@ void file_loading() {
     std::remove(path.c_str()); rmdir(dir);
 }
 
-void suite() { valid(); descriptor_formula(); hall_rules(); field_rules(); syntax_and_bounds(); file_loading(); }
+// Stage 4C.3B optional lobby UDP fields. Absent: 4C.2 behaviour (disabled, no capture). An
+// invalid value refuses the whole configuration (pass-through), so it can never enable UDP.
+void lobby_fields() {
+    NativeConfig c; CHECK(parse_native_config(kValid, c) == ConfigStatus::ok);
+    CHECK(c.lobby_udp == LobbyUdpMode::disabled && !c.lobby_capture);
+    const std::string at = "\"schema\": 1,";
+    struct { const char* text; LobbyUdpMode mode; } ok[] = {{"\"disabled\"", LobbyUdpMode::disabled}, {"\"dry_run\"", LobbyUdpMode::dry_run},
+                                                         {"\"receive_only\"", LobbyUdpMode::receive_only}, {"\"bidirectional\"", LobbyUdpMode::bidirectional}};
+    for (const auto& v : ok) {
+        NativeConfig x; CHECK(parse_native_config(with(at, at + " \"lobby_udp\": " + v.text + ","), x) == ConfigStatus::ok && x.lobby_udp == v.mode);
+    }
+    for (const char* bad : {"\"DRY_RUN\"", "\"dry-run\"", "\"\"", "\"on\"", "\"dry_run \"", "\"send\""})
+        CHECK(parse(with(at, at + " \"lobby_udp\": " + bad + ",")) == ConfigStatus::invalid_lobby_udp);
+    for (const char* bad : {"1", "true", "null", "[\"dry_run\"]"}) {
+        const auto st = parse(with(at, at + " \"lobby_udp\": " + bad + ","));
+        CHECK(st == ConfigStatus::wrong_type || st == ConfigStatus::malformed);
+    }
+    CHECK(parse(with(at, at + " \"lobby_udp\": \"dry_run\", \"lobby_udp\": \"disabled\",")) == ConfigStatus::duplicate_key);
+    NativeConfig x;
+    CHECK(parse_native_config(with(at, at + " \"lobby_capture\": true,"), x) == ConfigStatus::ok && x.lobby_capture && x.lobby_udp == LobbyUdpMode::disabled);
+    CHECK(parse_native_config(with(at, at + " \"lobby_capture\": false,"), x) == ConfigStatus::ok && !x.lobby_capture);
+    for (const char* bad : {"1", "\"true\"", "null"}) {
+        const auto st = parse(with(at, at + " \"lobby_capture\": " + bad + ","));
+        CHECK(st == ConfigStatus::wrong_type || st == ConfigStatus::malformed);
+    }
+    CHECK(std::string(lobby_udp_mode_name(LobbyUdpMode::dry_run)) == "dry_run");
+    CHECK(std::string(config_status_name(ConfigStatus::invalid_lobby_udp)) == "invalid_lobby_udp");
+}
+
+void suite() { lobby_fields(); valid(); descriptor_formula(); hall_rules(); field_rules(); syntax_and_bounds(); file_loading(); }
 }
 int main() { return test::run("native_config", suite); }

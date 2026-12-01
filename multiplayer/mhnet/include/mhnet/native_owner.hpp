@@ -23,6 +23,7 @@
 //  * OwnerThread owns a BackendOwner and one worker thread with bounded start, wakeup and stop.
 #include "mhnet/control_socket.hpp"
 #include "mhnet/native_adapter.hpp"
+#include "mhnet/native_lobby.hpp"
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
@@ -44,9 +45,31 @@ enum class OwnerPhase : std::uint8_t {
 };
 
 // Borrowed OS seams; both must outlive the owner. nullptr selects the POSIX implementation.
+// Stage 4C.3B: one dry-run translation of an outbound native lobby datagram (owner thread). The
+// byte views are valid only during the call. Values only for logging; bytes for opt-in capture.
+struct LobbyTranslation {
+    std::uint64_t generation{}, sequence{};
+    bool broadcast{};
+    std::uint16_t key{};                     // First record key (0 if unknown).
+    std::size_t records{};                   // From the codec layout check (0 on failure).
+    Status status{Status::ok};               // Codec / Session result.
+    const std::uint8_t* native{}; std::size_t native_size{};
+    const std::uint8_t* psp{}; std::size_t psp_size{};
+};
+class LobbyTap {
+public:
+    virtual ~LobbyTap() = default;
+    virtual void outbound(const LobbyTranslation& translation) noexcept = 0;
+};
+
 struct OwnerEnvironment {
     ControlSocketSyscalls* calls{};
     LocalInterfaceSource* interfaces{};
+    // Stage 4C.3B lobby dry run (borrowed; must outlive the owner). Used only when the adapter's
+    // configuration selects LobbyUdpMode::dry_run; otherwise ignored (4C.2 behaviour).
+    OutboundLobbyQueue* lobby_outbound{};
+    InboundLobbyQueue* lobby_inbound{};
+    LobbyTap* lobby_tap{};
 };
 struct OwnerOptions {
     std::uint64_t departure_grace_ms{500};   // Joined session: keep processing before DISCONNECT (0..5000).
@@ -56,6 +79,7 @@ struct OwnerOptions {
     TransportTime connect_timeout_ms{5000};  // ControlSocket TCP connect/verify deadline.
     std::size_t work_per_step{8};            // ControlSocket bounded actions per step (1..32).
     ProControlOptions control{};             // PRO login/join/write/heartbeat timeouts.
+    std::size_t lobby_per_step{16};          // 1..64 outbound lobby datagrams processed per step.
 };
 // Stage 4C.2.4A diagnostics: the operation that made a join fail before it was started. The
 // errno is the one captured by that operation itself (ControlSocket trace entry), never a later
@@ -87,6 +111,9 @@ struct OwnerStats {
     std::uint64_t deliver_ok{}, deliver_stale{}, deliver_rejected{}, late_results_suppressed{};
     std::uint64_t rejected_peers{};          // Sum of LAN peer refusals over all sessions.
     std::uint64_t start_failure_records{};   // Failed startup attempts recorded (create + start + configuration).
+    // Stage 4C.3B lobby dry run (owner side).
+    std::uint64_t lobby_dequeued{}, lobby_translated{}, lobby_rejected{}, lobby_stale_generation{};
+    std::uint64_t lobby_stale_peer{}, lobby_not_joined{}, lobby_flushed{};
     StartFailure last_start_failure{};       // The most recent one.
 };
 struct OwnerView {
@@ -97,6 +124,8 @@ struct OwnerView {
     std::size_t inherited_unretired{};       // Handed-out slots present when this owner attached.
     std::uint64_t unknown_generation{};      // Last leave for a generation this owner never held.
     bool socket_present{}, leave_requested{}, joined{};
+    bool lobby_dry_run{};                    // The active session translates outbound lobby datagrams.
+    bool udp_data_plane{};                   // A PDP data plane exists (always false in 4C.3B).
     ControlSocketView socket{};              // Current (or retained uncertain) ControlSocket.
     SessionHealth health{};
 };
@@ -123,6 +152,7 @@ private:
         std::uint64_t generation{};
         bool login_issued{}, login_done{}, join_issued{}, joined{}, leave_requested{}, leave_issued{};
         std::uint64_t leave_started{};
+        bool lobby_dry_run{};
     };
     BackendOwner(Adapter& adapter, Clock& clock, const OwnerEnvironment& environment, const OwnerOptions& options) noexcept;
     std::uint64_t now() noexcept;
@@ -143,6 +173,9 @@ private:
 
     Adapter& adapter_; Clock& clock_;
     ControlSocketSyscalls& calls_; LocalInterfaceSource* interfaces_;
+    OutboundLobbyQueue* lobby_outbound_; InboundLobbyQueue* lobby_inbound_; LobbyTap* lobby_tap_;
+    void process_lobby() noexcept;
+    void flush_lobby() noexcept;
     OwnerOptions options_;
     std::unique_ptr<ControlSocket> socket_;
     std::optional<Pending> pending_;

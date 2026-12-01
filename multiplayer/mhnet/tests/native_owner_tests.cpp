@@ -3,6 +3,7 @@
 // PRO server behind ControlSocketSyscalls (no real sockets) and an injected interface list.
 // Time is an injected clock, except the OwnerThread cadence in the threaded tests.
 #include "mhnet/native_owner.hpp"
+#include "mhnet/native_lobby.hpp"
 #include "test_support.hpp"
 
 #include <algorithm>
@@ -23,6 +24,7 @@ namespace {
 const Ipv4Address kLocal{192,168,1,20};
 const TransportEndpoint kServer{{192,168,1,10}, 27312};
 const Ipv4Address kStranger{192,168,1,99};     // Valid LAN address outside the allowlist.
+const MacAddress kStrangerMac{2,0x4d,0x48,0,0,0x77};   // Never a session member.
 
 class FakeClock final : public Clock {
 public:
@@ -635,6 +637,228 @@ void owner_shutdown() {
       CHECK(r.pro.live() == 0 && r.adapter->outstanding() == 0 && r.adapter->update() == kUpdateForcedDisconnect); }
 }
 
+// ---------------------------------------------------------------- Stage 4C.3B lobby dry run
+// Native lobby datagram (BE32 sequence + one 30-byte native record, no body) for `key`, family,
+// kind, addressed to `mac` (unicast alias) or to the broadcast alias.
+std::vector<std::uint8_t> native_lobby(std::uint16_t key, std::uint8_t family, std::uint8_t kind, const MacAddress& mac, bool broadcast) {
+    std::vector<std::uint8_t> d(4 + 30, 0);
+    d[0] = 0x12; d[1] = 0x34; d[2] = 0x56; d[3] = 0x78;
+    std::uint8_t* h = d.data() + 4;
+    h[0] = family; h[1] = kind; h[2] = static_cast<std::uint8_t>(key >> 8); h[3] = static_cast<std::uint8_t>(key);
+    h[6] = 0x92; h[7] = 0x34; h[8] = 0x8a; h[9] = 0xfe;
+    NativePeerAlias alias{};
+    CHECK((broadcast ? encode_broadcast(kBroadcastMac, alias) : encode_unicast(mac, alias)) == Status::ok);
+    std::copy(alias.begin(), alias.end(), h + 10);
+    h[26] = 0xe7; h[27] = 0xaa; h[28] = 0xff; h[29] = 0xff;
+    return d;
+}
+// Multi-record variant (Stage 4C.3B.1 review M1): BE32 sequence + one 30-byte record per
+// destination alias, in order.
+std::vector<std::uint8_t> native_lobby_records(std::uint16_t key, std::uint8_t family, std::uint8_t kind,
+                                                const std::vector<NativePeerAlias>& destinations) {
+    std::vector<std::uint8_t> d{0x12, 0x34, 0x56, 0x78};
+    for (const auto& dest : destinations) {
+        std::uint8_t h[30] = {};
+        h[0] = family; h[1] = kind; h[2] = static_cast<std::uint8_t>(key >> 8); h[3] = static_cast<std::uint8_t>(key);
+        h[6] = 0x92; h[7] = 0x34; h[8] = 0x8a; h[9] = 0xfe;
+        std::copy(dest.begin(), dest.end(), h + 10);
+        h[26] = 0xe7; h[27] = 0xaa; h[28] = 0xff; h[29] = 0xff;
+        d.insert(d.end(), h, h + 30);
+    }
+    return d;
+}
+struct TapRecord { Status status; std::uint16_t key; std::size_t records, native_size, psp_size; bool broadcast; std::vector<std::uint8_t> psp; };
+class RecordingTap final : public LobbyTap {
+public:
+    std::vector<TapRecord> seen;
+    void outbound(const LobbyTranslation& t) noexcept override {
+        seen.push_back({t.status, t.key, t.records, t.native_size, t.psp_size, t.broadcast,
+                        std::vector<std::uint8_t>(t.psp, t.psp + t.psp_size)});
+    }
+};
+struct LobbyRig {
+    FakeClock clock; FakeConfig cfg; FakePro pro; Interfaces ifs;
+    OutboundLobbyQueue out{8}; InboundLobbyQueue in{8}; RecordingTap tap;
+    std::unique_ptr<Adapter> adapter; std::unique_ptr<BackendOwner> owner;
+    explicit LobbyRig(LobbyUdpMode mode, bool with_queues = true, OwnerOptions o = {}) {
+        cfg.value.lobby_udp = mode;
+        adapter = std::make_unique<Adapter>(cfg, clock); adapter->authenticate_player(); CHECK(adapter->mode() == BackendMode::mhnet);
+        OwnerEnvironment e{&pro, &ifs};
+        if (with_queues) { e.lobby_outbound = &out; e.lobby_inbound = &in; e.lobby_tap = &tap; }
+        CHECK(BackendOwner::create(*adapter, clock, e, o, owner) == Status::ok);
+    }
+    ~LobbyRig() { owner.reset(); }
+    template <typename P> void until(P pred, int max = 64, std::uint64_t tick_ms = 0) {
+        for (int i = 0; i < max && !pred(); ++i) { clock.now += tick_ms; owner->step(); }
+        CHECK(pred());
+    }
+    void join(std::vector<PeerConfig> members = {remote(2)}) {
+        pro.members = std::move(members); enter(*adapter);
+        until([&] { return owner->view().phase == OwnerPhase::joined && adapter->matching_flg(); });
+    }
+    void idle() { owner->step(); until([&] { return owner->view().phase == OwnerPhase::idle && owner->view().pending_generation == 0; }, 64, 25); }
+    OutboundLobbyQueue::Push push(const PeerTicket& t, const std::vector<std::uint8_t>& d) { return out.push(t, d.data(), d.size(), clock.now); }
+};
+
+void lobby_dry_run_translation() {
+    LobbyRig r(LobbyUdpMode::dry_run);
+    CHECK(!r.owner->view().lobby_dry_run && !r.owner->view().udp_data_plane);
+    r.join({remote(2), remote(3)});
+    const auto v = r.owner->view();
+    CHECK(v.lobby_dry_run && !v.udp_data_plane);                          // Dry run: never a PDP data plane.
+    PeerTicket t2, bc;
+    CHECK(r.adapter->resolve_peer(remote(2).mac, t2) && r.adapter->broadcast_ticket(bc));
+    // Supported unicast and broadcast datagrams are translated to the PSP layout (30 -> 20-byte header).
+    const auto uni = native_lobby(0x6003, 2, 0x10, remote(2).mac, false);
+    const auto all = native_lobby(0x6003, 2, 0x10, kBroadcastMac, true);
+    CHECK(r.push(t2, uni) == OutboundLobbyQueue::Push::ok && r.push(bc, all) == OutboundLobbyQueue::Push::ok);
+    // Unsupported family (guild card 0x6403), malformed (truncated record), unknown destination in the record.
+    CHECK(r.push(t2, native_lobby(0x6403, 1, 0x10, remote(2).mac, false)) == OutboundLobbyQueue::Push::ok);
+    CHECK(r.push(t2, std::vector<std::uint8_t>(uni.begin(), uni.begin() + 20)) == OutboundLobbyQueue::Push::ok);
+    CHECK(r.push(t2, native_lobby(0x6003, 2, 0x10, kStrangerMac, false)) == OutboundLobbyQueue::Push::ok);
+    const auto opened = r.pro.opened();
+    r.owner->step(); r.owner->step();
+    const auto s = r.owner->stats();
+    CHECK(s.lobby_dequeued == 5 && s.lobby_translated == 2 && s.lobby_rejected == 3);
+    CHECK(s.lobby_stale_generation == 0 && s.lobby_stale_peer == 0);
+    CHECK(r.tap.seen.size() == 5);
+    const auto& a = r.tap.seen[0];
+    CHECK(a.status == Status::ok && a.key == 0x6003 && a.records == 1 && a.native_size == 34 && a.psp_size == 24 && !a.broadcast);
+    const MacAddress mac2 = remote(2).mac;
+    CHECK(std::equal(mac2.begin(), mac2.end(), a.psp.begin() + 4 + 10));                      // PSP destination = remote MAC.
+    CHECK(a.psp[0] == 0x12 && a.psp[3] == 0x78);                                              // Sequence preserved.
+    CHECK(r.tap.seen[1].status == Status::ok && r.tap.seen[1].broadcast);
+    CHECK(std::all_of(r.tap.seen[1].psp.begin() + 14, r.tap.seen[1].psp.begin() + 20, [](std::uint8_t b) { return b == 0xff; }));
+    for (std::size_t i = 2; i < 5; ++i) CHECK(r.tap.seen[i].status != Status::ok && r.tap.seen[i].psp_size == 0);
+    CHECK(r.tap.seen[2].key == 0x6403);
+    // Nothing was sent on the PRO connection or opened for it; the session is untouched.
+    CHECK(r.pro.opened() == opened && r.owner->view().phase == OwnerPhase::joined && r.adapter->matching_flg());
+    CHECK(r.owner->stats().protocol_errors == 0);
+    // Departed peer: its queued datagram is stale (re-admission incarnations: native_lobby tests).
+    CHECK(r.push(t2, uni) == OutboundLobbyQueue::Push::ok);
+    r.pro.push(disconnect_wire(remote(2).ipv4));
+    r.owner->step(); r.owner->step();
+    CHECK(r.owner->stats().lobby_stale_peer == 1 && r.owner->stats().lobby_translated == 2);
+    // Leaving: entries left in the queue are flushed when the session ends, never translated.
+    CHECK(r.push(bc, all) == OutboundLobbyQueue::Push::ok);
+    const auto translated = r.owner->stats().lobby_translated;
+    const auto stale_peer = r.owner->stats().lobby_stale_peer;
+    cancel_wrapper(*r.adapter);
+    r.idle();
+    // Exact (4C.3B.1 L5): the cancel retires the attempt at once, so the entry is popped during
+    // the departure grace and fails the ticket check (stale_peer), never translation; the queue
+    // then drains by flush. Deterministic under the rig's manual stepping.
+    CHECK(r.owner->stats().lobby_translated == translated && r.owner->stats().lobby_stale_peer == stale_peer + 1);
+    CHECK(r.out.stats().depth == 0 && r.owner->stats().lobby_dequeued + r.out.stats().flushed == r.out.stats().pushed);
+    CHECK(!r.owner->view().lobby_dry_run);
+    // Pre-existing 4C.2 rule: the same MAC re-advertised within one generation (registry
+    // retiring_identity) ends the session fail-closed; queued lobby datagrams are flushed with it.
+    r.join({remote(2), remote(3)});
+    PeerTicket r2; CHECK(r.adapter->resolve_peer(remote(2).mac, r2) && r.adapter->broadcast_ticket(bc));
+    r.pro.push(disconnect_wire(remote(2).ipv4)); r.owner->step(); r.owner->step();
+    CHECK(r.adapter->matching_flg() && !r.adapter->ticket_valid(r2));
+    CHECK(r.push(bc, all) == OutboundLobbyQueue::Push::ok && r.push(r2, uni) == OutboundLobbyQueue::Push::ok);
+    const auto dequeued = r.owner->stats().lobby_dequeued;
+    r.pro.push(connect_wire(remote(2)));
+    r.until([&] { return r.owner->view().phase == OwnerPhase::idle; }, 64, 25);
+    CHECK(!r.adapter->matching_flg() && !r.adapter->ticket_valid(bc) && r.out.stats().depth == 0);
+    // Exact (4C.3B.1 L5): the re-advertisement event is drained before process_lobby, so both
+    // queued entries are popped while the session is already gone: the broadcast entry fails
+    // translation (rejected) and the re-admitted peer's old-incarnation ticket is stale.
+    // Deterministic under the rig's manual stepping: nothing translated, nothing left to flush.
+    CHECK(r.owner->stats().lobby_dequeued == dequeued + 2);
+    CHECK(r.owner->stats().lobby_translated == translated);
+    CHECK(r.owner->stats().lobby_stale_peer == stale_peer + 2);
+    cancel_wrapper(*r.adapter); r.idle();
+    // Next generation: a ticket from the previous one is stale.
+    r.join({remote(2)});
+    CHECK(r.push(bc, all) == OutboundLobbyQueue::Push::ok);
+    const auto stale_before = r.owner->stats().lobby_stale_generation;
+    r.owner->step();
+    CHECK(r.owner->stats().lobby_stale_generation == stale_before + 1);
+    // Owner shutdown flushes the queues.
+    CHECK(r.push(bc, all) == OutboundLobbyQueue::Push::ok);
+    { std::uint8_t one = 1; CHECK(r.in.push(bc, kLobbyPort, false, &one, 1) == InboundLobbyQueue::Push::ok); }
+    r.owner->shutdown();
+    CHECK(r.out.stats().depth == 0 && r.in.stats().depth == 0);
+}
+
+// Stage 4C.3B.1 (review M1): the dry-run owner applies PdpBridge::submit_lobby's routing
+// preflight, so datagrams with an outer/record destination mismatch, conflicting unicast
+// destinations or mixed broadcast/unicast records are counted as rejected, never translated.
+// The translated counters therefore cannot include packets the bridge would refuse.
+void lobby_routing_preflight() {
+    LobbyRig r(LobbyUdpMode::dry_run); r.join({remote(2)});
+    PeerTicket t2; CHECK(r.adapter->resolve_peer(remote(2).mac, t2));
+    PeerTicket bc; CHECK(r.adapter->broadcast_ticket(bc));
+    NativePeerAlias a2{}, a3{}, ab{};
+    CHECK(encode_unicast(remote(2).mac, a2) == Status::ok);
+    CHECK(encode_unicast(remote(3).mac, a3) == Status::ok);
+    CHECK(encode_broadcast(kBroadcastMac, ab) == Status::ok);
+    const auto uni = native_lobby(0x6003, 2, 0x10, remote(2).mac, false);
+    const auto all = native_lobby(0x6003, 2, 0x10, remote(2).mac, true);
+    const auto mismatch = native_lobby_records(0x6003, 2, 0x10, {a3});          // Outer t2, record: remote(3).
+    const auto conflict = native_lobby_records(0x6003, 2, 0x10, {a2, a3});      // Two different unicast destinations.
+    const auto mixed = native_lobby_records(0x6003, 2, 0x10, {ab, a2});         // Broadcast and unicast records.
+    CHECK(r.push(t2, uni) == OutboundLobbyQueue::Push::ok);                      // Valid unicast.
+    CHECK(r.push(bc, all) == OutboundLobbyQueue::Push::ok);                     // Valid broadcast.
+    CHECK(r.push(t2, mismatch) == OutboundLobbyQueue::Push::ok);
+    CHECK(r.push(t2, conflict) == OutboundLobbyQueue::Push::ok);
+    CHECK(r.push(bc, mixed) == OutboundLobbyQueue::Push::ok);
+    r.owner->step();
+    const auto s = r.owner->stats();
+    CHECK(s.lobby_dequeued == 5 && s.lobby_translated == 2 && s.lobby_rejected == 3);
+    CHECK(s.lobby_stale_generation == 0 && s.lobby_stale_peer == 0);
+    CHECK(r.tap.seen.size() == 5);
+    CHECK(r.tap.seen[0].status == Status::ok && r.tap.seen[1].status == Status::ok);
+    CHECK(r.tap.seen[2].status == Status::invalid_endpoint && r.tap.seen[2].psp_size == 0);
+    CHECK(r.tap.seen[3].status == Status::invalid_endpoint && r.tap.seen[3].psp_size == 0);
+    CHECK(r.tap.seen[4].status == Status::invalid_endpoint && r.tap.seen[4].psp_size == 0);
+    // No PRO side effect and the session is untouched by the rejections.
+    CHECK(r.pro.opened() == 1 && r.owner->view().phase == OwnerPhase::joined && r.adapter->matching_flg());
+    CHECK(r.owner->stats().protocol_errors == 0);
+    cancel_wrapper(*r.adapter); r.idle();
+}
+
+void lobby_disabled_preserves_4c2() {
+    // Configuration without the field (disabled): no dry run even with queues wired; anything
+    // queued is flushed, never translated; the join behaves as in 4C.2.
+    for (auto mode : {LobbyUdpMode::disabled, LobbyUdpMode::receive_only, LobbyUdpMode::bidirectional}) {
+        LobbyRig r(mode);
+        r.join({remote(2)});
+        CHECK(!r.owner->view().lobby_dry_run && !r.owner->view().udp_data_plane);
+        PeerTicket bc; CHECK(r.adapter->broadcast_ticket(bc));
+        CHECK(r.push(bc, native_lobby(0x6003, 2, 0x10, kBroadcastMac, true)) == OutboundLobbyQueue::Push::ok);
+        r.owner->step();
+        const auto s = r.owner->stats();
+        CHECK(s.lobby_dequeued == 0 && s.lobby_translated == 0 && s.lobby_flushed == 1 && r.tap.seen.empty());
+        CHECK(r.adapter->is_first_match_making() == kFlagSuccess && s.joined_sent == 1);
+        cancel_wrapper(*r.adapter); r.idle();
+        CHECK(r.owner->stats().graceful_leaves == 1 && r.pro.live() == 0);
+    }
+    // dry_run requested but no queue wired (the native layer could not create one): no dry run.
+    LobbyRig r(LobbyUdpMode::dry_run, false);
+    r.join({remote(2)});
+    CHECK(!r.owner->view().lobby_dry_run && r.owner->stats().lobby_dequeued == 0);
+    // Option bounds.
+    FakeClock clock; FakeConfig cfg; Adapter a(cfg, clock); a.authenticate_player();
+    std::unique_ptr<BackendOwner> o;
+    for (std::size_t bad : {std::size_t{0}, std::size_t{65}}) { OwnerOptions x; x.lobby_per_step = bad; CHECK(BackendOwner::create(a, clock, {}, x, o) == Status::invalid_argument && !o); }
+}
+
+void lobby_per_step_bound() {
+    OwnerOptions o; o.lobby_per_step = 2;
+    LobbyRig r(LobbyUdpMode::dry_run, true, o);
+    r.join({remote(2)});
+    PeerTicket bc; CHECK(r.adapter->broadcast_ticket(bc));
+    const auto all = native_lobby(0x6003, 2, 0x10, kBroadcastMac, true);
+    for (int i = 0; i < 5; ++i) CHECK(r.push(bc, all) == OutboundLobbyQueue::Push::ok);
+    r.owner->step();
+    CHECK(r.owner->stats().lobby_dequeued == 2 && r.out.stats().depth == 3);
+    r.owner->step(); r.owner->step();
+    CHECK(r.owner->stats().lobby_translated == 5 && r.out.stats().depth == 0);
+}
+
 // ---------------------------------------------------------------- threaded
 class SteadyClock final : public Clock {
 public:
@@ -743,6 +967,10 @@ void suite() {
     start_failure_diagnostics();
     repeated_cycles_and_accounting();
     owner_shutdown();
+    lobby_dry_run_translation();
+    lobby_routing_preflight();
+    lobby_disabled_preserves_4c2();
+    lobby_per_step_bound();
     thread_lifecycle();
     concurrent_operations_and_shutdown();
 }

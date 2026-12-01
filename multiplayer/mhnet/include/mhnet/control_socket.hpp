@@ -102,6 +102,11 @@ public:
     // Only for an owner created with an explicit data io: the Session that owned PDP driver binds
     // to (same lifetime as this owner). nullptr in the default fail-closed mode.
     Session* data_plane_session() noexcept { return external_data_ ? session_.get() : nullptr; }
+    bool has_data_plane() const noexcept { return external_data_; }
+    // Stage 4C.3B dry run (no data plane needed): Session::translate_outbound_lobby.
+    Status translate_outbound_lobby(const MacAddress& destination, LobbyInput native_datagram, LobbyBytes& out) noexcept {
+        return session_->translate_outbound_lobby(destination, native_datagram, out);
+    }
 private:
     class ClosedDataIo final : public SimulatedTransportIo {
         Status create(SimResourceKind, SimResource&) noexcept override { return Status::unsupported_profile; }

@@ -287,6 +287,47 @@ void clocks_and_allocation() {
         CHECK(changes==1 && results==1);s.reset();io.all_closed();
     }
 }
-void suite(){initialization();progression_and_gates();membership_conflicts_and_removal();codec_and_synthetic_boundaries();lifecycle_and_backpressure();clocks_and_allocation();}
+// Stage 4C.3B.1 (review M1): Session::translate_outbound_lobby applies the same routing
+// preflight as PdpBridge::submit_lobby, so a datagram the bridge would refuse at preflight is
+// rejected here too and can never be counted as translated by the dry-run owner.
+void outbound_lobby_route_preflight() {
+    test::FakeTransport io; auto s=make(io); auto c=logged(*s); joined(*s,c,1);
+    const MacAddress peer2=peer(2).mac, peer3=peer(3).mac, non_unicast{1,0,0,0,0,0};
+    NativePeerAlias a2{},a3{},ab{};
+    CHECK(encode_unicast(peer2,a2)==Status::ok); CHECK(encode_unicast(peer3,a3)==Status::ok);
+    CHECK(encode_broadcast(kBroadcastMac,ab)==Status::ok);
+    auto native_record=[&](const NativePeerAlias& dest){
+        TransportBytes b(30,0); b[0]=2; b[1]=0x10; b[2]=0x60; b[3]=0x03;
+        std::copy(dest.begin(),dest.end(),b.begin()+10); b[28]=255; b[29]=255; return b;
+    };
+    auto native_datagram=[&](std::initializer_list<const NativePeerAlias*> dests){
+        TransportBytes d{0x12,0x34,0x56,0x78};
+        for (const auto* dest:dests){ const auto r=native_record(*dest); d.insert(d.end(),r.begin(),r.end()); }
+        return d;
+    };
+    const auto input=[](const TransportBytes& d){ return LobbyInput{d.data(),d.size()}; };
+    LobbyBytes out{};
+    // Valid unicast: the single record's destination equals the outer request.
+    auto d=native_datagram({&a2});
+    CHECK(s->translate_outbound_lobby(peer2,input(d),out)==Status::ok && out.size()==24);
+    // Valid broadcast.
+    out.clear(); d=native_datagram({&ab});
+    CHECK(s->translate_outbound_lobby(kBroadcastMac,input(d),out)==Status::ok && out.size()==24);
+    // Outer destination and record destination mismatch.
+    out.clear(); d=native_datagram({&a3});
+    CHECK(s->translate_outbound_lobby(peer2,input(d),out)==Status::invalid_endpoint && out.empty());
+    // Conflicting unicast destinations (two records, two different peers).
+    out.clear(); d=native_datagram({&a2,&a3});
+    CHECK(s->translate_outbound_lobby(peer2,input(d),out)==Status::invalid_endpoint && out.empty());
+    // Mixed broadcast and unicast records.
+    out.clear(); d=native_datagram({&ab,&a2});
+    CHECK(s->translate_outbound_lobby(kBroadcastMac,input(d),out)==Status::invalid_endpoint && out.empty());
+    // Invalid destination alias: a non-unicast outer MAC with unicast records. Unreachable from
+    // the hooks (tickets come from the adapter), so this is defense in depth for direct callers.
+    out.clear(); d=native_datagram({&a2});
+    CHECK(s->translate_outbound_lobby(non_unicast,input(d),out)==Status::invalid_mac && out.empty());
+    s.reset(); io.all_closed();
+}
+void suite(){initialization();progression_and_gates();membership_conflicts_and_removal();codec_and_synthetic_boundaries();lifecycle_and_backpressure();clocks_and_allocation();outbound_lobby_route_preflight();}
 }
 int main(){return test::run("session",suite);}

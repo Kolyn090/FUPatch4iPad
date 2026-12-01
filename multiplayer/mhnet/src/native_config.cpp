@@ -124,6 +124,7 @@ const char* config_status_name(ConfigStatus s) noexcept {
         case ConfigStatus::io_error: return "io_error"; case ConfigStatus::too_large: return "too_large";
         case ConfigStatus::malformed: return "malformed"; case ConfigStatus::duplicate_key: return "duplicate_key";
         case ConfigStatus::unknown_key: return "unknown_key"; case ConfigStatus::missing_field: return "missing_field";
+        case ConfigStatus::invalid_lobby_udp: return "invalid_lobby_udp";
         case ConfigStatus::wrong_type: return "wrong_type"; case ConfigStatus::unsupported_schema: return "unsupported_schema";
         case ConfigStatus::invalid_address: return "invalid_address"; case ConfigStatus::invalid_policy: return "invalid_policy";
         case ConfigStatus::invalid_mac: return "invalid_mac"; case ConfigStatus::invalid_nickname: return "invalid_nickname";
@@ -143,8 +144,10 @@ ConfigStatus parse_native_config(std::string_view text, NativeConfig& out) {
     Value root; Parser parser(text);
     auto st = parser.document(root); if (st != ConfigStatus::ok) return st;
     static constexpr std::string_view kKeys[] = {"schema", "server", "port", "local", "peers", "mac", "nickname", "halls"};
+    static constexpr std::string_view kOptional[] = {"lobby_udp", "lobby_capture"};   // Stage 4C.3.
     for (const auto& m : root.members) {
-        if (std::find(std::begin(kKeys), std::end(kKeys), m.first) == std::end(kKeys)) return ConfigStatus::unknown_key;
+        if (std::find(std::begin(kKeys), std::end(kKeys), m.first) == std::end(kKeys) &&
+            std::find(std::begin(kOptional), std::end(kOptional), m.first) == std::end(kOptional)) return ConfigStatus::unknown_key;
     }
     for (const auto key : kKeys) if (!member(root, key)) return ConfigStatus::missing_field;
 
@@ -210,8 +213,29 @@ ConfigStatus parse_native_config(std::string_view text, NativeConfig& out) {
     cfg.hall.hall = hall; cfg.hall.room = listed;
     std::copy(group.begin(), group.end(), cfg.hall.group.begin());
 
+    if (const Value* mode = member(root, "lobby_udp")) {
+        if (mode->kind != Value::Kind::string) return ConfigStatus::wrong_type;
+        if (mode->text == "disabled") cfg.lobby_udp = LobbyUdpMode::disabled;
+        else if (mode->text == "dry_run") cfg.lobby_udp = LobbyUdpMode::dry_run;
+        else if (mode->text == "receive_only") cfg.lobby_udp = LobbyUdpMode::receive_only;
+        else if (mode->text == "bidirectional") cfg.lobby_udp = LobbyUdpMode::bidirectional;
+        else return ConfigStatus::invalid_lobby_udp;
+    }
+    if (const Value* capture = member(root, "lobby_capture")) {
+        if (capture->kind != Value::Kind::literal || (capture->text != "true" && capture->text != "false")) return ConfigStatus::wrong_type;
+        cfg.lobby_capture = capture->text == "true";
+    }
+
     out = std::move(cfg);
     return ConfigStatus::ok;
+}
+
+const char* lobby_udp_mode_name(LobbyUdpMode m) noexcept {
+    switch (m) {
+    case LobbyUdpMode::disabled: return "disabled"; case LobbyUdpMode::dry_run: return "dry_run";
+    case LobbyUdpMode::receive_only: return "receive_only"; case LobbyUdpMode::bidirectional: return "bidirectional";
+    }
+    return "unknown";
 }
 
 ConfigStatus load_native_config(const char* path, NativeConfig& out) {

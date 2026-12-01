@@ -90,6 +90,16 @@ struct AdapterStats {
 };
 
 enum class SlotState : std::uint8_t { free, queued, taken, retire_requested, leave_sent };
+
+// Stage 4C.3B: identifies a lobby datagram's peer at the moment it was queued. `incarnation`
+// changes every time a MAC (re-)enters the backend roster, so a departed and re-admitted peer
+// never receives, or is credited with, a datagram queued for its previous incarnation.
+struct PeerTicket {
+    std::uint64_t generation{};
+    std::uint32_t incarnation{};       // 0 for broadcast.
+    MacAddress mac{};
+    bool broadcast{};
+};
 struct LedgerEntry { std::uint64_t generation{}; SlotState state{SlotState::free}; RoomSelection room{}; };
 
 class Adapter {
@@ -168,6 +178,16 @@ public:
     std::size_t outstanding() const;     // Slots not yet confirmed retired.
     std::uint32_t roster_count() const;  // Diagnostics only: not counted as a game roster read.
 
+    // ---- Stage 4C.3B lobby peer validation (backend roster, not the game's edits) ----
+    // A ticket for an admitted remote of the current matched session, from its native alias.
+    bool resolve_peer(const NativePeerAlias& alias, PeerTicket& out) const;
+    bool resolve_peer(const MacAddress& mac, PeerTicket& out) const;
+    // A broadcast ticket for the current matched session.
+    bool broadcast_ticket(PeerTicket& out) const;
+    // True while the ticket's generation is the current matched session and (unicast) the peer
+    // is still admitted with the same incarnation.
+    bool ticket_valid(const PeerTicket& ticket) const;
+
 private:
     bool active_locked() const;
     LedgerEntry* slot_locked(std::uint64_t generation);
@@ -201,6 +221,10 @@ private:
     std::uint64_t generation_{};
     std::uint64_t started_ms_{};
     bool session_active_{};               // From join success until reset: alias in entry 0.
+    struct BackendPeer { MacAddress mac{}; std::uint32_t incarnation{}; };
+    std::array<BackendPeer, kMaxPeers - 1> backend_peers_{};   // Admitted remotes (last published).
+    std::size_t backend_peer_count_{};
+    std::uint32_t next_incarnation_{};
     std::array<LedgerEntry, kLedgerCapacity> ledger_{};
     bool backend_attached_{}, backend_ever_attached_{}, backend_disabled_{};
     mutable AdapterStats stats_{};

@@ -86,6 +86,33 @@ bool Adapter::take_command(Command& out) {
     return false;
 }
 
+bool Adapter::resolve_peer(const NativePeerAlias& alias, PeerTicket& out) const {
+    MacAddress mac{};
+    if (decode_unicast(alias, mac) != Status::ok) return false;
+    return resolve_peer(mac, out);
+}
+bool Adapter::resolve_peer(const MacAddress& mac, PeerTicket& out) const {
+    std::lock_guard<std::mutex> l(state_mutex_);
+    if (mode() != BackendMode::mhnet || attempt_ != AttemptState::matched) return false;
+    for (std::size_t i = 0; i < backend_peer_count_; ++i) if (backend_peers_[i].mac == mac) {
+        out = PeerTicket{generation_, backend_peers_[i].incarnation, mac, false}; return true;
+    }
+    return false;
+}
+bool Adapter::broadcast_ticket(PeerTicket& out) const {
+    std::lock_guard<std::mutex> l(state_mutex_);
+    if (mode() != BackendMode::mhnet || attempt_ != AttemptState::matched) return false;
+    out = PeerTicket{generation_, 0, kBroadcastMac, true}; return true;
+}
+bool Adapter::ticket_valid(const PeerTicket& t) const {
+    std::lock_guard<std::mutex> l(state_mutex_);
+    if (mode() != BackendMode::mhnet || attempt_ != AttemptState::matched || t.generation != generation_) return false;
+    if (t.broadcast) return true;
+    for (std::size_t i = 0; i < backend_peer_count_; ++i)
+        if (backend_peers_[i].mac == t.mac) return backend_peers_[i].incarnation == t.incarnation;
+    return false;
+}
+
 std::uint32_t Adapter::roster_count() const { std::lock_guard<std::mutex> l(state_mutex_); return roster_.count; }
 
 bool Adapter::join_wanted(std::uint64_t generation) {
@@ -120,6 +147,7 @@ bool Adapter::backend_attached() const { std::lock_guard<std::mutex> l(state_mut
 void Adapter::clear_roster_locked() {
     std::memset(&roster_, 0, sizeof(roster_));       // Alias and remotes cleared; count 0.
     session_active_ = false;
+    backend_peers_ = {}; backend_peer_count_ = 0;    // Every incarnation ends with the session.
 }
 void Adapter::end_attempt_locked() {
     if (active_locked()) retire_locked(generation_);
@@ -279,6 +307,15 @@ bool Adapter::publish_locked(const BackendResult& r) {
         std::memcpy(next.persons[i + 1].name, alias.data(), 16);
     }
     next.count = static_cast<std::uint32_t>(1 + r.remote_count);
+    // Incarnations: a MAC that stays keeps its number; a new or returning MAC gets a fresh one.
+    std::array<BackendPeer, kMaxPeers - 1> peers{};
+    for (std::size_t i = 0; i < r.remote_count; ++i) {
+        peers[i].mac = r.remotes[i];
+        for (std::size_t j = 0; j < backend_peer_count_; ++j)
+            if (backend_peers_[j].mac == r.remotes[i]) peers[i].incarnation = backend_peers_[j].incarnation;
+        if (!peers[i].incarnation) peers[i].incarnation = ++next_incarnation_;
+    }
+    backend_peers_ = peers; backend_peer_count_ = r.remote_count;
     roster_ = next; session_active_ = true; return true;
 }
 

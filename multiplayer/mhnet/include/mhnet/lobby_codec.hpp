@@ -57,6 +57,18 @@ struct LobbyRoute {
 };
 LobbyResult inspect_lobby_route(const LobbyContext& context, LobbyInput input, LobbyRoute& out) noexcept;
 
+// Shared outbound routing preflight (Stage 4C.3B.1, review M1): exactly the routing checks
+// PdpBridge::submit_lobby applies before translation or send, so the dry-run translation path
+// and the transmission path cannot disagree on what is routable. The caller passes its own
+// native_to_psp context (the allowlist/experimental gate follows it, as in translation); the
+// routing checks themselves are source-independent. Rejections: the parser status; conflicting
+// or mixed broadcast/unicast records; a unicast request whose records name a different
+// destination; a unicast destination that is not a valid unicast alias (invalid_mac). A
+// datagram rejected here must never be translated or counted as translated. Size, null-input
+// and health checks remain each caller's own admission rules.
+Status preflight_outbound_lobby_route(const LobbyContext& context, const MacAddress& outer_destination,
+                                      LobbyInput input, LobbyRoute& route) noexcept;
+
 // Complete input only. On failure out is unchanged; registry is never mutated.
 LobbyResult translate_lobby_record(const PeerRegistry& registry, const LobbyContext& context,
                                    LobbyInput input, LobbyBytes& out) noexcept;

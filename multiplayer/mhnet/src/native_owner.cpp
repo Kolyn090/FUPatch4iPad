@@ -33,11 +33,12 @@ const char* start_operation_name(StartOperation o) noexcept {
 // ============================================================================ BackendOwner
 BackendOwner::BackendOwner(Adapter& adapter, Clock& clock, const OwnerEnvironment& e, const OwnerOptions& o) noexcept
     : adapter_(adapter), clock_(clock), calls_(e.calls ? *e.calls : posix_control_socket_syscalls()),
-      interfaces_(e.interfaces), options_(o) {}
+      interfaces_(e.interfaces), lobby_outbound_(e.lobby_outbound), lobby_inbound_(e.lobby_inbound),
+      lobby_tap_(e.lobby_tap), options_(o) {}
 
 Status BackendOwner::create(Adapter& adapter, Clock& clock, const OwnerEnvironment& environment,
                             const OwnerOptions& o, std::unique_ptr<BackendOwner>& out) noexcept {
-    if (!o.leave_timeout_ms || o.leave_timeout_ms > 60000 || o.departure_grace_ms > 5000 || !o.commands_per_step || o.commands_per_step > 16 || !o.event_batches_per_step ||
+    if (!o.lobby_per_step || o.lobby_per_step > 64 || !o.leave_timeout_ms || o.leave_timeout_ms > 60000 || o.departure_grace_ms > 5000 || !o.commands_per_step || o.commands_per_step > 16 || !o.event_batches_per_step ||
         o.event_batches_per_step > 8 || !o.connect_timeout_ms || !o.work_per_step || o.work_per_step > 32) return Status::invalid_argument;
     if (ProControl(o.control).configuration_status() != Status::ok) return Status::invalid_argument;
     std::unique_ptr<BackendOwner> owner;
@@ -71,6 +72,8 @@ bool BackendOwner::step() noexcept {
     if (active_) drive(t);
     // 3. A waiting join starts only once nothing holds resources (and never after an uncertain close).
     if (pending_ && !active_) start_pending(t);
+    // 4. Stage 4C.3B: without a joined dry-run session, queued lobby datagrams cannot be processed.
+    if (!active_ || !active_->lobby_dry_run || !active_->joined) flush_lobby();
     return pending_.has_value() || active_.has_value();
 }
 
@@ -110,7 +113,39 @@ void BackendOwner::drive(std::uint64_t t) noexcept {
     if (open_phase(socket_->view().phase)) (void)socket_->step(socket_->view().token, t);  // Failures surface as phase.
     if (active_) drain_events();
     if (active_) issue_operations(t);
+    if (active_ && active_->lobby_dry_run && active_->joined && !active_->leave_issued) process_lobby();
     settle();
+}
+
+// Stage 4C.3B dry run: translate queued native lobby datagrams with this session's registry and
+// codec gate. Never opens a PDP owner or socket and never sends.
+void BackendOwner::process_lobby() noexcept {
+    if (!lobby_outbound_) return;
+    static thread_local OutboundLobbyEntry entry;          // 8 KiB: off the owner's stack.
+    for (std::size_t n = 0; n < options_.lobby_per_step && active_; ++n) {
+        if (!lobby_outbound_->pop(entry)) return;
+        ++stats_.lobby_dequeued;
+        if (entry.destination.generation != active_->generation) { ++stats_.lobby_stale_generation; continue; }
+        if (!adapter_.ticket_valid(entry.destination)) { ++stats_.lobby_stale_peer; continue; }
+        const LobbyInput input{entry.bytes.data(), entry.size};
+        LobbyBytes psp;
+        const Status s = socket_->translate_outbound_lobby(entry.destination.broadcast ? kBroadcastMac : entry.destination.mac, input, psp);
+        if (s == Status::ok) ++stats_.lobby_translated; else ++stats_.lobby_rejected;
+        if (lobby_tap_) {
+            LobbyTranslation t;
+            t.generation = entry.destination.generation; t.sequence = entry.sequence; t.broadcast = entry.destination.broadcast;
+            t.key = native_lobby_key(entry.bytes.data(), entry.size);
+            t.records = inspect_lobby_datagram_layout(LobbyDirection::native_to_psp, input).records;
+            t.status = s; t.native = entry.bytes.data(); t.native_size = entry.size;
+            if (s == Status::ok) { t.psp = psp.data(); t.psp_size = psp.size(); }
+            lobby_tap_->outbound(t);
+        }
+    }
+}
+
+void BackendOwner::flush_lobby() noexcept {
+    if (lobby_outbound_) stats_.lobby_flushed += lobby_outbound_->flush();
+    if (lobby_inbound_) lobby_inbound_->flush();
 }
 
 void BackendOwner::drain_events() noexcept {
@@ -242,6 +277,8 @@ void BackendOwner::start_pending(std::uint64_t) noexcept {
         if (!same_room(p.room, c.hall.room)) { ++stats_.protocol_errors; deliver(ResultKind::failed, p.generation); return; }
         sc.local = PeerConfig{c.mac, c.lan.local, c.nickname}; sc.server = c.lan.server;
         sc.room = c.hall.room; sc.lan = c.lan; sc.control = options_.control;
+        // Stage 4C.3B: the hall codec gate is needed to translate real hall traffic in the dry run.
+        sc.experimental_hall = c.lobby_udp == LobbyUdpMode::dry_run && lobby_outbound_ != nullptr;
     } catch (const std::bad_alloc&) {
         ++stats_.create_failures; note_start_failure(p.generation, StartOperation::configuration, Status::resource_exhausted, 0);
         deliver(ResultKind::failed, p.generation); return;
@@ -265,7 +302,9 @@ void BackendOwner::start_pending(std::uint64_t) noexcept {
     }
     socket_ = std::move(created);
     const auto s = socket_->start(now());                      // Fresh monotonic time for the connect deadline.
-    if (s == Status::pending || s == Status::ok) { active_ = Active{p.generation}; ++stats_.joins_started; return; }
+    if (s == Status::pending || s == Status::ok) {
+        active_ = Active{p.generation}; active_->lobby_dry_run = sc.experimental_hall; ++stats_.joins_started; return;
+    }
     ++stats_.start_failures;
     { const StartFailure f = classify_start_failure(p.generation, s); note_start_failure(f.generation, f.operation, f.status, f.error); }
     if (socket_->view().phase == ControlSocketPhase::closure_uncertain) {
@@ -307,6 +346,7 @@ void BackendOwner::shutdown() noexcept {
         if (open_phase(socket_->view().phase)) force_close();
         settle();
     }
+    flush_lobby();
     shut_down_ = true;
 }
 
@@ -319,7 +359,8 @@ OwnerView BackendOwner::view() const noexcept {
     v.pending_generation = pending_ ? pending_->generation : 0;
     v.uncertain_generation = uncertain_; v.inherited_unretired = inherited_; v.unknown_generation = unknown_;
     v.leave_requested = active_ && active_->leave_requested; v.joined = active_ && active_->joined;
-    if (socket_) { v.socket_present = true; v.socket = socket_->view(); v.health = socket_->health(); }
+    if (socket_) { v.socket_present = true; v.socket = socket_->view(); v.health = socket_->health(); v.udp_data_plane = socket_->has_data_plane(); }
+    v.lobby_dry_run = active_ && active_->lobby_dry_run;
     return v;
 }
 

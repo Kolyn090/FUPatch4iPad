@@ -14,6 +14,7 @@
 #include <atomic>
 #include <cerrno>
 #include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -23,10 +24,12 @@
 #include <string>
 #include <thread>
 #include <unistd.h>
+#include <dirent.h>
 #include <vector>
 
 #include "../mhnet_native.h"
 #include "../mhnet_native_testing.h"
+#include "mhnet/identity.hpp"
 #include "../local_network_probe_apple.h"
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -695,6 +698,463 @@ static void test_local_network_probe(GameCenterSupport* g, const std::string& lo
         if (log.find(secret) != std::string::npos) { std::fprintf(stderr, "log leaks %s\n", secret); ++g_failures; }
 }
 
+// ---------------------------------------------------------------- Stage 4C.3B lobby dry run
+static std::string config_with(const char* extra) {
+    std::string s = kValidConfig; const auto at = s.find("\"schema\": 1,"); s.insert(at + 12, std::string(" ") + extra + ","); return s;
+}
+static std::vector<std::uint8_t> lobby_record(std::uint16_t key, std::uint8_t family, const char* alias16) {
+    std::vector<std::uint8_t> d(34, 0);
+    d[0] = 0x11; d[1] = 0x22; d[2] = 0x33; d[3] = 0x44;               // BE32 datagram sequence.
+    d[4] = family; d[5] = 0x10; d[6] = static_cast<std::uint8_t>(key >> 8); d[7] = static_cast<std::uint8_t>(key);
+    d[10] = 0x92; d[11] = 0x34; d[12] = 0x8a; d[13] = 0xfe;
+    std::memcpy(d.data() + 14, alias16, 16);
+    d[30] = 0xe7; d[31] = 0xaa; d[32] = 0xff; d[33] = 0xff;
+    return d;
+}
+// Multi-record native lobby datagram (Stage 4C.3B.1): BE32 sequence + `count` 30-byte records,
+// every record addressed to `alias16`.
+static std::vector<std::uint8_t> lobby_records(std::uint16_t key, std::uint8_t family, const char* alias16, int count) {
+    std::vector<std::uint8_t> d{0x11, 0x22, 0x33, 0x44};
+    for (int i = 0; i < count; ++i) {
+        std::uint8_t h[30] = {};
+        h[0] = family; h[1] = 0x10; h[2] = static_cast<std::uint8_t>(key >> 8); h[3] = static_cast<std::uint8_t>(key);
+        h[6] = 0x92; h[7] = 0x34; h[8] = 0x8a; h[9] = 0xfe;
+        std::memcpy(h + 10, alias16, 16);
+        h[26] = 0xe7; h[27] = 0xaa; h[28] = 0xff; h[29] = 0xff;
+        d.insert(d.end(), h, h + 30);
+    }
+    return d;
+}
+// Envelope written by the game's send wrapper 0x100456D44: [type][unwritten][port LE] + payload.
+static NSData* envelope(const std::vector<std::uint8_t>& payload, std::uint8_t type = 0, unsigned port = 10000) {
+    std::vector<std::uint8_t> b{type, 0xAB, static_cast<std::uint8_t>(port & 0xFF), static_cast<std::uint8_t>(port >> 8)};
+    b.insert(b.end(), payload.begin(), payload.end());
+    return [NSData dataWithBytes:b.data() length:b.size()];
+}
+static std::string broadcast_alias() {
+    NativePeerAlias a{}; CHECK(encode_broadcast(kBroadcastMac, a) == Status::ok); return std::string(a.begin(), a.end());
+}
+static void reset_lobby(FakePro& pro, const std::string& config, const std::string& capture_dir = {}, std::uint64_t limit = 0,
+                        std::function<void()> tap_hook = nullptr) {
+    MHNetNativeTestEnvironment e;
+    e.config_path = config; e.calls = &pro; e.interfaces = &g_ifs;
+    e.thread.busy_interval_ms = 1; e.thread.idle_interval_ms = 5;
+    e.capture_directory = capture_dir; e.capture_limit_bytes = limit; e.lobby_tap_hook = std::move(tap_hook);
+    CHECK(mhnet_native_test_reset_runtime(e));
+    clear_calls();
+}
+static std::size_t files_in(const std::string& dir) {
+    std::size_t n = 0; if (DIR* d = opendir(dir.c_str())) { while (dirent* e = readdir(d)) if (e->d_name[0] != '.') ++n; closedir(d); } return n;
+}
+static std::string only_capture(const std::string& dir) {
+    std::string found;
+    if (DIR* d = opendir(dir.c_str())) { while (dirent* e = readdir(d)) if (std::strncmp(e->d_name, "mhnet-lobby-", 12) == 0) found = dir + "/" + e->d_name; closedir(d); }
+    return found;
+}
+static void test_lobby_modes(GameCenterSupport* g) {
+    const auto rec = lobby_record(0x6003, 2, "024d48000002\0\0\0\0");
+    // Absent field (4C.2 config), disabled, and the valid-but-unauthorized modes: effective
+    // disabled, no queue, 4C.2 send/receive results (0, dropped; receive 0, nothing written).
+    for (const std::string& cfg : {std::string(kValidConfig), config_with("\"lobby_udp\": \"disabled\""),
+                                   config_with("\"lobby_udp\": \"receive_only\""), config_with("\"lobby_udp\": \"bidirectional\""),
+                                   config_with("\"lobby_capture\": true")}) {
+        FakePro pro; pro.members = {remote()};
+        const std::string cap = g_dir + "/cap-off"; mkdir(cap.c_str(), 0700);
+        reset_lobby(pro, write_config("lobby-mode.json", cfg.c_str()), cap);
+        g_return_int = 99;
+        [g authenticatePlayer];
+        CHECK(mhnet_native_test_adapter()->mode() == BackendMode::mhnet);
+        const auto v = mhnet_native_test_lobby();
+        CHECK(v.effective_mode == LobbyUdpMode::disabled && v.outbound == nullptr && v.inbound == nullptr);
+        CHECK([g sendUDP:envelope(rec) playerID:@"024d48000002"] == 0 && [g sendUDPALL:envelope(rec)] == 0);   // Before matching: 4C.2.
+        enter(g); CHECK(poll_first(g, kFlagSuccess) == kFlagSuccess);
+        CHECK([g sendUDP:envelope(rec) playerID:@"024d48000002"] == 0 && [g sendUDPALL:envelope(rec)] == 0);
+        char buf[8]; std::memset(buf, 0x5A, 8); char sender[16]; std::memset(sender, 0x5A, 16); unsigned short port = 0x5A5A;
+        CHECK([g receiveUDP:buf maxLength:8 sender:sender recvPort:&port] == 0 && buf[0] == 0x5A && sender[0] == 0x5A && port == 0x5A5A);
+        OwnerThread* o = mhnet_native_test_owner();
+        CHECK(!o->view().lobby_dry_run && !o->view().udp_data_plane && o->stats().lobby_dequeued == 0);
+        CHECK(calls_total() == 0 && pro.opened() == 1 && files_in(cap) == 0);
+        cancel_wrapper(g, false);
+        CHECK(wait_for([&] { return pro.live() == 0 && mhnet_native_test_adapter()->outstanding() == 0; }));
+        [g matchEnd];
+        mhnet_native_shutdown();
+    }
+    // An invalid mode refuses the whole configuration: pass-through, original GameKit behaviour.
+    for (const char* bad : {"\"lobby_udp\": \"send\"", "\"lobby_udp\": 1", "\"lobby_capture\": \"yes\""}) {
+        FakePro pro;
+        reset_lobby(pro, write_config("lobby-bad.json", config_with(bad).c_str()));
+        g_return_int = -7;
+        [g authenticatePlayer];
+        CHECK(mhnet_native_test_adapter()->mode() == BackendMode::pass_through && mhnet_native_test_owner() == nullptr);
+        CHECK([g sendUDPALL:envelope(rec)] == -7 && calls_of("sendUDPALL:") == 1);
+        CHECK(mhnet_native_test_lobby().outbound == nullptr && pro.opened() == 0);
+        mhnet_native_shutdown();
+    }
+}
+
+static void test_lobby_dry_run(GameCenterSupport* g, const std::string& log_path) {
+    FakePro pro; pro.members = {remote()};
+    const std::string cap = g_dir + "/cap-default"; mkdir(cap.c_str(), 0700);
+    std::mutex gate_m; std::condition_variable gate_cv; bool gate_closed = false; std::atomic<int> tapped{0};
+    reset_lobby(pro, write_config("lobby-dry.json", config_with("\"lobby_udp\": \"dry_run\"").c_str()), cap, 0, [&] {
+        ++tapped;
+        std::unique_lock<std::mutex> l(gate_m); gate_cv.wait(l, [&] { return !gate_closed; });
+    });
+    const std::string ball = broadcast_alias();
+    const auto uni = lobby_record(0x6003, 2, "024d48000002\0\0\0\0");
+    const auto all = lobby_record(0x6003, 2, ball.c_str());
+    g_return_int = 99;
+    [g authenticatePlayer];
+    auto v = mhnet_native_test_lobby();
+    CHECK(v.effective_mode == LobbyUdpMode::dry_run && v.outbound && v.inbound && v.outbound->capacity() == 32);
+    // Not matched: -1 (original "not matching"), nothing queued.
+    CHECK([g sendUDP:envelope(uni) playerID:@"024d48000002"] == -1 && [g sendUDPALL:envelope(all)] == -1);
+    enter(g); CHECK(poll_first(g, kFlagSuccess) == kFlagSuccess);
+    OwnerThread* o = mhnet_native_test_owner();
+    CHECK(wait_for([&] { return o->view().lobby_dry_run; }) && !o->view().udp_data_plane);
+    const auto opened = pro.opened();
+    // Accepted: 0 (copied into the queue).
+    CHECK([g sendUDP:envelope(uni) playerID:@"024d48000002"] == 0);
+    CHECK([g sendUDPALL:envelope(all)] == 0);
+    // Rejected with 1: envelope, port, size.
+    CHECK([g sendUDPALL:envelope(all, 1)] == 1);                                  // Non-zero type.
+    CHECK([g sendUDPALL:envelope(all, 0, 20001)] == 1);                           // Gameplay port.
+    CHECK([g sendUDPALL:envelope(all, 0, 0)] == 1);
+    CHECK([g sendUDPALL:[NSData dataWithBytes:"\0\0\x10" length:3]] == 1);       // Shorter than the envelope.
+    CHECK([g sendUDPALL:envelope({})] == 1);                                       // Envelope only.
+    CHECK([g sendUDPALL:envelope(std::vector<std::uint8_t>(8193, 1))] == 1);      // Oversized.
+    CHECK([g sendUDPALL:envelope(std::vector<std::uint8_t>(8192, 1))] == 0);      // Exactly the limit.
+    CHECK([g sendUDPALL:nil] == 1);
+    CHECK([g sendUDPALL:(NSData*)@"not data"] == 1);
+    // Rejected with 1: destinations.
+    CHECK([g sendUDP:envelope(uni) playerID:nil] == 1);
+    CHECK([g sendUDP:envelope(uni) playerID:@"024d48000001"] == 1);              // Self.
+    CHECK([g sendUDP:envelope(uni) playerID:@"024d48000009"] == 1);              // Not admitted.
+    CHECK([g sendUDP:envelope(uni) playerID:@"024d4800000"] == 1);               // 11 characters.
+    CHECK([g sendUDP:envelope(uni) playerID:@"024d480000022"] == 1);             // 13 characters.
+    CHECK([g sendUDP:envelope(uni) playerID:@"XXXXXXXXXXXX"] == 1);              // Broadcast sentinel is ALL only.
+    CHECK([g sendUDP:envelope(uni) playerID:(NSString*)@12] == 1);
+    CHECK(calls_total() == 0);                                                     // GameKit never called.
+    CHECK(wait_for([&] { return o->stats().lobby_dequeued == 3; }));
+    auto s = o->stats();
+    CHECK(s.lobby_translated == 2 && s.lobby_rejected == 1);                      // Oversize-limit datagram: codec rejects.
+    v = mhnet_native_test_lobby();
+    CHECK(v.accepted == 3 && v.unmatched == 2 && v.unsupported_type == 1 && v.unsupported_port == 2);
+    CHECK(v.malformed == 4 && v.too_large == 1 && v.bad_destination == 7 && v.full == 0);
+    // Receive stays 0 in dry run: nothing fabricated, nothing written.
+    char buf[8]; std::memset(buf, 0x5A, 8); char sender[16]; std::memset(sender, 0x5A, 16); unsigned short port = 0x5A5A;
+    CHECK([g receiveUDP:buf maxLength:8 sender:sender recvPort:&port] == 0 && buf[0] == 0x5A && sender[0] == 0x5A && port == 0x5A5A);
+    // Overflow and ownership: the owner is held inside the tap; the queue fills to 32 and the
+    // next datagram gets 1. The caller's buffer is changed and released right after each send.
+    { std::lock_guard<std::mutex> l(gate_m); gate_closed = true; }
+    const int before = tapped.load();
+    CHECK([g sendUDPALL:envelope(all)] == 0);
+    CHECK(wait_for([&] { return tapped.load() == before + 1; }));                 // Owner blocked holding one entry.
+    int accepted = 0, full = 0;
+    for (int i = 0; i < 40; ++i) {
+        NSMutableData* m = [[NSMutableData alloc] initWithData:envelope(all)];
+        const int r = [g sendUDPALL:m];
+        std::memset([m mutableBytes], 0xEE, [m length]); [m release];
+        if (r == 0) ++accepted; else if (r == 1) ++full;
+    }
+    CHECK(accepted == 32 && full == 8 && mhnet_native_test_lobby().full == 8);
+    CHECK(v.outbound->stats().depth == 32 && v.outbound->stats().high_water == 32);
+    { std::lock_guard<std::mutex> l(gate_m); gate_closed = false; } gate_cv.notify_all();
+    CHECK(wait_for([&] { return o->stats().lobby_dequeued == 3 + 1 + 32; }));
+    s = o->stats();
+    CHECK(s.lobby_translated == 2 + 33 && s.lobby_rejected == 1);                // Copies intact: all translated.
+    CHECK(pro.opened() == opened && pro.socket_calls_off_worker == 0);           // No new socket for lobby traffic.
+    // Capture is off by default: no file, no counters.
+    v = mhnet_native_test_lobby();
+    CHECK(files_in(cap) == 0 && v.capture_records == 0 && v.capture_bytes == 0);
+    // Cancel: queued datagrams are flushed with the session; later sends see "not matching".
+    cancel_wrapper(g, false);
+    CHECK([g sendUDPALL:envelope(all)] == -1);
+    CHECK(wait_for([&] { return pro.live() == 0 && mhnet_native_test_adapter()->outstanding() == 0; }));
+    [g matchEnd];
+    // Shutdown closes the queue for good.
+    mhnet_native_shutdown();
+    CHECK(v.outbound->push(PeerTicket{}, all.data(), all.size(), 0) == OutboundLobbyQueue::Push::closed);
+    mhnet_native_test_monitor();
+    mhnet_probe::flush();
+    const std::string log = read_file(log_path);
+    for (const char* needle : {"lobby_udp requested=1 effective=1 capture=0 \"dry_run\"", "lobby_udp requested=2 effective=0",
+                               "lobby_udp requested=3 effective=0", "lobby.out", "\"translated\"", "\"rejected\"", "lobby.send accepted=", "data_plane=0"})
+        if (log.find(needle) == std::string::npos) { std::fprintf(stderr, "log lacks %s\n", needle); ++g_failures; }
+    for (const char* secret : {"192.168.", "024d48", "02:4d:48"})
+        if (log.find(secret) != std::string::npos) { std::fprintf(stderr, "log leaks %s\n", secret); ++g_failures; }
+}
+
+static void test_lobby_capture(GameCenterSupport* g) {
+    const std::string ball = broadcast_alias();
+    const auto all = lobby_record(0x6003, 2, ball.c_str());
+    // Opt-in: bounded per launch. Header 16 + one record (40 + 34 native + 24 PSP = 98) = 114 bytes.
+    {
+        FakePro pro; pro.members = {remote()};
+        const std::string cap = g_dir + "/cap-on";
+        reset_lobby(pro, write_config("lobby-cap.json", config_with("\"lobby_udp\": \"dry_run\", \"lobby_capture\": true").c_str()), cap, 250);
+        [g authenticatePlayer];
+        enter(g); CHECK(poll_first(g, kFlagSuccess) == kFlagSuccess);
+        OwnerThread* o = mhnet_native_test_owner();
+        for (int i = 0; i < 4; ++i) {
+            NSMutableData* m = [[NSMutableData alloc] initWithData:envelope(all)];
+            CHECK([g sendUDPALL:m] == 0);
+            std::memset([m mutableBytes], 0xEE, [m length]); [m release];   // Released at once: capture must hold the copy.
+        }
+        CHECK(wait_for([&] { return o->stats().lobby_dequeued == 4; }));
+        const auto v = mhnet_native_test_lobby();
+        CHECK(v.capture_records == 2 && v.capture_dropped == 2 && v.capture_bytes == 16 + 2 * 98 && v.capture_bytes <= 250);
+        const std::string path = only_capture(cap);
+        CHECK(!path.empty());
+        struct stat st{}; CHECK(stat(path.c_str(), &st) == 0 && (st.st_mode & 0777) == 0600 && st.st_size == 16 + 2 * 98);
+        struct stat ds{}; CHECK(stat(cap.c_str(), &ds) == 0 && (ds.st_mode & 0777) == 0700);
+        const std::string bytes = read_file(path);
+        CHECK(bytes.size() == 212 && bytes.compare(0, 8, "MHNLCAP1") == 0);
+        CHECK(static_cast<unsigned char>(bytes[16]) == 98 && static_cast<unsigned char>(bytes[16 + 30]) == 1);   // Size, kind (outbound).
+        CHECK(bytes.compare(16 + 40, 34, std::string(all.begin(), all.end())) == 0);                         // Native copy intact.
+        CHECK(static_cast<unsigned char>(bytes[16 + 40 + 34]) == 0x11 && static_cast<unsigned char>(bytes[16 + 40 + 34 + 4]) == 2);  // PSP record.
+        cancel_wrapper(g, false);
+        CHECK(wait_for([&] { return pro.live() == 0 && mhnet_native_test_adapter()->outstanding() == 0; }));
+        [g matchEnd];
+        mhnet_native_shutdown();
+    }
+    // File-count bound: with 8 capture files present, no new file is created (counted, never fatal).
+    {
+        FakePro pro; pro.members = {remote()};
+        const std::string cap = g_dir + "/cap-full"; mkdir(cap.c_str(), 0700);
+        for (int i = 0; i < 8; ++i) write_config(("cap-full/mhnet-lobby-old" + std::to_string(i) + ".cap").c_str(), "x");
+        reset_lobby(pro, write_config("lobby-cap2.json", config_with("\"lobby_udp\": \"dry_run\", \"lobby_capture\": true").c_str()), cap);
+        [g authenticatePlayer];
+        enter(g); CHECK(poll_first(g, kFlagSuccess) == kFlagSuccess);
+        OwnerThread* o = mhnet_native_test_owner();
+        CHECK([g sendUDPALL:envelope(all)] == 0 && [g sendUDPALL:envelope(all)] == 0);
+        CHECK(wait_for([&] { return o->stats().lobby_dequeued == 2; }));
+        CHECK(files_in(cap) == 8 && mhnet_native_test_lobby().capture_records == 0 && o->stats().lobby_translated == 2);
+        cancel_wrapper(g, false);
+        CHECK(wait_for([&] { return pro.live() == 0; }));
+        [g matchEnd];
+        mhnet_native_shutdown();
+    }
+}
+
+// Stage 4C.3B.1 (review L5): the actual default 4 MiB capture limit, exercised with large
+// multi-record datagrams. Record = 40 + native (4 + 240*30 = 7204) + psp (4 + 240*20 = 4804)
+// = 12048 bytes; header 16; capacity 4194304 - 16 = 4194288 -> 348 complete records
+// (349*12048 = 4204752 > 4194288). 360 accepted datagrams: 348 captured, 12 dropped at the limit.
+static void test_lobby_capture_default_limit(GameCenterSupport* g) {
+    FakePro pro; pro.members = {remote()};
+    const std::string cap = g_dir + "/cap-limit";
+    reset_lobby(pro, write_config("lobby-limit.json", config_with("\"lobby_udp\": \"dry_run\", \"lobby_capture\": true").c_str()), cap);
+    const std::string ball = broadcast_alias();
+    const auto big = lobby_records(0x6003, 2, ball.c_str(), 240);   // 7204 bytes: under the 8192 cap.
+    [g authenticatePlayer];
+    enter(g); CHECK(poll_first(g, kFlagSuccess) == kFlagSuccess);
+    OwnerThread* o = mhnet_native_test_owner();
+    for (int i = 1; i <= 360; ++i) {
+        CHECK([g sendUDPALL:envelope(big)] == 0);
+        if (i % 8 == 0) CHECK(wait_for([&] { return o->stats().lobby_dequeued >= static_cast<unsigned long long>(i); }));
+    }
+    CHECK(wait_for([&] { return o->stats().lobby_dequeued == 360; }));
+    const auto v = mhnet_native_test_lobby();
+    const unsigned long long record_bytes = 40 + big.size() + (4 + 240 * 20);
+    CHECK(v.capture_records == 348 && v.capture_dropped == 12);
+    CHECK(v.capture_bytes == 16 + 348 * record_bytes && v.capture_bytes <= (4ull << 20));
+    const std::string path = only_capture(cap);
+    struct stat st{}; CHECK(!path.empty() && stat(path.c_str(), &st) == 0);
+    CHECK(st.st_size == static_cast<off_t>(16 + 348 * record_bytes) && (st.st_mode & 0777) == 0600);
+    CHECK(o->stats().lobby_translated == 360 && o->stats().lobby_rejected == 0);   // The limit never affects translation.
+    cancel_wrapper(g, false);
+    CHECK(wait_for([&] { return pro.live() == 0 && mhnet_native_test_adapter()->outstanding() == 0; }));
+    [g matchEnd];
+    mhnet_native_shutdown();
+}
+
+// Stage 4C.3B.1 (review L2/L5): injected capture storage failures. Full writes are single calls:
+// the header is call 1, then three calls per record (40-byte header, native bytes, psp bytes).
+// The injected write fully replaces ::write, so passing calls write for real; a partial write
+// writes one byte and a later call fails, leaving a partial record. The capture must cut the
+// file back to the last complete record, and if even that truncation fails, the file keeps an
+// incomplete final record that readers must tolerate.
+static void test_lobby_capture_failures(GameCenterSupport* g) {
+    const std::string ball = broadcast_alias();
+    const auto all = lobby_record(0x6003, 2, ball.c_str());
+    const unsigned long long record_bytes = 40 + all.size() + 24;   // 98, as in the bounded test.
+    // (1) A write failure during the first record: nothing but the header remains.
+    {
+        FakePro pro; pro.members = {remote()};
+        const std::string cap = g_dir + "/cap-fail1";
+        int call = 0;
+        mhnet_native_test_inject_capture_write([&](int fd, const void* p, std::size_t n) -> ssize_t {
+            return ++call == 2 ? -1 : ::write(fd, p, n);          // Fail record 1's header write.
+        });
+        reset_lobby(pro, write_config("lobby-fail1.json", config_with("\"lobby_udp\": \"dry_run\", \"lobby_capture\": true").c_str()), cap);
+        [g authenticatePlayer];
+        enter(g); CHECK(poll_first(g, kFlagSuccess) == kFlagSuccess);
+        OwnerThread* o = mhnet_native_test_owner();
+        CHECK([g sendUDPALL:envelope(all)] == 0 && [g sendUDPALL:envelope(all)] == 0);
+        CHECK(wait_for([&] { return o->stats().lobby_dequeued == 2; }));
+        auto v = mhnet_native_test_lobby();
+        CHECK(v.capture_records == 0 && v.capture_bytes == 16);
+        CHECK(o->stats().lobby_translated == 2);                   // Translation is never affected.
+        const std::string path = only_capture(cap);
+        struct stat st{}; CHECK(!path.empty() && stat(path.c_str(), &st) == 0 && st.st_size == 16);
+        // Capture is disabled for the launch; a later datagram writes nothing.
+        CHECK([g sendUDPALL:envelope(all)] == 0);
+        CHECK(wait_for([&] { return o->stats().lobby_dequeued == 3; }));
+        v = mhnet_native_test_lobby();
+        CHECK(v.capture_records == 0 && stat(path.c_str(), &st) == 0 && st.st_size == 16);
+        cancel_wrapper(g, false);
+        CHECK(wait_for([&] { return pro.live() == 0; }));
+        [g matchEnd];
+        mhnet_native_shutdown();
+        mhnet_native_test_inject_capture_write({});
+    }
+    // (2) A partial write mid-record then a failure: the file is truncated back to record 1.
+    {
+        FakePro pro; pro.members = {remote()};
+        const std::string cap = g_dir + "/cap-fail2";
+        int call = 0;
+        mhnet_native_test_inject_capture_write([&](int fd, const void* p, std::size_t n) -> ssize_t {
+            ++call;
+            if (call == 6) return ::write(fd, p, 1);              // One real byte of record 2's native bytes.
+            if (call == 7) return -1;
+            return ::write(fd, p, n);
+        });
+        reset_lobby(pro, write_config("lobby-fail2.json", config_with("\"lobby_udp\": \"dry_run\", \"lobby_capture\": true").c_str()), cap);
+        [g authenticatePlayer];
+        enter(g); CHECK(poll_first(g, kFlagSuccess) == kFlagSuccess);
+        OwnerThread* o = mhnet_native_test_owner();
+        for (int i = 0; i < 4; ++i) CHECK([g sendUDPALL:envelope(all)] == 0);
+        CHECK(wait_for([&] { return o->stats().lobby_dequeued == 4; }));
+        auto v = mhnet_native_test_lobby();
+        CHECK(v.capture_records == 1 && v.capture_bytes == 16 + record_bytes);
+        const std::string path = only_capture(cap);
+        struct stat st{}; CHECK(!path.empty() && stat(path.c_str(), &st) == 0);
+        CHECK(st.st_size == static_cast<off_t>(16 + record_bytes));  // Cut back to the complete record.
+        const std::string bytes = read_file(path);                  // The truncated file reads back whole.
+        CHECK(bytes.size() == 16 + record_bytes && bytes.compare(0, 8, "MHNLCAP1") == 0);
+        CHECK(static_cast<unsigned char>(bytes[16]) == record_bytes);
+        cancel_wrapper(g, false);
+        CHECK(wait_for([&] { return pro.live() == 0; }));
+        [g matchEnd];
+        mhnet_native_shutdown();
+        mhnet_native_test_inject_capture_write({});
+    }
+    // (3) The truncation itself fails: the file ends with an incomplete final record (41 bytes
+    // of record 2: its 40-byte header plus one native byte) and capture stays disabled.
+    {
+        FakePro pro; pro.members = {remote()};
+        const std::string cap = g_dir + "/cap-fail3";
+        int call = 0;
+        mhnet_native_test_inject_capture_write([&](int fd, const void* p, std::size_t n) -> ssize_t {
+            ++call;
+            if (call == 6) return ::write(fd, p, 1);
+            if (call == 7) return -1;
+            return ::write(fd, p, n);
+        });
+        mhnet_native_test_inject_capture_truncate([](int, off_t) -> int { return -1; });
+        reset_lobby(pro, write_config("lobby-fail3.json", config_with("\"lobby_udp\": \"dry_run\", \"lobby_capture\": true").c_str()), cap);
+        [g authenticatePlayer];
+        enter(g); CHECK(poll_first(g, kFlagSuccess) == kFlagSuccess);
+        OwnerThread* o = mhnet_native_test_owner();
+        for (int i = 0; i < 4; ++i) CHECK([g sendUDPALL:envelope(all)] == 0);
+        CHECK(wait_for([&] { return o->stats().lobby_dequeued == 4; }));
+        auto v = mhnet_native_test_lobby();
+        CHECK(v.capture_records == 1 && v.capture_bytes == 16 + record_bytes);   // `written` is the complete-record boundary.
+        const std::string path = only_capture(cap);
+        struct stat st{}; CHECK(!path.empty() && stat(path.c_str(), &st) == 0);
+        CHECK(st.st_size == static_cast<off_t>(16 + record_bytes + 41));         // Incomplete final record kept.
+        const std::string bytes = read_file(path);                              // A reader stops at the partial tail.
+        CHECK(bytes.size() == 16 + record_bytes + 41 && bytes.compare(0, 8, "MHNLCAP1") == 0);
+        CHECK(static_cast<unsigned char>(bytes[16]) == record_bytes);            // Record 1 is complete and readable.
+        cancel_wrapper(g, false);
+        CHECK(wait_for([&] { return pro.live() == 0; }));
+        [g matchEnd];
+        mhnet_native_shutdown();
+        mhnet_native_test_inject_capture_write({});
+        mhnet_native_test_inject_capture_truncate({});
+    }
+}
+
+// Stage 4C.3B.1 (review L1): the outbound lobby queue is closed inside the shutdown critical
+// section, immediately after the backend is disabled. Concurrent senders during shutdown never
+// crash, no entry is accepted after permanent shutdown, and every accepted entry is accounted
+// (entries already dequeued by the owner complete on the owner thread; entries still queued are
+// discarded by the close and counted as flushed).
+static void test_lobby_shutdown_race(GameCenterSupport* g) {
+    FakePro pro; pro.members = {remote()};
+    reset_lobby(pro, write_config("lobby-race.json", config_with("\"lobby_udp\": \"dry_run\"").c_str()));
+    [g authenticatePlayer];
+    enter(g); CHECK(poll_first(g, kFlagSuccess) == kFlagSuccess);
+    const std::string ball = broadcast_alias();
+    const auto all = lobby_record(0x6003, 2, ball.c_str());
+    std::atomic<bool> go{true}; std::atomic<int> odd{0};
+    std::vector<std::thread> senders;
+    for (int t = 0; t < 4; ++t) senders.emplace_back([&] {
+        while (go) {
+            @autoreleasepool {
+                const int r = [g sendUDPALL:envelope(all)];
+                if (r < -1 || r > 1) ++odd;
+            }
+        }
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    mhnet_native_shutdown();
+    // After permanent shutdown returns, no new entry is accepted: the attempt is failed, so the
+    // hook answers -1 (not matching), and the closed queue refuses even a raw push.
+    CHECK([g sendUDPALL:envelope(all)] == -1);
+    auto v = mhnet_native_test_lobby();
+    PeerTicket bc{};
+    CHECK(v.outbound->push(bc, all.data(), all.size(), 0) == OutboundLobbyQueue::Push::closed);
+    const auto q = v.outbound->stats();
+    CHECK(q.pushed == q.popped + q.flushed && q.depth == 0);       // Every accepted entry is accounted.
+    go = false; for (auto& th : senders) th.join();
+    CHECK(odd == 0 && calls_total() == 0 && pro.live() == 0 && pro.socket_calls_off_worker == 0);
+    const auto s = mhnet_native_test_owner()->stats();
+    CHECK(s.lobby_dequeued == q.popped);
+    CHECK(s.lobby_dequeued == s.lobby_translated + s.lobby_rejected + s.lobby_stale_generation + s.lobby_stale_peer);
+    [g matchEnd];
+}
+
+static void test_lobby_concurrency(GameCenterSupport* g) {
+    // Game threads sending while the hall is cancelled and the runtime shut down: every result
+    // is -1, 0 or 1; no crash, no GameKit call, every accepted datagram is translated or flushed.
+    FakePro pro; pro.members = {remote()};
+    reset_lobby(pro, write_config("lobby-conc.json", config_with("\"lobby_udp\": \"dry_run\"").c_str()));
+    [g authenticatePlayer];
+    enter(g); CHECK(poll_first(g, kFlagSuccess) == kFlagSuccess);
+    const std::string ball = broadcast_alias();
+    const auto all = lobby_record(0x6003, 2, ball.c_str());
+    const auto uni = lobby_record(0x6003, 2, "024d48000002\0\0\0\0");
+    std::atomic<bool> go{true}; std::atomic<int> odd{0};
+    std::vector<std::thread> senders;
+    for (int t = 0; t < 3; ++t) senders.emplace_back([&, t] {
+        while (go) {
+            @autoreleasepool {
+                const int r = (t == 0) ? [g sendUDP:envelope(uni) playerID:@"024d48000002"] : [g sendUDPALL:envelope(all)];
+                if (r < -1 || r > 1) ++odd;
+                char buf[64]; char sender[16]; unsigned short port;
+                if ([g receiveUDP:buf maxLength:64 sender:sender recvPort:&port] != 0) ++odd;
+            }
+        }
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(40));
+    cancel_wrapper(g, false);
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    enter(g);
+    std::this_thread::sleep_for(std::chrono::milliseconds(40));
+    mhnet_native_shutdown();
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    go = false; for (auto& th : senders) th.join();
+    CHECK(odd == 0 && calls_total() == 0 && pro.live() == 0);
+    const auto v = mhnet_native_test_lobby();
+    const auto q = v.outbound->stats();
+    const auto s = mhnet_native_test_owner()->stats();
+    CHECK(q.depth == 0 && q.pushed == v.accepted && q.pushed == q.popped + q.flushed && s.lobby_dequeued == q.popped);
+    CHECK(s.lobby_dequeued == s.lobby_translated + s.lobby_rejected + s.lobby_stale_generation + s.lobby_stale_peer);
+    [g matchEnd];
+}
+
 int main() {
     @autoreleasepool {
         char templ[] = "/tmp/mhnet-native-test-XXXXXX";
@@ -712,6 +1172,13 @@ int main() {
         test_shutdown_lifecycle(g);
         test_startup_diagnostics(g, mhnet_probe::log_path());
         test_local_network_probe(g, mhnet_probe::log_path());
+        test_lobby_modes(g);
+        test_lobby_dry_run(g, mhnet_probe::log_path());
+        test_lobby_capture(g);
+        test_lobby_capture_default_limit(g);
+        test_lobby_capture_failures(g);
+        test_lobby_concurrency(g);
+        test_lobby_shutdown_race(g);
         [g release];
         mhnet_probe::shutdown();
     }

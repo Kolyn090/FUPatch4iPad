@@ -17,7 +17,7 @@ inline constexpr std::size_t kMaxConfigNickname = 32;
 enum class ConfigStatus : std::uint8_t {
     ok, missing, io_error, too_large, malformed, duplicate_key, unknown_key, missing_field,
     wrong_type, unsupported_schema, invalid_address, invalid_policy, invalid_mac,
-    invalid_nickname, invalid_hall, ambiguous_hall,
+    invalid_nickname, invalid_hall, ambiguous_hall, invalid_lobby_udp,
 };
 const char* config_status_name(ConfigStatus status) noexcept;
 
@@ -26,11 +26,19 @@ struct HallMapping {
     GroupName group{};         // Exact 8-byte PRO group, e.g. MHP2Q000.
     RoomSelection room{};      // MHNet room for that group.
 };
+// Stage 4C.3 optional lobby UDP mode (`"lobby_udp"`). Absent = disabled = 4C.2 behaviour. These are
+// the architectural modes; which of them a build actually enables is decided by the runtime (4C.3B
+// enables dry_run only). An unknown value refuses the whole configuration (never a transmission).
+enum class LobbyUdpMode : std::uint8_t { disabled, dry_run, receive_only, bidirectional };
+const char* lobby_udp_mode_name(LobbyUdpMode mode) noexcept;
+
 struct NativeConfig {
     LanPolicy lan{};           // local, server endpoint, peer allowlist (validated).
     MacAddress mac{};          // Locally administered unicast virtual MAC.
     std::string nickname{};    // Printable ASCII, 1..32 bytes, PRO nickname.
     HallMapping hall{};        // Exactly one explicit custom hall (experimental).
+    LobbyUdpMode lobby_udp{LobbyUdpMode::disabled};   // Optional "lobby_udp".
+    bool lobby_capture{};      // Optional "lobby_capture": explicit opt-in raw capture (bounded, local).
 };
 
 // The game's own retained-descriptor formula on the standard (Q) task path, CONFIRMED in

@@ -504,6 +504,23 @@ Status Session::send_lobby(TransportHandle h, const MacAddress& outer, LobbyInpu
     if (s == Status::ok) for (const auto op : out) track(SessionLayer::pdp, op);
     trace(SessionLayer::pdp, s, 0, 0, h.incarnation, 10000, converted.size(), true); return s;
 }
+Status Session::translate_outbound_lobby(const MacAddress& outer, LobbyInput input, LobbyBytes& out) noexcept {
+    auto s = before(true); if (s != Status::ok) return s;
+    // Stage 4C.3B.1 (review M1): the same routing preflight as PdpBridge::submit_lobby, applied
+    // before the active-peer check and translation, so a datagram the bridge would refuse at
+    // preflight is rejected here too and can never be counted as translated. The context is the
+    // session's own translation context: the routing checks are source-independent and the
+    // experimental gate is the same flag the bridge would receive.
+    const LobbyContext context = lobby_context(config_.local.mac, LobbyDirection::native_to_psp);
+    LobbyRoute route{};
+    s = preflight_outbound_lobby_route(context, outer, input, route);
+    if (s != Status::ok) return s;
+    if (!broadcast(outer)) { PeerEntry peer; s = registry_->lookup_active(membership_, outer, peer); if (s != Status::ok) { trace(SessionLayer::membership, s); return s; } }
+    LobbyBytes converted; s = translate_lobby_datagram(*registry_, context, input, converted).status;
+    trace(SessionLayer::codec, s, 0, 0, 0, 10000, input.size, true, key(input, true));
+    if (s == Status::ok) out = std::move(converted);
+    return s;
+}
 SessionLobbyReceiveResult Session::receive_lobby(TransportHandle h, PdpDatagram& out) noexcept {
     auto s = before(true); if (s != Status::ok) return {s, false};
     if (!lobby_owner(h)) return {Status::invalid_endpoint, false};

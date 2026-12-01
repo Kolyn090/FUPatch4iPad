@@ -195,18 +195,12 @@ Status PdpBridge::submit_lobby(const MacAddress& destination, LobbyInput input, 
     if (input.size != 0 && input.data == nullptr) return Status::invalid_argument;
     if (input.size > kMaxPdpDatagram) return Status::too_large;
     // Routing preflight uses the codec's own validated parser (same allowlist/gate as translation).
+    // Stage 4C.3B.1 (review M1): shared with Session::translate_outbound_lobby, so the dry-run
+    // translation and this transmission path apply identical routing rules.
     LobbyContext context{}; context.direction = LobbyDirection::native_to_psp; context.experimental_hall = options_.experimental_hall;
     LobbyRoute route{};
-    const auto routed = inspect_lobby_route(context, input, route);
-    if (routed.status != Status::ok) return routed.status;
-    if (route.conflicting_unicast || (route.broadcast != 0 && route.unicast != 0)) return Status::invalid_endpoint;
-    if (!broadcast_mac(destination) && route.unicast != 0) {
-        // A unicast request must match its records' destination; a broadcast request may carry one
-        // unicast destination (PSP-style targeted inner broadcast; receivers filter).
-        NativePeerAlias outer{};
-        if (encode_unicast(destination, outer) != Status::ok) return Status::invalid_mac;
-        if (!std::equal(outer.begin(), outer.end(), route.destination.begin())) return Status::invalid_endpoint;
-    }
+    const auto routed = preflight_outbound_lobby_route(context, destination, input, route);
+    if (routed != Status::ok) return routed;
     // Reserve a full fan-out of pending slots and terminal-result capacity before admission.
     const std::size_t pending = pending_count(), fanout = kMaxPeers - 1;
     if (options_.pending_sends - pending < fanout || options_.completions - pending - completed_count_ < fanout)

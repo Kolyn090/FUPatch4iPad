@@ -5,6 +5,7 @@
 #error "mhnet_native_testing.h is for host tests only"
 #endif
 #include "mhnet/native_owner.hpp"
+#include "mhnet/native_lobby.hpp"
 #include "local_network_probe.hpp"
 #include <functional>
 #include <string>
@@ -21,7 +22,27 @@ struct MHNetNativeTestEnvironment {
     mhnet_native::ProbeBackend* probe_backend{};   // nullptr: the Network framework backend.
     bool foreground{true};                         // Initial app-active state.
     std::uint64_t probe_timeout_ms{};              // 0: default (5000).
+    std::string capture_directory;                 // Stage 4C.3B raw capture directory ("" = none).
+    std::uint64_t capture_limit_bytes{};           // 0: default (4 MiB).
+    std::function<void()> lobby_tap_hook;          // Runs on the owner thread before each lobby tap record.
 };
+// Stage 4C.3B lobby dry-run state. Capture counters are written by the owner thread: read them
+// only after the owner is idle (tests step or stop it first).
+struct MHNetNativeLobbyTestView {
+    mhnet::native::LobbyUdpMode effective_mode{mhnet::native::LobbyUdpMode::disabled};
+    mhnet::native::OutboundLobbyQueue* outbound{};
+    mhnet::native::InboundLobbyQueue* inbound{};
+    unsigned long long accepted{}, unmatched{}, malformed{}, unsupported_type{}, unsupported_port{};
+    unsigned long long bad_destination{}, full{}, closed{}, too_large{};
+    unsigned long long capture_records{}, capture_bytes{}, capture_dropped{};
+};
+MHNetNativeLobbyTestView mhnet_native_test_lobby();
+// Stage 4C.3B.1 (review L2/L5): capture storage fault injection for host tests. The injected
+// function fully replaces the syscall, so a test that wants real bytes written must call
+// ::write itself. Pass an empty std::function to restore the real syscall. `write` may return
+// a short count or -1; `ftruncate` returning -1 simulates a truncation that cannot complete.
+void mhnet_native_test_inject_capture_write(std::function<ssize_t(int, const void*, std::size_t)> write);
+void mhnet_native_test_inject_capture_truncate(std::function<int(int, off_t)> ftruncate);
 // Opens the diagnostic log (once per process).
 bool mhnet_native_test_open_log(const char* directory);
 // Replaces the runtime used by the hooks. The previous runtime is permanently shut down and

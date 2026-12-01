@@ -21,6 +21,10 @@
 #include <os/log.h>
 #include <stdlib.h>
 #include <unistd.h>
+#include <fcntl.h>
+#include <dirent.h>
+#include <sys/stat.h>
+#include <ctime>
 
 #include <atomic>
 #include <chrono>
@@ -35,6 +39,7 @@
 #include "local_network_probe.hpp"
 #include "local_network_probe_apple.h"
 #include "mhnet/native_owner.hpp"
+#include "mhnet/native_lobby.hpp"
 #include "../probe/probe_log.h"
 #ifdef MHNET_NATIVE_TESTING
 #include "mhnet_native_testing.h"
@@ -50,7 +55,7 @@ using namespace mhnet::native;
 
 namespace {
 
-constexpr const char* kVersion = "4C.2.4B-1";
+constexpr const char* kVersion = "4C.3B-1";
 constexpr const char* kExpectedBundleId = "local.fupatch.mhfu.mhnet";   // Compared only; never logged.
 
 // Diagnostic channels (rate limiting and call summaries); at most mhnet_probe::kChannels.
@@ -81,6 +86,141 @@ class Bootstrap final : public ConfigSource {
 public:
     Runtime* runtime{};
     ConfigStatus load(NativeConfig& out) override;
+};
+
+// ------------------------------------------------------------------------------- lobby (4C.3B)
+// Opt-in raw capture of outbound native lobby datagrams (dry run). Payloads contain the hunter's
+// name, persistent save ID and other character data: local only (app Documents/MHNetCapture),
+// never logged, bounded per launch, exclusive create, at most kMaxCaptureFiles files. Written only
+// on the owner thread (from the lobby tap).
+#ifdef MHNET_NATIVE_TESTING
+// Stage 4C.3B.1 (review L2/L5) host-test fault injection for capture storage. Empty functions
+// select the real syscalls. `write` may return a short count (a partial write; write_all retries,
+// and a later failure leaves a partial record) or -1. `ftruncate` failing simulates a truncation
+// that cannot be completed.
+struct CaptureInject {
+    std::function<ssize_t(int, const void*, std::size_t)> write;
+    std::function<int(int, off_t)> ftruncate;
+};
+CaptureInject g_capture_inject;
+#endif
+class LobbyCapture {
+public:
+    static constexpr unsigned kMaxCaptureFiles = 8;
+    bool enabled{};
+    std::string directory;
+    std::uint64_t limit_bytes{4u << 20};
+    std::uint64_t written{}, records{}, dropped{};
+    bool failed{}, limit_logged{};
+    ~LobbyCapture() { if (fd_ >= 0) ::close(fd_); }
+    void write(const LobbyTranslation& t, std::uint64_t now_ms) noexcept {
+        if (!enabled || failed) return;
+        if (fd_ < 0 && !open_file()) { failed = true; mhnet_probe::post("lobby.capture", "unavailable"); return; }
+        // Record (little-endian): u32 size, u64 ms, u64 generation, u64 sequence, u16 key, u8 kind
+        // (1 = native outbound), u8 status, u32 native size, u32 psp size, native bytes, psp bytes.
+        // A reader must stop at the first record whose size exceeds the remaining bytes: after a
+        // write failure the file is cut back to the last complete record, but if that truncation
+        // itself fails (logged), the file can end with an incomplete final record.
+        const std::uint64_t size = 40 + t.native_size + t.psp_size;
+        if (written + size > limit_bytes) {
+            ++dropped;
+            if (!limit_logged) { limit_logged = true; const Field f[] = {{"bytes", static_cast<long long>(written)}}; mhnet_probe::post("lobby.capture_limit", f, 1); }
+            return;
+        }
+        std::uint8_t h[40] = {};
+        put(h, 0, static_cast<std::uint32_t>(size)); put64(h, 4, now_ms); put64(h, 12, t.generation); put64(h, 20, t.sequence);
+        h[28] = static_cast<std::uint8_t>(t.key & 0xFF); h[29] = static_cast<std::uint8_t>(t.key >> 8);
+        h[30] = 1; h[31] = static_cast<std::uint8_t>(t.status);
+        put(h, 32, static_cast<std::uint32_t>(t.native_size)); put(h, 36, static_cast<std::uint32_t>(t.psp_size));
+        if (!write_all(h, sizeof h) || !write_all(t.native, t.native_size) || !write_all(t.psp, t.psp_size)) {
+            failed = true; mhnet_probe::post("lobby.capture", "write failed");
+            // Stage 4C.3B.1 (review L2): cut the file back to the last complete record boundary
+            // (`written` advances only after a full record). If the truncation also fails, the
+            // failure is logged and capture stays disabled; the file then ends with a partial
+            // record, which readers must tolerate.
+            if (!truncate_to(written)) mhnet_probe::post("lobby.capture", "truncate failed");
+            return;
+        }
+        written += size; ++records;
+    }
+private:
+    int fd_ = -1;
+    static void put(std::uint8_t* p, int at, std::uint32_t v) { for (int i = 0; i < 4; ++i) p[at + i] = static_cast<std::uint8_t>(v >> (8 * i)); }
+    static void put64(std::uint8_t* p, int at, std::uint64_t v) { for (int i = 0; i < 8; ++i) p[at + i] = static_cast<std::uint8_t>(v >> (8 * i)); }
+    bool write_all(const std::uint8_t* p, std::size_t n) noexcept {
+        while (n) {
+#ifdef MHNET_NATIVE_TESTING
+            const ssize_t w = g_capture_inject.write ? g_capture_inject.write(fd_, p, n) : ::write(fd_, p, n);
+#else
+            const ssize_t w = ::write(fd_, p, n);
+#endif
+            if (w <= 0) { if (w < 0 && errno == EINTR) continue; return false; }
+            p += w; n -= static_cast<std::size_t>(w);
+        }
+        return true;
+    }
+    bool truncate_to(std::uint64_t size) noexcept {
+        if (fd_ < 0) return true;
+#ifdef MHNET_NATIVE_TESTING
+        if (g_capture_inject.ftruncate) return g_capture_inject.ftruncate(fd_, static_cast<off_t>(size)) == 0;
+#endif
+        return ::ftruncate(fd_, static_cast<off_t>(size)) == 0;
+    }
+    bool open_file() noexcept {
+        if (directory.empty()) return false;
+        // Retention (4C.3B.1 L3): eight files is a refusal limit, not rotation: existing captures
+        // are never deleted or rewritten, and an existing directory's permissions are never
+        // changed (mkdir is create-only). New directories are 0700 and new files 0600.
+        ::mkdir(directory.c_str(), 0700);
+        unsigned existing = 0;
+        if (DIR* d = ::opendir(directory.c_str())) {
+            while (dirent* e = ::readdir(d)) if (std::strncmp(e->d_name, "mhnet-lobby-", 12) == 0) ++existing;
+            ::closedir(d);
+        } else return false;
+        if (existing >= kMaxCaptureFiles) { mhnet_probe::post("lobby.capture", "file limit reached"); return false; }
+        char stamp[32]; const std::time_t now = std::time(nullptr); std::tm tm{}; gmtime_r(&now, &tm);
+        std::strftime(stamp, sizeof stamp, "%Y%m%dT%H%M%SZ", &tm);
+        const std::string path = directory + "/mhnet-lobby-" + stamp + "-" + std::to_string(getpid()) + ".cap";
+        fd_ = ::open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+        if (fd_ < 0) return false;
+        const std::uint8_t header[16] = {'M','H','N','L','C','A','P','1', 1,0,0,0, 0,0,0,0};
+        if (!write_all(header, sizeof header)) {
+            if (!truncate_to(0)) mhnet_probe::post("lobby.capture", "truncate failed");
+            ::close(fd_); fd_ = -1; return false;
+        }
+        written = sizeof header;
+        mhnet_probe::post("lobby.capture", "opened (contains hunter data; local only)");
+        return true;
+    }
+};
+
+// Game-thread send-hook counters (atomics; read by the monitor).
+struct LobbyHookStats {
+    std::atomic<unsigned long long> accepted{0}, unmatched{0}, malformed{0}, unsupported_type{0}, unsupported_port{0};
+    std::atomic<unsigned long long> bad_destination{0}, full{0}, closed{0}, too_large{0};
+};
+
+// Owner-thread tap: metadata log (values only, rate-limited) and optional capture.
+class NativeLobbyTap final : public LobbyTap {
+public:
+    LobbyCapture capture;
+    Clock* clock{};
+#ifdef MHNET_NATIVE_TESTING
+    std::function<void()> test_hook;               // Host tests: runs first, on the owner thread.
+#endif
+    void outbound(const LobbyTranslation& t) noexcept override {
+#ifdef MHNET_NATIVE_TESTING
+        if (test_hook) test_hook();
+#endif
+        if (mhnet_probe::allow(cSend)) {
+            const Field f[] = {{"gen", static_cast<long long>(t.generation)}, {"seq", static_cast<long long>(t.sequence)},
+                               {"key", t.key}, {"records", static_cast<long long>(t.records)},
+                               {"in", static_cast<long long>(t.native_size)}, {"out", static_cast<long long>(t.psp_size)},
+                               {"status", static_cast<long long>(t.status)}, {"bcast", t.broadcast ? 1 : 0}};
+            mhnet_probe::post("lobby.out", f, 8, t.status == Status::ok ? "translated" : "rejected");
+        }
+        capture.write(t, clock ? clock->now_ms() : 0);
+    }
 };
 
 // Process-lifetime state. Allocated once and never destroyed: the owner thread, the hooks and
@@ -116,6 +256,15 @@ struct Runtime {
         return (slash == std::string::npos ? std::string(".") : config_path.substr(0, slash)) + "/lnprobe";
     }
     void init_probe(mhnet_native::ProbeOptions options = {});
+    // Stage 4C.3B lobby UDP. `lobby_mode` is the *effective* mode (this build: disabled or dry_run);
+    // queues and tap exist only in dry_run, created once while the configuration is accepted.
+    std::atomic<int> lobby_mode{static_cast<int>(LobbyUdpMode::disabled)};
+    std::unique_ptr<OutboundLobbyQueue> lobby_out;
+    std::unique_ptr<InboundLobbyQueue> lobby_in;
+    NativeLobbyTap lobby_tap;
+    LobbyHookStats lobby_hooks;
+    std::string capture_directory;
+    std::uint64_t capture_limit_bytes{4u << 20};
 };
 
 // Values only: probe id, generation, Network framework enums, errno, durations. Never an address.
@@ -173,6 +322,30 @@ ConfigStatus Bootstrap::load(NativeConfig& out) {
     std::lock_guard<std::mutex> lifecycle(runtime->lifecycle);
     if (runtime->shut_down.load()) { mhnet_probe::post("backend.init_refused", "permanently shut down"); return ConfigStatus::io_error; }
     if (runtime->before_owner_start) runtime->before_owner_start();
+    // Stage 4C.3B: this build implements dry_run only. receive_only and bidirectional are valid
+    // configuration values but are not authorized here: they run as disabled (no UDP at all).
+    {
+        LobbyUdpMode effective = out.lobby_udp == LobbyUdpMode::dry_run ? LobbyUdpMode::dry_run : LobbyUdpMode::disabled;
+        if (effective == LobbyUdpMode::dry_run) {
+            try {
+                runtime->lobby_out.reset(new OutboundLobbyQueue(32));
+                runtime->lobby_in.reset(new InboundLobbyQueue(64));
+            } catch (...) { runtime->lobby_out.reset(); runtime->lobby_in.reset(); effective = LobbyUdpMode::disabled; }
+        }
+        if (effective == LobbyUdpMode::dry_run) {
+            runtime->lobby_tap.clock = runtime->clock;
+            runtime->lobby_tap.capture.enabled = out.lobby_capture;
+            runtime->lobby_tap.capture.directory = runtime->capture_directory;
+            runtime->lobby_tap.capture.limit_bytes = runtime->capture_limit_bytes;
+            runtime->environment.lobby_outbound = runtime->lobby_out.get();
+            runtime->environment.lobby_inbound = runtime->lobby_in.get();
+            runtime->environment.lobby_tap = &runtime->lobby_tap;
+        }
+        runtime->lobby_mode.store(static_cast<int>(effective));
+        const Field f[] = {{"requested", static_cast<long long>(out.lobby_udp)}, {"effective", static_cast<long long>(effective)},
+                           {"capture", effective == LobbyUdpMode::dry_run && out.lobby_capture ? 1 : 0}};
+        mhnet_probe::post("lobby_udp", f, 3, lobby_udp_mode_name(effective));
+    }
     std::unique_ptr<OwnerThread> thread;
     Status st = OwnerThread::create(runtime->adapter, *runtime->clock, runtime->environment, runtime->owner_options,
                                     runtime->thread_options, thread);
@@ -180,6 +353,8 @@ ConfigStatus Bootstrap::load(NativeConfig& out) {
     if (st != Status::ok) {
         // `thread` (never started) is destroyed here: nothing was connected. The adapter stays
         // attached to no running owner and the mode becomes pass-through.
+        runtime->lobby_mode.store(static_cast<int>(LobbyUdpMode::disabled));
+        runtime->environment.lobby_outbound = nullptr; runtime->environment.lobby_inbound = nullptr; runtime->environment.lobby_tap = nullptr;
         const Field f[] = {{"status", static_cast<long long>(st)}};
         mhnet_probe::post("backend.init_failed", f, 1, "configuration refused; original behaviour");
         return ConfigStatus::io_error;
@@ -232,6 +407,7 @@ struct Monitor {
     long long refused_blocked = -1, refused_busy = -1, refused_create = -1, refused_start = -1;
     unsigned long long start_records = 0;
     long long graceful = -1, forced = -1, closes = -1, uncertain_closes = -1, terminal = -1, lost = -1, unknown = -1;
+    unsigned long long lobby_send_sig = ~0ull, lobby_owner_sig = ~0ull;
 };
 std::mutex g_monitor_mutex;
 Monitor g_monitor;
@@ -310,6 +486,35 @@ void monitor() noexcept {
         mhnet_probe::post("owner.closes", f, 7);
         m.graceful = graceful; m.forced = forced; m.closes = closes; m.uncertain_closes = uncertain_closes;
         m.terminal = terminal; m.lost = lost; m.unknown = unknown;
+    }
+    // Stage 4C.3B lobby dry run (values only; change-only). Hook results and owner translation.
+    if (r->lobby_out) {
+        const LobbyHookStats& h = r->lobby_hooks;
+        const unsigned long long acc = h.accepted.load(), unm = h.unmatched.load(), mal = h.malformed.load();
+        const unsigned long long typ = h.unsupported_type.load(), prt = h.unsupported_port.load(), dst = h.bad_destination.load();
+        const unsigned long long ful = h.full.load(), clo = h.closed.load(), big = h.too_large.load();
+        const unsigned long long sig = acc + unm + mal + typ + prt + dst + ful + clo + big;
+        if (sig != m.lobby_send_sig && mhnet_probe::allow(cMonitorStats)) {
+            const Field f[] = {{"accepted", static_cast<long long>(acc)}, {"unmatched", static_cast<long long>(unm)},
+                               {"malformed", static_cast<long long>(mal)}, {"type", static_cast<long long>(typ)},
+                               {"port", static_cast<long long>(prt)}, {"destination", static_cast<long long>(dst)},
+                               {"full", static_cast<long long>(ful)}, {"closed", static_cast<long long>(clo)},
+                               {"too_large", static_cast<long long>(big)}};
+            mhnet_probe::post("lobby.send", f, 9);
+            m.lobby_send_sig = sig;
+        }
+        const OutboundLobbyStats q = r->lobby_out->stats();
+        const unsigned long long osig = s.lobby_dequeued + s.lobby_translated + s.lobby_rejected + s.lobby_stale_generation +
+                                        s.lobby_stale_peer + s.lobby_flushed + q.flushed;
+        if (osig != m.lobby_owner_sig && mhnet_probe::allow(cMonitorStats)) {
+            const Field f[] = {{"dequeued", static_cast<long long>(s.lobby_dequeued)}, {"translated", static_cast<long long>(s.lobby_translated)},
+                               {"rejected", static_cast<long long>(s.lobby_rejected)}, {"stale_gen", static_cast<long long>(s.lobby_stale_generation)},
+                               {"stale_peer", static_cast<long long>(s.lobby_stale_peer)}, {"flushed", static_cast<long long>(q.flushed)},
+                               {"high_water", static_cast<long long>(q.high_water)},
+                               {"data_plane", v.udp_data_plane ? 1 : 0}};
+            mhnet_probe::post("lobby.owner", f, 8);
+            m.lobby_owner_sig = osig;
+        }
     }
 }
 
@@ -530,11 +735,58 @@ std::size_t data_length(id data) {
     return [static_cast<NSData*>(data) length];
 }
 
+// Stage 4C.3B native send (dry run). Game-facing results mirror the originals (0x1004558DC /
+// 0x100455994): -1 when not matched; 1 for a datagram that cannot be accepted (malformed or
+// non-type-0 envelope, a port other than 10000, an empty or oversized payload, a destination that
+// is not an admitted remote, a full or closed queue); 0 once the payload is copied into the
+// bounded queue (local acceptance only, like GameKit's unreliable mode). Later failures
+// (translation, peer departure) are counted on the owner thread and never reported to the game.
+// `player` == nil means sendUDPALL (broadcast).
+int lobby_send(Runtime* r, Adapter* a, id data, id player) {
+    LobbyHookStats& hs = r->lobby_hooks;
+    if (!a->matching_flg()) { ++hs.unmatched; return -1; }
+    if (!data || ![data isKindOfClass:[NSData class]]) { ++hs.malformed; return 1; }
+    NSData* d = static_cast<NSData*>(data);
+    const std::size_t length = [d length];
+    const auto* bytes = static_cast<const std::uint8_t*>([d bytes]);
+    // Envelope written by wrapper 0x100456D44: [0] type 0, [1] unwritten, [2..3] port LE.
+    if (length < 4 || !bytes) { ++hs.malformed; return 1; }
+    if (bytes[0] != 0) { ++hs.unsupported_type; return 1; }
+    const unsigned port = static_cast<unsigned>(bytes[2]) | (static_cast<unsigned>(bytes[3]) << 8);
+    if (port != kLobbyPort) { ++hs.unsupported_port; return 1; }
+    const std::size_t size = length - 4;
+    if (size == 0) { ++hs.malformed; return 1; }
+    if (size > kLobbyEntryBytes) { ++hs.too_large; return 1; }
+    PeerTicket ticket{};
+    if (!player) {
+        if (!a->broadcast_ticket(ticket)) { ++hs.unmatched; return -1; }
+    } else {
+        if (![player isKindOfClass:[NSString class]]) { ++hs.bad_destination; return 1; }
+        const char* text = [static_cast<NSString*>(player) UTF8String];
+        if (!text || ::strnlen(text, 17) != 12) { ++hs.bad_destination; return 1; }
+        NativePeerAlias alias{};
+        std::memcpy(alias.data(), text, 12);                           // 12 hex + 4 NUL.
+        if (!a->resolve_peer(alias, ticket)) { ++hs.bad_destination; return 1; }
+    }
+    switch (r->lobby_out->push(ticket, bytes + 4, size, r->clock->now_ms())) {   // Copied here.
+    case OutboundLobbyQueue::Push::ok: ++hs.accepted; wake_owner(); return 0;
+    case OutboundLobbyQueue::Push::full: ++hs.full; return 1;
+    case OutboundLobbyQueue::Push::closed: ++hs.closed; return 1;
+    case OutboundLobbyQueue::Push::too_large: ++hs.too_large; return 1;
+    }
+    return 1;
+}
+
+bool lobby_dry_run(Runtime* r) noexcept {
+    return r && r->lobby_out && r->lobby_mode.load() == static_cast<int>(LobbyUdpMode::dry_run);
+}
+
 int (*o_sendUDP)(id, SEL, id, id);                                      // i32@0:8@16@24
 int h_sendUDP(id self, SEL cmd, id data, id player) {
     COUNT(cSend);
     Adapter* a = mhnet_mode();
     if (!a) return o_sendUDP(self, cmd, data, player);
+    if (Runtime* r = runtime(); lobby_dry_run(r)) return lobby_send(r, a, data, player ? player : [NSNull null]);
     const std::size_t length = data_length(data);                      // Objective-C call outside any adapter lock.
     const int r = a->send_udp(length);                                  // Accepted and dropped: UDP inactive.
     if (mhnet_probe::allow(cSend)) post_value("udp.dropped", "len", static_cast<long long>(length));
@@ -546,6 +798,7 @@ int h_sendUDPALL(id self, SEL cmd, id data) {
     COUNT(cSend);
     Adapter* a = mhnet_mode();
     if (!a) return o_sendUDPALL(self, cmd, data);
+    if (Runtime* r = runtime(); lobby_dry_run(r)) return lobby_send(r, a, data, nil);
     const std::size_t length = data_length(data);
     const int r = a->send_udp(length);
     if (mhnet_probe::allow(cSend)) post_value("udp.dropped", "len", static_cast<long long>(length));
@@ -741,7 +994,9 @@ const char* channel_name(unsigned c) {
 void stop_runtime(Runtime* r) noexcept {
     if (!r) return;
     OwnerThread* o = nullptr;
-    { std::lock_guard<std::mutex> l(r->lifecycle); r->shut_down.store(true); o = r->owner.load(); r->adapter.disable_backend(); }
+    { std::lock_guard<std::mutex> l(r->lifecycle); r->shut_down.store(true); o = r->owner.load();
+      r->adapter.disable_backend();
+      if (r->lobby_out) r->lobby_out->close(); }   // Same critical section as production (L1).
     if (r->probe) r->probe->shutdown();
     if (o) (void)o->stop();                        // Joins the worker.
 }
@@ -810,6 +1065,7 @@ extern "C" MHNetNativeStatus mhnet_native_initialize(const char* documents) {
         try {
             g_steady = new SteadyClock();
             auto* r = new Runtime(base + "/MHNetConfig/mhnet.json", *g_steady);
+            r->capture_directory = base + "/MHNetCapture";
             r->init_probe();
             g_runtime.store(r, std::memory_order_release);
         } catch (...) {
@@ -836,6 +1092,14 @@ extern "C" void mhnet_native_shutdown(void) {
         first = !r->shut_down.exchange(true);
         owner = r->owner.load(std::memory_order_acquire);
         r->adapter.disable_backend();
+        // Stage 4C.3B.1 (review L1): close the outgoing lobby queue inside the same critical
+        // section, immediately after the backend is disabled, so no datagram can be accepted
+        // after permanent shutdown. Lock order: lifecycle -> Adapter state lock (disable_backend,
+        // released) -> queue leaf lock (close). The queue lock is never held across another lock
+        // and no path takes it before lifecycle, so this ordering cannot invert. Entries already
+        // dequeued by the owner run to completion on the owner thread (translated or rejected,
+        // still counted); entries still queued are discarded and counted as flushed.
+        if (r->lobby_out) r->lobby_out->close();
     }
     if (first) mhnet_probe::post("backend.shutdown", "permanent");
     // Outside the lifecycle lock (it joins the worker). Every caller, including a repeated or
@@ -866,6 +1130,9 @@ bool mhnet_native_test_reset_runtime(const MHNetNativeTestEnvironment& e) {
     r->before_owner_start = e.before_owner_start;
     r->probe_backend = e.probe_backend;
     r->app_active.store(e.foreground);
+    r->capture_directory = e.capture_directory;
+    r->lobby_tap.test_hook = e.lobby_tap_hook;
+    if (e.capture_limit_bytes) r->capture_limit_bytes = e.capture_limit_bytes;
     { mhnet_native::ProbeOptions o; if (e.probe_timeout_ms) o.timeout_ms = e.probe_timeout_ms; r->init_probe(o); }
     g_runtime.store(r, std::memory_order_release);
     { std::lock_guard<std::mutex> l(g_monitor_mutex); g_monitor = Monitor{}; }
@@ -878,6 +1145,26 @@ void mhnet_native_test_monitor() { monitor(); }
 void mhnet_native_test_set_foreground(bool active) { if (Runtime* r = runtime()) r->app_active.store(active); }
 mhnet_native::LocalNetworkProbe* mhnet_native_test_probe() { Runtime* r = runtime(); return r ? r->probe.get() : nullptr; }
 void mhnet_native_test_log_info(const void* dictionary) { log_info_flags((NSDictionary*)dictionary); }
+MHNetNativeLobbyTestView mhnet_native_test_lobby() {
+    MHNetNativeLobbyTestView v;
+    Runtime* r = runtime();
+    if (!r) return v;
+    v.effective_mode = static_cast<LobbyUdpMode>(r->lobby_mode.load());
+    v.outbound = r->lobby_out.get(); v.inbound = r->lobby_in.get();
+    const LobbyHookStats& h = r->lobby_hooks;
+    v.accepted = h.accepted; v.unmatched = h.unmatched; v.malformed = h.malformed; v.unsupported_type = h.unsupported_type;
+    v.unsupported_port = h.unsupported_port; v.bad_destination = h.bad_destination; v.full = h.full; v.closed = h.closed;
+    v.too_large = h.too_large;
+    v.capture_records = r->lobby_tap.capture.records; v.capture_bytes = r->lobby_tap.capture.written;
+    v.capture_dropped = r->lobby_tap.capture.dropped;
+    return v;
+}
+void mhnet_native_test_inject_capture_write(std::function<ssize_t(int, const void*, std::size_t)> write) {
+    g_capture_inject.write = std::move(write);
+}
+void mhnet_native_test_inject_capture_truncate(std::function<int(int, off_t)> ftruncate) {
+    g_capture_inject.ftruncate = std::move(ftruncate);
+}
 #endif
 
 #ifndef MHNET_NATIVE_NO_CONSTRUCTOR

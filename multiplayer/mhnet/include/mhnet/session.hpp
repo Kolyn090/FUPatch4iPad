@@ -128,6 +128,10 @@ public:
     Status send_lobby(TransportHandle owner, const MacAddress& outer_destination, LobbyInput native_datagram,
                       std::vector<TransportOperation>& out) noexcept;
     SessionLobbyReceiveResult receive_lobby(TransportHandle owner, PdpDatagram& out) noexcept;
+    // Stage 4C.3B dry run: exactly send_lobby's checks and native->PSP translation (joined session,
+    // active unicast destination or broadcast, codec with this session's registry and gate), but no
+    // PDP owner, transport or send. `out` is written only on success.
+    Status translate_outbound_lobby(const MacAddress& outer_destination, LobbyInput native_datagram, LobbyBytes& out) noexcept;
     Status synthetic_lobby_feed(const MacAddress& source, LobbyDirection direction, LobbyInput input, LobbyBytes& out) noexcept;
     Status synthetic_lobby_finish(const MacAddress& source, LobbyDirection direction, LobbyBytes& out) noexcept;
     Status diagnose_gameplay(TransportHandle handle, TransportInput input, std::vector<TransportBytes>& out) noexcept;
