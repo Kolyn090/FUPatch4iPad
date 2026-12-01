@@ -74,4 +74,14 @@ unsigned long long now_ns();
 unsigned long long thread_id();
 bool is_main_thread();
 
+#ifdef MHNET_NATIVE_TESTING
+// Stage 4C.3B.3 (refinement 4): deterministic host-test fault injection for open_log. When
+// set, the file-creation step fails (create_failed) without touching storage -- chmod-based
+// tests are unreliable under privileged runners. Production builds compile this away.
+void test_inject_open_failure(bool fail);
+// Mid-session writer failure: makes every record write fail with EIO while the log stays
+// open (refinement 6: separate from startup refusal). Records are dropped and counted; the
+// session is unaffected. Production builds compile this away.
+void test_inject_write_failure(bool fail);
+#endif
 }  // namespace mhnet_probe

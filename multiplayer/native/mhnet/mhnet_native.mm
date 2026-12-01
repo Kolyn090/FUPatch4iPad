@@ -55,7 +55,7 @@ using namespace mhnet::native;
 
 namespace {
 
-constexpr const char* kVersion = "4C.3B-1";
+constexpr const char* kVersion = "4C.3B-2";
 constexpr const char* kExpectedBundleId = "local.fupatch.mhfu.mhnet";   // Compared only; never logged.
 
 // Diagnostic channels (rate limiting and call summaries); at most mhnet_probe::kChannels.
@@ -265,6 +265,12 @@ struct Runtime {
     LobbyHookStats lobby_hooks;
     std::string capture_directory;
     std::uint64_t capture_limit_bytes{4u << 20};
+    // Stage 4C.3B.3: startup diagnostic capability, decided once by mhnet_native_initialize.
+    // It says the log FILE was opened; it does not prove later storage writes succeed (those
+    // failures are already counted, non-blocking drops in the writer). Experimental modes and
+    // the lnprobe require it; the control plane does not.
+    bool diagnostics_available{};
+    int diagnostics_status{-1};                   // mhnet_probe::OpenStatus at the startup attempt.
 };
 
 // Values only: probe id, generation, Network framework enums, errno, durations. Never an address.
@@ -326,6 +332,13 @@ ConfigStatus Bootstrap::load(NativeConfig& out) {
     // configuration values but are not authorized here: they run as disabled (no UDP at all).
     {
         LobbyUdpMode effective = out.lobby_udp == LobbyUdpMode::dry_run ? LobbyUdpMode::dry_run : LobbyUdpMode::disabled;
+        // Stage 4C.3B.3: experimental modes exist to produce evidence, so they require the
+        // diagnostic log. Without it the request is downgraded through the existing disabled
+        // path (the same one used for unimplemented modes); the control plane runs unchanged.
+        if (effective == LobbyUdpMode::dry_run && !runtime->diagnostics_available) {
+            effective = LobbyUdpMode::disabled;
+            os_log(OS_LOG_DEFAULT, "MHNet lobby experiment refused: diagnostics unavailable");
+        }
         if (effective == LobbyUdpMode::dry_run) {
             try {
                 runtime->lobby_out.reset(new OutboundLobbyQueue(32));
@@ -361,8 +374,10 @@ ConfigStatus Bootstrap::load(NativeConfig& out) {
     }
     runtime->owner.store(thread.release(), std::memory_order_release);   // Process lifetime.
     mhnet_probe::post("backend.owner_started");
-    // Stage 4C.2.4B: operator opt-in for the local network diagnostic, decided once (file presence).
-    if (runtime->probe) runtime->probe->set_enabled(::access(runtime->probe_flag_path().c_str(), F_OK) == 0);
+    // Stage 4C.2.4B: operator opt-in for the local network diagnostic, decided once (file
+    // presence). Stage 4C.3B.3: the probe's evidence is log-only, so it also requires
+    // diagnostics; without them the marker is ignored.
+    if (runtime->probe) runtime->probe->set_enabled(runtime->diagnostics_available && ::access(runtime->probe_flag_path().c_str(), F_OK) == 0);
     return ConfigStatus::ok;
 }
 
@@ -1053,30 +1068,52 @@ extern "C" MHNetNativeStatus mhnet_native_initialize(const char* documents) {
     const std::string base(documents);
     mhnet_probe::LogConfig config;
     const auto opened = mhnet_probe::open_log((base + "/MHNetDiagnostics").c_str(), "mhnet-native", config);
-    if (opened != mhnet_probe::OpenStatus::ok) {
-        // Without diagnostics the experiment cannot be verified: install nothing.
-        os_log(OS_LOG_DEFAULT, "MHNet log unavailable (%{public}s); no hooks installed", mhnet_probe::open_status_name(opened));
-        return MHNetNativeLogUnavailable;
+    // Stage 4C.3B.3: the log is a capability, never a gate on the multiplayer control plane.
+    // `already_open` (a second call in one process) counts as available. Startup availability
+    // says nothing about later storage failures: those are already counted, non-blocking
+    // drops in the writer (probe_log emit_line).
+    const bool diagnostics = opened == mhnet_probe::OpenStatus::ok || opened == mhnet_probe::OpenStatus::already_open;
+    if (diagnostics) {
+        const Field f[] = {{"pid", getpid()}, {"main", mhnet_probe::is_main_thread() ? 1 : 0}};
+        mhnet_probe::post("loaded", f, 2, kVersion);
+        @autoreleasepool { log_info_flags([[NSBundle mainBundle] infoDictionary]); }
     }
-    const Field f[] = {{"pid", getpid()}, {"main", mhnet_probe::is_main_thread() ? 1 : 0}};
-    mhnet_probe::post("loaded", f, 2, kVersion);
-    @autoreleasepool { log_info_flags([[NSBundle mainBundle] infoDictionary]); }
     if (!runtime()) {
         try {
             g_steady = new SteadyClock();
             auto* r = new Runtime(base + "/MHNetConfig/mhnet.json", *g_steady);
             r->capture_directory = base + "/MHNetCapture";
+            r->diagnostics_available = diagnostics;          // Before any 'active' claim (refinement 1).
+            r->diagnostics_status = static_cast<int>(opened);
             r->init_probe();
             g_runtime.store(r, std::memory_order_release);
         } catch (...) {
-            mhnet_probe::post("runtime", "unavailable; no hooks installed");
+            // Fail closed, unchanged: no runtime, no hooks, the game is untouched.
+            if (diagnostics) mhnet_probe::post("runtime", "unavailable; no hooks installed");
+            else os_log(OS_LOG_DEFAULT, "MHNet runtime unavailable; no hooks installed");
             mhnet_probe::start_writer();
             return MHNetNativeRuntimeUnavailable;
         }
     }
+    // The startup capability is decided once (runtime creation); the recorded status always
+    // reflects the most recent initialize attempt, so refusals are distinguishable.
+    if (Runtime* r = runtime()) r->diagnostics_status = static_cast<int>(opened);
     const MHNetNativeStatus status = mhnet_native_install("GameCenterSupport");
-    mhnet_probe::start_writer();
-    mhnet_probe::flush_wait(250);
+    if (diagnostics) {
+        mhnet_probe::start_writer();
+        mhnet_probe::flush_wait(250);
+    }
+    // Refinements 1 and 2: this breadcrumb is emitted only after the runtime exists and the
+    // transactional installation has succeeded, and it claims only that — hooks installed and
+    // experiments disabled. Whether MHNet is selected still depends on configuration
+    // validation at the first authenticatePlayer, exactly as with diagnostics available.
+    // A refused log never masks a hard failure: class/selector/signature/install errors are
+    // returned unchanged (each also has its own os_log line from mhnet_native_install).
+    if ((status == MHNetNativeInstalled || status == MHNetNativeAlreadyInstalled) && !diagnostics) {
+        os_log(OS_LOG_DEFAULT, "MHNet %{public}s: hooks installed; diagnostic log refused (%{public}s); experimental lobby modes disabled",
+               kVersion, mhnet_probe::open_status_name(opened));
+        return MHNetNativeDiagnosticsUnavailable;
+    }
     return status;
 }
 
@@ -1133,6 +1170,10 @@ bool mhnet_native_test_reset_runtime(const MHNetNativeTestEnvironment& e) {
     r->capture_directory = e.capture_directory;
     r->lobby_tap.test_hook = e.lobby_tap_hook;
     if (e.capture_limit_bytes) r->capture_limit_bytes = e.capture_limit_bytes;
+    // Stage 4C.3B.3: mirror the production startup decision — diagnostics availability is the
+    // live logger state at (re)initialization time.
+    r->diagnostics_available = mhnet_probe::is_open();
+    r->diagnostics_status = r->diagnostics_available ? static_cast<int>(mhnet_probe::OpenStatus::ok) : -1;
     { mhnet_native::ProbeOptions o; if (e.probe_timeout_ms) o.timeout_ms = e.probe_timeout_ms; r->init_probe(o); }
     g_runtime.store(r, std::memory_order_release);
     { std::lock_guard<std::mutex> l(g_monitor_mutex); g_monitor = Monitor{}; }
@@ -1145,6 +1186,10 @@ void mhnet_native_test_monitor() { monitor(); }
 void mhnet_native_test_set_foreground(bool active) { if (Runtime* r = runtime()) r->app_active.store(active); }
 mhnet_native::LocalNetworkProbe* mhnet_native_test_probe() { Runtime* r = runtime(); return r ? r->probe.get() : nullptr; }
 void mhnet_native_test_log_info(const void* dictionary) { log_info_flags((NSDictionary*)dictionary); }
+// Stage 4C.3B.3: the current runtime's startup diagnostics capability, and the OpenStatus of
+// the initialize-time attempt (the production path sets both once; resets mirror is_open()).
+bool mhnet_native_test_diagnostics_available() { Runtime* r = runtime(); return r && r->diagnostics_available; }
+int mhnet_native_test_diagnostics_status() { Runtime* r = runtime(); return r ? r->diagnostics_status : -1; }
 MHNetNativeLobbyTestView mhnet_native_test_lobby() {
     MHNetNativeLobbyTestView v;
     Runtime* r = runtime();
@@ -1185,7 +1230,9 @@ __attribute__((constructor)) static void mhnet_native_constructor() {
     @autoreleasepool {
         NSString* documents = [NSHomeDirectory() stringByAppendingPathComponent:@"Documents"];
         const MHNetNativeStatus s = mhnet_native_initialize([documents fileSystemRepresentation]);
-        if (s == MHNetNativeLogUnavailable || s == MHNetNativeRuntimeUnavailable) return;
+        // Stage 4C.3B.3: lifecycle observers follow successful hook installation, with or
+        // without diagnostics. Only hard integration failures skip them.
+        if (s != MHNetNativeInstalled && s != MHNetNativeAlreadyInstalled && s != MHNetNativeDiagnosticsUnavailable) return;
         observe(@"UIApplicationDidBecomeActiveNotification", ^{ if (Runtime* r = runtime()) r->app_active.store(true); });
         observe(@"UIApplicationWillResignActiveNotification", ^{ if (Runtime* r = runtime()) r->app_active.store(false); });
         observe(@"UIApplicationDidEnterBackgroundNotification", ^{ if (Runtime* r = runtime()) r->app_active.store(false); wake_owner(); monitor(); mhnet_probe::flush_wait(250); });

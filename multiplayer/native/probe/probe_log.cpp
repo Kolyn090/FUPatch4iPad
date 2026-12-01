@@ -56,9 +56,18 @@ dispatch_source_t g_timer = nullptr;
 std::atomic<unsigned long long> g_posted{0}, g_written{0}, g_dropped_capacity{0},
     g_dropped_file{0}, g_suppressed{0}, g_bytes{0};
 std::atomic<bool> g_file_limit{false};
+#ifdef MHNET_NATIVE_TESTING
+std::atomic<bool> g_inject_open_fail{false};    // Stage 4C.3B.3 host-test seam.
+std::atomic<bool> g_inject_write_fail{false};   // Stage 4C.3B.3 (refinement 6) host-test seam.
+#endif
 
 bool write_all(const char* data, std::size_t size) {
     while (size) {
+#ifdef MHNET_NATIVE_TESTING
+        // Stage 4C.3B.3 (refinement 6): deterministic mid-session write failure for host
+        // tests. EIO is set explicitly so the EINTR retry cannot loop on the injected result.
+        if (g_inject_write_fail.load()) { errno = EIO; return false; }
+#endif
         const ssize_t n = ::write(g_fd, data, size);
         if (n < 0) {
             if (errno == EINTR) continue;
@@ -160,6 +169,11 @@ const char* open_status_name(OpenStatus status) {
 
 unsigned long long now_ns() { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
 
+#ifdef MHNET_NATIVE_TESTING
+void test_inject_open_failure(bool fail) { g_inject_open_fail.store(fail); }
+void test_inject_write_failure(bool fail) { g_inject_write_fail.store(fail); }
+#endif
+
 unsigned long long thread_id() {
     std::uint64_t tid = 0;
     pthread_threadid_np(nullptr, &tid);
@@ -203,6 +217,10 @@ OpenStatus open_log(const char* directory, const char* prefix, const LogConfig& 
         std::free(b);
         return OpenStatus::no_memory;
     }
+#ifdef MHNET_NATIVE_TESTING
+    // Stage 4C.3B.3 (refinement 4): deterministic file-creation failure for host tests.
+    if (g_inject_open_fail.load()) { std::free(a); std::free(b); return OpenStatus::create_failed; }
+#endif
     const int fd = ::open(g_path, O_WRONLY | O_CREAT | O_EXCL | O_APPEND | O_CLOEXEC | O_NOFOLLOW, 0644);
     if (fd < 0) {
         std::free(a);

@@ -59,3 +59,8 @@ void mhnet_native_test_set_foreground(bool active);
 mhnet_native::LocalNetworkProbe* mhnet_native_test_probe();
 // Logs the Info.plist flags for `dictionary` (an NSDictionary*), as initialization does.
 void mhnet_native_test_log_info(const void* dictionary);
+// Stage 4C.3B.3 (approved seams): startup diagnostics capability of the current runtime and
+// the mhnet_probe::OpenStatus of the initialize-time attempt (reset-based runtimes mirror
+// mhnet_probe::is_open()). See probe_log.h's OpenStatus for the value meanings.
+bool mhnet_native_test_diagnostics_available();
+int mhnet_native_test_diagnostics_status();
