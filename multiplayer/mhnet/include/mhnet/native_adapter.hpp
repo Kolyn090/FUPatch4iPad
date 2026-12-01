@@ -1,6 +1,6 @@
 #pragma once
 // Stage 4C.2.1 portable native adapter core. It owns the game-facing GameCenterSupport state in
-// MHNet mode and talks to the (future, 4C.2.2) MHNet owner only through a bounded,
+// MHNet mode and talks to the MHNet owner (4C.2.2 BackendOwner, native_owner.hpp) only through a bounded,
 // non-droppable retirement ledger and generation-tagged results. No sockets, threads, GameKit,
 // UDP or gameplay transport here.
 //
@@ -140,6 +140,18 @@ public:
     // Enforces the deadline first; then leave (owed cleanup) before join; false if none.
     bool take_command(Command& out);
     Status deliver(const BackendResult& result);
+    // Stage 4C.2.2 revalidation immediately before an extracted join is started: true only while
+    // that join is still the current, pending, unexpired attempt (deadline applied first). A false
+    // answer is final for that generation: it is never wanted again.
+    bool join_wanted(std::uint64_t generation);
+    // Stage 4C.2.2 process-lifetime backend ownership: at most one backend owner is ever attached
+    // to an adapter (the adapter is a process-lifetime object in 4C.2.3). A second attach, also
+    // after the first owner detached, is refused (invalid_state), so no replacement owner can
+    // bypass an uncertain closure or a permanent shutdown. `unretired` reports slots already
+    // handed out (taken/retire_requested/leave_sent) whose retirement nobody can vouch for.
+    Status attach_backend(std::size_t& unretired);
+    void detach_backend();
+    bool backend_attached() const;
 
     // ---- Introspection for tests and diagnostics ----
     AttemptState attempt_state() const;
@@ -183,6 +195,7 @@ private:
     std::uint64_t started_ms_{};
     bool session_active_{};               // From join success until reset: alias in entry 0.
     std::array<LedgerEntry, kLedgerCapacity> ledger_{};
+    bool backend_attached_{}, backend_ever_attached_{};
     mutable AdapterStats stats_{};
 };
 } // namespace mhnet::native

@@ -1,0 +1,710 @@
+// Stage 4C.2.2: real PRO backend owner. The native Adapter drives the real ControlSocket,
+// Session, ProControl and PeerRegistry in LAN mode. Only the OS seams are simulated: a scripted
+// PRO server behind ControlSocketSyscalls (no real sockets) and an injected interface list.
+// Time is an injected clock, except the OwnerThread cadence in the threaded tests.
+#include "mhnet/native_owner.hpp"
+#include "test_support.hpp"
+
+#include <algorithm>
+#include <atomic>
+#include <cerrno>
+#include <chrono>
+#include <cstring>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+using namespace mhnet;
+using namespace mhnet::native;
+namespace {
+const Ipv4Address kLocal{192,168,1,20};
+const TransportEndpoint kServer{{192,168,1,10}, 27312};
+const Ipv4Address kStranger{192,168,1,99};     // Valid LAN address outside the allowlist.
+
+class FakeClock final : public Clock {
+public:
+    std::atomic<std::uint64_t> now{1000};
+    std::uint64_t now_ms() noexcept override { return now.load(); }
+};
+class FakeConfig final : public ConfigSource {
+public:
+    NativeConfig value{};
+    FakeConfig() {
+        value.lan.local = kLocal; value.lan.server = kServer;
+        value.lan.peers[0] = {192,168,1,30}; value.lan.peers[1] = {192,168,1,31}; value.lan.peers[2] = {192,168,1,32};
+        value.lan.peer_count = 3;
+        value.mac = {0x02,0x4d,0x48,0,0,1}; value.nickname = "Probe";
+        value.hall.hall = 24000; CHECK(native_custom_descriptor(24000, value.hall.room));
+        const char g[] = "MHP2Q000"; std::copy(g, g + 8, value.hall.group.begin());
+    }
+    ConfigStatus load(NativeConfig& out) override { out = value; return ConfigStatus::ok; }
+};
+class Interfaces final : public LocalInterfaceSource {
+public:
+    LocalInterfaceList value{}; std::size_t calls{};
+    std::function<void(std::size_t)> hook;           // Runs inside the listing (call number from 1).
+    Interfaces() { value.entries[0] = {{127,0,0,1}, true, true, true}; value.entries[1] = {kLocal, true, true, false}; value.count = 2; }
+    Status list(LocalInterfaceList& out) noexcept override { ++calls; if (hook) hook(calls); out = value; return Status::ok; }
+};
+// Remote k: MAC 02:4d:48:00:00:k at the allowlisted 192.168.1.(28+k) (k = 2..4).
+PeerConfig remote(std::uint8_t k) { return {{2,0x4d,0x48,0,0,k}, {192,168,1,static_cast<std::uint8_t>(28 + k)}, "Peer"}; }
+ProBytes connect_wire(const PeerConfig& p) {
+    ProBytes b(139,0); b[0]=2; std::copy(p.nickname.begin(),p.nickname.end(),b.begin()+1);
+    std::copy(p.mac.begin(),p.mac.end(),b.begin()+129); std::copy(p.ipv4.begin(),p.ipv4.end(),b.begin()+135); return b;
+}
+ProBytes disconnect_wire(Ipv4Address a) { ProBytes b{3,0,0,0,0}; std::copy(a.begin(),a.end(),b.begin()+1); return b; }
+const ProBytes kBssid{6,2,0x4d,0x48,0,0,9};
+
+// Scripted PRO server behind the ControlSocket OS seam. Thread-safe; hooks run outside its lock,
+// in the middle of the owner's socket operation (they model another thread acting at that moment).
+class FakePro final : public ControlSocketSyscalls {
+public:
+    struct Conn {
+        int fd{}; bool open{true}, uncertain{}, eof{}, logged_in{}, join_received{}, disconnect_received{};
+        std::vector<std::uint8_t> sent, inbound; std::size_t parsed{}; std::size_t pings{};
+    };
+    enum class Event { open, close, close_failed, join_received, disconnect_received, inbound_read };
+    mutable std::mutex m;
+    std::vector<Conn> conns; std::vector<Event> log;
+    int open_error{}, connect_error{EINPROGRESS}, so_error{}, close_error{};
+    bool connect_ready{true}, writable{true}, auto_join{true}, send_bssid{true};
+    std::vector<PeerConfig> members;                 // Records sent back on CONNECT, before the BSSID.
+    TransportEndpoint last_bind{};
+    std::function<void(Event)> hook;
+    int next_fd{20};
+    std::size_t live() const { std::lock_guard<std::mutex> l(m); std::size_t n = 0; for (const auto& c : conns) if (c.open) ++n; return n; }
+    std::size_t opened() const { std::lock_guard<std::mutex> l(m); return conns.size(); }
+    std::size_t count(Event e) const { std::lock_guard<std::mutex> l(m); return static_cast<std::size_t>(std::count(log.begin(), log.end(), e)); }
+    Conn last() const { std::lock_guard<std::mutex> l(m); if (conns.empty()) { Conn none; none.fd = -1; none.open = false; return none; } return conns.back(); }
+    void push(const ProBytes& b) { std::lock_guard<std::mutex> l(m); auto& c = conns.back(); c.inbound.insert(c.inbound.end(), b.begin(), b.end()); }
+    void hangup() { std::lock_guard<std::mutex> l(m); conns.back().eof = true; }
+    void set(bool FakePro::*knob, bool value) { std::lock_guard<std::mutex> l(m); this->*knob = value; }
+    void set_close_error(int e) { std::lock_guard<std::mutex> l(m); close_error = e; }
+
+    SocketCall open() noexcept override {
+        { std::lock_guard<std::mutex> l(m); if (open_error) return {-1, open_error};
+          Conn c; c.fd = next_fd++; conns.push_back(c); log.push_back(Event::open); }
+        fire(Event::open); std::lock_guard<std::mutex> l(m); return {conns.back().fd, 0};
+    }
+    SocketCall nonblocking(int) noexcept override { return {0,0}; }
+    SocketCall close_on_exec(int) noexcept override { return {0,0}; }
+    SocketCall no_sigpipe(int) noexcept override { return {0,0}; }
+    SocketCall bind(int, TransportEndpoint e) noexcept override { std::lock_guard<std::mutex> l(m); last_bind = e; return {0,0}; }
+    SocketCall connect(int, TransportEndpoint) noexcept override { std::lock_guard<std::mutex> l(m); return connect_error ? SocketCall{-1, connect_error} : SocketCall{0,0}; }
+    SocketCall poll(int fd, bool read, bool write, SocketReady& out) noexcept override {
+        std::lock_guard<std::mutex> l(m); auto* c = find(fd); if (!c) return {-1, EBADF};
+        out = {read && (!c->inbound.empty() || c->eof), write && writable && connect_ready, false, false}; return {1,0};
+    }
+    SocketCall socket_error(int) noexcept override { std::lock_guard<std::mutex> l(m); return {so_error,0}; }
+    SocketCall peer(int, TransportEndpoint& out) noexcept override { out = kServer; return {0,0}; }
+    SocketCall local(int, TransportEndpoint& out) noexcept override { out = {kLocal, 50000}; return {0,0}; }
+    SocketCall send(int fd, const std::uint8_t* data, std::size_t size) noexcept override {
+        std::vector<Event> events;
+        {
+            std::lock_guard<std::mutex> l(m); auto* c = find(fd); if (!c || !c->open) return {-1, EBADF};
+            if (!writable) return {-1, EAGAIN};
+            c->sent.insert(c->sent.end(), data, data + size);
+            parse(*c, events);
+        }
+        for (auto e : events) fire(e);
+        return {static_cast<std::int64_t>(size), 0};
+    }
+    SocketCall receive(int fd, std::uint8_t* data, std::size_t size) noexcept override {
+        std::size_t n = 0;
+        {
+            std::lock_guard<std::mutex> l(m); auto* c = find(fd); if (!c || !c->open) return {-1, EBADF};
+            if (c->inbound.empty()) return c->eof ? SocketCall{0,0} : SocketCall{-1, EAGAIN};
+            n = std::min(size, c->inbound.size());
+            std::copy(c->inbound.begin(), c->inbound.begin() + static_cast<std::ptrdiff_t>(n), data);
+            c->inbound.erase(c->inbound.begin(), c->inbound.begin() + static_cast<std::ptrdiff_t>(n));
+            log.push_back(Event::inbound_read);
+        }
+        fire(Event::inbound_read);
+        return {static_cast<std::int64_t>(n), 0};
+    }
+    SocketCall close(int fd) noexcept override {
+        Event e = Event::close; SocketCall r{0,0};
+        {
+            std::lock_guard<std::mutex> l(m); auto* c = find(fd); if (!c || !c->open) return {-1, EBADF};
+            if (close_error) { c->uncertain = true; e = Event::close_failed; r = {-1, close_error}; }  // Unknown: stays counted live.
+            else c->open = false;
+            log.push_back(e);
+        }
+        fire(e); return r;
+    }
+private:
+    Conn* find(int fd) { for (auto& c : conns) if (c.fd == fd) return &c; return nullptr; }
+    void fire(Event e) { std::function<void(Event)> h; { std::lock_guard<std::mutex> l(m); h = hook; } if (h) h(e); }
+    void parse(Conn& c, std::vector<Event>& events) {
+        for (;;) {
+            if (c.parsed >= c.sent.size()) return;
+            const auto op = c.sent[c.parsed]; std::size_t need = op == 1 ? 144 : op == 2 ? 9 : 1;
+            if (c.sent.size() - c.parsed < need) return;
+            if (op == 1) c.logged_in = true;
+            else if (op == 0) ++c.pings;
+            else if (op == 3) { c.disconnect_received = true; log.push_back(Event::disconnect_received); events.push_back(Event::disconnect_received); }
+            else if (op == 2) {
+                c.join_received = true; log.push_back(Event::join_received); events.push_back(Event::join_received);
+                if (auto_join) {
+                    for (const auto& p : members) { const auto b = connect_wire(p); c.inbound.insert(c.inbound.end(), b.begin(), b.end()); }
+                    if (send_bssid) c.inbound.insert(c.inbound.end(), kBssid.begin(), kBssid.end());
+                }
+            }
+            c.parsed += need;
+        }
+    }
+};
+
+// ---- Game-side helpers (sequences OBSERVED in Stage 4C.1C) ----
+void enter(Adapter& a, std::uint32_t group = 24000) {
+    a.set_player_group(group); a.set_match_online(true); a.set_first_match_making_flg(0); a.set_match_proc(kProcStart);
+}
+void cancel_wrapper(Adapter& a, bool force = false) {
+    a.set_match_proc(kProcCancel); a.set_first_match_making_flg(kFlagCancelled); a.match_cancel(); a.set_force_disconnect_flg(force);
+}
+std::string alias_of(const MacAddress& mac) { NativePeerAlias a{}; CHECK(encode_unicast(mac, a) == Status::ok); return std::string(a.begin(), a.end()); }
+MatchingInfo players(Adapter& a) { MatchingInfo r; std::memset(&r, 0xEE, sizeof(r)); a.get_match_players(&r); return r; }
+std::string person(const MatchingInfo& r, int i) { return std::string(r.persons[i].name, 16); }
+std::size_t slots(const Adapter& a, SlotState s) {
+    const auto l = a.ledger(); return static_cast<std::size_t>(std::count_if(l.begin(), l.end(), [s](const LedgerEntry& e) { return e.state == s; }));
+}
+
+struct Rig {
+    FakeClock clock; FakeConfig cfg; FakePro pro; Interfaces ifs;
+    std::unique_ptr<Adapter> adapter; std::unique_ptr<BackendOwner> owner;
+    explicit Rig(OwnerOptions o = {}) {
+        adapter = std::make_unique<Adapter>(cfg, clock); adapter->authenticate_player(); CHECK(adapter->mode() == BackendMode::mhnet);
+        CHECK(BackendOwner::create(*adapter, clock, OwnerEnvironment{&pro, &ifs}, o, owner) == Status::ok);
+    }
+    ~Rig() { pro.hook = nullptr; ifs.hook = nullptr; owner.reset(); }
+    void steps(int n) { for (int i = 0; i < n; ++i) owner->step(); }
+    // Steps until pred holds; tick_ms of injected time passes per step (lets the departure grace run).
+    template <typename P> void until(P pred, int max = 64, std::uint64_t tick_ms = 0) {
+        for (int i = 0; i < max && !pred(); ++i) { clock.now += tick_ms; owner->step(); }
+        CHECK(pred());
+    }
+    OwnerPhase phase() const { return owner->view().phase; }
+    void join_matched(std::vector<PeerConfig> members = {remote(2)}) {
+        pro.members = std::move(members); enter(*adapter);
+        until([&] { return phase() == OwnerPhase::joined; });
+    }
+    void idle() { owner->step(); until([&] { return phase() == OwnerPhase::idle && owner->view().pending_generation == 0; }, 64, 25); }
+    // Every taken join answered exactly once with an accepted terminal result.
+    void exactly_once(std::uint64_t uncertain = 0) {
+        const auto s = owner->stats(); const auto a = adapter->stats();
+        CHECK(s.failed_sent + s.closed_sent == s.joins_taken - uncertain);
+        CHECK(a.retirements == s.failed_sent + s.closed_sent);
+        CHECK(adapter->outstanding() == uncertain);
+    }
+};
+
+// ============================================================================ tests
+void configuration() {
+    FakeClock clock; FakeConfig cfg; Adapter a(cfg, clock); a.authenticate_player();
+    std::unique_ptr<BackendOwner> o;
+    for (auto bad : {[] { OwnerOptions x; x.leave_timeout_ms = 0; return x; }(), [] { OwnerOptions x; x.commands_per_step = 0; return x; }(),
+                     [] { OwnerOptions x; x.commands_per_step = 17; return x; }(), [] { OwnerOptions x; x.event_batches_per_step = 9; return x; }(),
+                     [] { OwnerOptions x; x.connect_timeout_ms = 0; return x; }(), [] { OwnerOptions x; x.work_per_step = 33; return x; }(),
+                     [] { OwnerOptions x; x.control.join_timeout_ms = 0; return x; }()})
+        CHECK(BackendOwner::create(a, clock, {}, bad, o) == Status::invalid_argument && !o);
+    std::unique_ptr<OwnerThread> t;
+    OwnerThreadOptions to; to.busy_interval_ms = 0;
+    CHECK(OwnerThread::create(a, clock, {}, {}, to, t) == Status::invalid_argument && !t);
+    // Construction touches no socket and takes no command.
+    FakePro pro; Interfaces ifs;
+    CHECK(BackendOwner::create(a, clock, {&pro, &ifs}, {}, o) == Status::ok && o);
+    CHECK(o->view().phase == OwnerPhase::idle && pro.opened() == 0 && !o->step());
+}
+
+void success_with_remote_peer() {
+    Rig r; r.join_matched({remote(2)});
+    CHECK(r.adapter->is_first_match_making() == kFlagSuccess && r.adapter->matching_flg());
+    const auto c = r.pro.last();
+    CHECK(c.logged_in && c.join_received && r.pro.last_bind.ipv4 == kLocal && r.pro.last_bind.port == 0);
+    CHECK(c.sent.size() >= 153 && c.sent[0] == 1 && c.sent[144] == 2);
+    CHECK(std::string(c.sent.begin() + 145, c.sent.begin() + 153) == "MHP2Q000");    // 24000 -> MHP2Q000.
+    CHECK(std::equal(r.cfg.value.mac.begin(), r.cfg.value.mac.end(), c.sent.begin() + 1));
+    const auto p = players(*r.adapter);
+    CHECK(p.count == 2 && person(p, 1) == alias_of(remote(2).mac));
+    CHECK(r.owner->stats().joined_sent == 1 && r.owner->view().health.backend_joined);
+    // Departure: graceful DISCONNECT, single confirmed close, confirmed retirement.
+    cancel_wrapper(*r.adapter); r.idle();
+    CHECK(r.pro.last().disconnect_received && r.pro.count(FakePro::Event::close) == 1 && r.pro.live() == 0);
+    const auto s = r.owner->stats();
+    CHECK(s.graceful_leaves == 1 && s.forced_closes == 0 && s.closed_sent == 1 && s.sessions_opened == 1 && s.confirmed_closes == 1);
+    CHECK(!r.owner->view().socket_present && r.adapter->is_first_match_making() == kFlagCancelled);
+    r.exactly_once();
+}
+
+void success_without_remote_peer_and_membership() {
+    Rig r; r.join_matched({});
+    CHECK(r.adapter->attempt_state() == AttemptState::joined_waiting && r.adapter->is_first_match_making() == kFlagPending);
+    CHECK(players(*r.adapter).count == 1);                       // Joined alone: local alias only.
+    r.pro.push(connect_wire(remote(3))); r.steps(2);
+    CHECK(r.adapter->attempt_state() == AttemptState::matched && r.adapter->is_first_match_making() == kFlagSuccess);
+    r.pro.push(connect_wire(remote(2))); r.pro.push(connect_wire(remote(4))); r.steps(2);
+    auto p = players(*r.adapter);                                // Stable registry (join) order.
+    CHECK(p.count == 4 && person(p, 1) == alias_of(remote(3).mac) && person(p, 2) == alias_of(remote(2).mac) && person(p, 3) == alias_of(remote(4).mac));
+    r.pro.push(disconnect_wire(remote(2).ipv4)); r.steps(2);
+    p = players(*r.adapter);
+    CHECK(p.count == 3 && person(p, 1) == alias_of(remote(3).mac) && person(p, 2) == alias_of(remote(4).mac));
+    // Disconnect of an unknown address: nonfatal (last_failure diagnostic only).
+    r.pro.push(disconnect_wire({192,168,1,77})); r.steps(2);
+    CHECK(r.phase() == OwnerPhase::joined && r.owner->view().health.backend_joined && players(*r.adapter).count == 3);
+    // Everyone leaves: still matched, alone (departure handled by the game).
+    r.pro.push(disconnect_wire(remote(3).ipv4)); r.pro.push(disconnect_wire(remote(4).ipv4)); r.steps(2);
+    CHECK(players(*r.adapter).count == 1 && r.adapter->matching_flg());
+    CHECK(r.owner->stats().roster_sent == 6 && r.owner->stats().deliver_rejected == 0);
+    cancel_wrapper(*r.adapter); r.idle(); CHECK(r.pro.live() == 0); r.exactly_once();
+}
+
+void unauthorized_peer_rejection() {
+    Rig r; r.join_matched({remote(2), PeerConfig{{2,0x4d,0x48,0,0,0x55}, kStranger, "Peer"}});
+    CHECK(players(*r.adapter).count == 2 && r.owner->view().health.rejected_peers == 1);
+    r.pro.push(connect_wire(PeerConfig{{2,0x4d,0x48,0,0,0x56}, {192,168,1,98}, "Peer"}));
+    r.pro.push(disconnect_wire(kStranger)); r.steps(3);           // Never admitted, so nothing to remove.
+    CHECK(r.phase() == OwnerPhase::joined && r.owner->view().health.backend_joined && r.owner->view().health.rejected_peers == 2);
+    CHECK(players(*r.adapter).count == 2 && r.owner->stats().roster_sent == 0);
+    cancel_wrapper(*r.adapter); r.idle();
+    CHECK(r.owner->stats().rejected_peers == 2 && r.pro.live() == 0); r.exactly_once();
+}
+
+void identity_conflict_is_terminal() {
+    Rig r; r.join_matched({remote(2)});
+    PeerConfig moved = remote(2); moved.ipv4 = remote(3).ipv4;   // Same MAC re-advertised elsewhere.
+    r.pro.push(connect_wire(moved)); r.idle();
+    CHECK(r.pro.live() == 0 && r.owner->stats().closed_sent == 1 && r.owner->stats().graceful_leaves == 0);
+    CHECK(r.adapter->update() == kUpdateForcedDisconnect && r.adapter->update() == kUpdateOffline);  // One-shot.
+    CHECK(players(*r.adapter).count == 0);
+    r.exactly_once();
+}
+
+void connection_failures() {
+    { Rig r; r.pro.connect_error = ECONNREFUSED; enter(*r.adapter); r.steps(1);
+      CHECK(r.adapter->is_first_match_making() == kFlagFailure && r.pro.opened() == 1 && r.pro.live() == 0);
+      CHECK(r.owner->stats().start_failures == 1 && r.owner->stats().failed_sent == 1); r.exactly_once(); }
+    { Rig r; r.pro.so_error = EHOSTUNREACH; enter(*r.adapter); r.idle();     // e.g. iOS local-network denial.
+      CHECK(r.adapter->is_first_match_making() == kFlagFailure && r.pro.live() == 0 && r.owner->stats().failed_sent == 1); r.exactly_once(); }
+    { Rig r; r.pro.open_error = EMFILE; enter(*r.adapter); r.steps(1);
+      CHECK(r.adapter->is_first_match_making() == kFlagFailure && r.pro.opened() == 0); r.exactly_once(); }
+    { Rig r; r.ifs.value.entries[1].up = false; enter(*r.adapter); r.steps(1);   // Interface down: no socket at all.
+      CHECK(r.adapter->is_first_match_making() == kFlagFailure && r.pro.opened() == 0 && r.owner->stats().create_failures == 1); r.exactly_once(); }
+    { Rig r; r.pro.auto_join = false; enter(*r.adapter);                        // Server hangs up before BSSID.
+      r.until([&] { return r.phase() == OwnerPhase::joining && r.pro.last().join_received; });
+      r.pro.hangup(); r.idle();
+      CHECK(r.adapter->is_first_match_making() == kFlagFailure && r.pro.live() == 0 && r.owner->stats().failed_sent == 1); r.exactly_once(); }
+    { Rig r; r.join_matched({remote(2)}); r.pro.hangup(); r.idle();            // Server loss after success.
+      CHECK(r.adapter->update() == kUpdateForcedDisconnect && r.owner->stats().closed_sent == 1 && r.pro.live() == 0); r.exactly_once(); }
+}
+
+void deadline_expiry() {
+    { OwnerOptions o; o.control.join_timeout_ms = 60000; o.control.write_timeout_ms = 60000;
+      Rig r(o); r.pro.send_bssid = false; enter(*r.adapter);
+      r.until([&] { return r.phase() == OwnerPhase::joining && r.pro.last().join_received; });
+      r.clock.now += kMatchmakingDeadlineMs - 1; r.steps(2); CHECK(r.phase() == OwnerPhase::joining);
+      r.clock.now += 1; r.idle();                                    // Adapter deadline -> owed leave.
+      CHECK(r.adapter->is_first_match_making() == kFlagFailure && r.adapter->stats().deadline_failures == 1);
+      CHECK(r.pro.live() == 0 && r.owner->stats().forced_closes == 1 && r.owner->stats().closed_sent == 1); r.exactly_once(); }
+    { Rig r; r.pro.send_bssid = false; enter(*r.adapter);            // PRO join timeout (5 s) first.
+      r.until([&] { return r.phase() == OwnerPhase::joining && r.pro.last().join_received; });
+      r.clock.now += 5000; r.idle();
+      CHECK(r.adapter->is_first_match_making() == kFlagFailure && r.owner->stats().failed_sent == 1 && r.pro.live() == 0); r.exactly_once(); }
+    { Rig r; r.pro.connect_ready = false; enter(*r.adapter); r.steps(2);   // TCP connect timeout (5 s).
+      CHECK(r.phase() == OwnerPhase::connecting);
+      r.clock.now += 5000; r.idle();
+      CHECK(r.adapter->is_first_match_making() == kFlagFailure && r.pro.live() == 0); r.exactly_once(); }
+}
+
+void cancellation_in_every_phase() {
+    // Before the owner takes the join: withdrawn by the adapter, never seen, never connected.
+    { Rig r; enter(*r.adapter); cancel_wrapper(*r.adapter); r.steps(3);
+      CHECK(r.pro.opened() == 0 && r.owner->stats().joins_taken == 0 && r.adapter->outstanding() == 0); }
+    // Taken but not yet started (the owner holds it pending behind a slow close).
+    // Covered in pending_join_revalidation(); here: each phase of a started session.
+    struct Case { const char* name; std::function<void(Rig&)> reach; OwnerPhase phase; bool graceful; };
+    const std::vector<Case> cases{
+        {"connecting", [](Rig& r) { r.pro.connect_ready = false; enter(*r.adapter); r.steps(2); }, OwnerPhase::connecting, false},
+        {"logging_in", [](Rig& r) { enter(*r.adapter); r.steps(2); r.pro.set(&FakePro::writable, false); r.steps(1); }, OwnerPhase::logging_in, false},
+        {"joining", [](Rig& r) { r.pro.send_bssid = false; enter(*r.adapter);
+                                  r.until([&] { return r.pro.last().join_received; }); }, OwnerPhase::joining, false},
+        {"joined", [](Rig& r) { r.join_matched({remote(2)}); }, OwnerPhase::joined, true},
+    };
+    for (const auto& c : cases) {
+        Rig r; c.reach(r); CHECK(r.phase() == c.phase);
+        cancel_wrapper(*r.adapter); r.pro.set(&FakePro::writable, true); r.idle();
+        CHECK(r.pro.live() == 0 && r.pro.opened() == 1 && r.owner->stats().closed_sent == 1);
+        CHECK(r.owner->stats().graceful_leaves == (c.graceful ? 1u : 0u) && r.pro.last().disconnect_received == c.graceful);
+        CHECK(r.adapter->is_first_match_making() == kFlagCancelled); r.exactly_once();
+    }
+    // Cancel while already leaving (repeated cancel + re-entry): one leave, one close.
+    { Rig r; r.join_matched({remote(2)}); r.pro.set(&FakePro::writable, false);
+      cancel_wrapper(*r.adapter); r.steps(1); CHECK(r.phase() == OwnerPhase::leaving);
+      cancel_wrapper(*r.adapter); r.steps(1); CHECK(r.owner->stats().leaves_taken == 1);
+      r.pro.set(&FakePro::writable, true); r.idle();
+      CHECK(r.pro.count(FakePro::Event::close) == 1 && r.owner->stats().closed_sent == 1); r.exactly_once(); }
+}
+
+void departure_grace() {
+    Rig r; r.join_matched({remote(2)});
+    cancel_wrapper(*r.adapter); r.steps(5);                         // Same instant: grace running.
+    CHECK(r.phase() == OwnerPhase::leaving && !r.pro.last().disconnect_received && r.pro.live() == 1);
+    r.pro.push(connect_wire(remote(3))); r.clock.now += 499; r.steps(3);   // Processing continues, nothing published.
+    CHECK(!r.pro.last().disconnect_received && r.owner->stats().roster_sent == 0 && r.owner->view().health.backend_joined);
+    r.clock.now += 1; r.steps(3);
+    CHECK(r.pro.last().disconnect_received && r.pro.live() == 0 && r.phase() == OwnerPhase::idle);
+    CHECK(r.owner->stats().graceful_leaves == 1 && r.owner->stats().closed_sent == 1); r.exactly_once();
+    // No grace for a session that never joined, nor on owner shutdown (bounded).
+    { Rig q; q.pro.send_bssid = false; enter(*q.adapter); q.until([&] { return q.pro.last().join_received; });
+      cancel_wrapper(*q.adapter); q.steps(1); CHECK(q.pro.live() == 0 && !q.pro.last().disconnect_received); q.exactly_once(); }
+    { Rig q; q.join_matched({remote(2)}); cancel_wrapper(*q.adapter); q.steps(1); q.owner->shutdown();
+      CHECK(q.pro.live() == 0 && q.owner->stats().forced_closes == 1); q.exactly_once(); }
+}
+
+void late_success_after_cancel() {
+    // (a) Server's BSSID is already buffered when the cancel lands: the leave is taken first and
+    // the late join success is suppressed (never published), then a graceful leave.
+    { Rig r; r.pro.auto_join = false; enter(*r.adapter);
+      r.until([&] { return r.pro.last().join_received; });
+      r.pro.push(connect_wire(remote(2))); r.pro.push(kBssid);
+      cancel_wrapper(*r.adapter); r.idle();
+      const auto s = r.owner->stats();
+      CHECK(s.joined_sent == 0 && s.late_results_suppressed >= 1 && s.closed_sent == 1 && s.graceful_leaves == 1);
+      CHECK(r.adapter->is_first_match_making() == kFlagCancelled && players(*r.adapter).count == 0 && r.pro.live() == 0);
+      r.exactly_once(); }
+    // (b) The cancel lands on a game thread exactly while the owner is reading the BSSID (after it
+    // took its commands): joined is refused as stale, the slot stays owed and is retired by the leave.
+    { Rig r; r.pro.auto_join = false; enter(*r.adapter);
+      r.until([&] { return r.pro.last().join_received; });
+      r.pro.push(connect_wire(remote(2))); r.pro.push(kBssid);
+      bool fired = false;
+      r.pro.hook = [&](FakePro::Event e) { if (e == FakePro::Event::inbound_read && !fired) { fired = true; cancel_wrapper(*r.adapter); } };
+      r.idle(); r.pro.hook = nullptr;
+      const auto s = r.owner->stats();
+      CHECK(fired && s.joined_sent == 1 && s.deliver_stale == 1 && s.closed_sent == 1);
+      CHECK(r.adapter->is_first_match_making() == kFlagCancelled && !r.adapter->matching_flg() && r.pro.live() == 0);
+      r.exactly_once(); }
+}
+
+void slow_closure_delays_next_connection() {
+    for (bool timeout : {false, true}) {
+        Rig r; r.join_matched({remote(2)});
+        r.pro.set(&FakePro::writable, false);                     // DISCONNECT cannot be written yet.
+        cancel_wrapper(*r.adapter); enter(*r.adapter);            // Leave A, join B immediately.
+        const auto b = r.adapter->generation();
+        r.steps(5);
+        CHECK(r.phase() == OwnerPhase::leaving && r.owner->view().pending_generation == b && r.pro.opened() == 1);
+        r.clock.now += 1000; r.steps(3); CHECK(r.pro.opened() == 1);   // Grace over, DISCONNECT unsent: still within budget.
+        if (timeout) r.clock.now += 1500; else r.pro.set(&FakePro::writable, true);   // 500 ms grace + 2000 ms budget.
+        r.until([&] { return r.owner->view().active_generation == b; });
+        { std::lock_guard<std::mutex> l(r.pro.m);                    // Close of A strictly before open of B.
+          const auto& log = r.pro.log; const auto close = std::find(log.begin(), log.end(), FakePro::Event::close);
+          const auto second_open = std::find(std::find(log.begin(), log.end(), FakePro::Event::open) + 1, log.end(), FakePro::Event::open);
+          CHECK(close != log.end() && second_open != log.end() && close < second_open); }
+        CHECK(r.owner->stats().leave_timeouts == (timeout ? 1u : 0u) && r.pro.last().fd != r.pro.conns.front().fd);
+        r.pro.set(&FakePro::writable, true);
+        r.until([&] { return r.adapter->matching_flg(); });
+        cancel_wrapper(*r.adapter); r.idle(); CHECK(r.pro.live() == 0); r.exactly_once();
+    }
+}
+
+void pending_join_revalidation() {
+    auto slow_a = [](Rig& r) { r.join_matched({remote(2)}); r.pro.set(&FakePro::writable, false); cancel_wrapper(*r.adapter); enter(*r.adapter); r.steps(2); };
+    // (1) Pending join cancelled by the game: leave{B} answered closed, B never connects.
+    { Rig r; slow_a(r); const auto b = r.adapter->generation(); CHECK(r.owner->view().pending_generation == b);
+      cancel_wrapper(*r.adapter); r.steps(1); CHECK(r.owner->view().pending_generation == 0);
+      r.pro.set(&FakePro::writable, true); r.idle();
+      CHECK(r.pro.opened() == 1 && r.owner->stats().joins_started == 1); r.exactly_once(); }
+    // (2) Pending join expires exactly while A's close completes (after commands were taken this
+    // step): revalidation refuses it, failed{B}, no connection.
+    { Rig r; slow_a(r);
+      r.pro.hook = [&](FakePro::Event e) { if (e == FakePro::Event::close) r.clock.now += kMatchmakingDeadlineMs; };
+      r.pro.set(&FakePro::writable, true); r.idle(); r.pro.hook = nullptr;
+      CHECK(r.pro.opened() == 1 && r.owner->stats().joins_not_wanted == 1 && r.adapter->is_first_match_making() == kFlagFailure);
+      r.exactly_once(); }
+    // (3) Pending join cancelled by a game thread at that same moment: refused, never connects.
+    { Rig r; slow_a(r);
+      r.pro.hook = [&](FakePro::Event e) { if (e == FakePro::Event::close) cancel_wrapper(*r.adapter); };
+      r.pro.set(&FakePro::writable, true); r.idle(); r.pro.hook = nullptr;
+      CHECK(r.pro.opened() == 1 && r.owner->stats().joins_not_wanted == 1); r.exactly_once(); }
+    // (4) Still wanted: starts after A's confirmed close, within its own deadline.
+    { Rig r; slow_a(r); r.pro.set(&FakePro::writable, true);
+      r.until([&] { return r.adapter->matching_flg(); }, 64, 25);
+      CHECK(r.pro.opened() == 2 && r.owner->stats().joins_started == 2);
+      cancel_wrapper(*r.adapter); r.idle(); r.exactly_once(); }
+}
+
+void uncertain_closure_blocks_reconnection() {
+    // Graceful leave whose close fails: lost{A}, blocked, never closed{A}.
+    { Rig r; r.join_matched({remote(2)}); r.pro.set_close_error(EIO);
+      cancel_wrapper(*r.adapter);
+      r.until([&] { return r.phase() == OwnerPhase::blocked; }, 64, 25);
+      const auto a = r.owner->view().uncertain_generation;
+      CHECK(a != 0 && r.owner->stats().lost_sent == 1 && r.owner->stats().uncertain_closes == 1);
+      CHECK(r.owner->view().socket.phase == ControlSocketPhase::closure_uncertain);
+      r.pro.set_close_error(0);                                     // Even if the OS recovers: still blocked.
+      enter(*r.adapter); r.steps(3);
+      CHECK(r.pro.opened() == 1 && r.owner->stats().joins_refused_blocked == 1 && r.adapter->is_first_match_making() == kFlagFailure);
+      for (int i = 0; i < 20; ++i) { cancel_wrapper(*r.adapter); enter(*r.adapter); r.steps(2); }
+      CHECK(r.pro.opened() == 1 && r.adapter->outstanding() == 1 && slots(*r.adapter, SlotState::leave_sent) == 1);
+      CHECK(r.adapter->ledger()[0].generation == a || r.adapter->ledger()[1].generation == a || r.adapter->ledger()[2].generation == a || r.adapter->ledger()[3].generation == a);
+      CHECK(r.phase() == OwnerPhase::blocked && r.pro.count(FakePro::Event::close_failed) == 1);
+      r.exactly_once(1);
+      r.owner->shutdown(); CHECK(r.adapter->outstanding() == 1 && r.owner->view().uncertain_generation == a); }
+    // Session loss while joined, then the close fails: lost -> -10000; the owed leave is a no-op.
+    { Rig r; r.join_matched({remote(2)}); r.pro.set_close_error(EIO); r.pro.hangup();
+      r.until([&] { return r.phase() == OwnerPhase::blocked; });
+      CHECK(r.adapter->update() == kUpdateForcedDisconnect && r.owner->stats().lost_sent == 1);
+      r.steps(3); CHECK(r.owner->stats().leaves_taken == 1 && r.owner->stats().closed_sent == 0 && r.adapter->outstanding() == 1); }
+    // Failed start whose cleanup close fails.
+    { Rig r; r.pro.connect_error = ECONNREFUSED; r.pro.set_close_error(EIO); enter(*r.adapter); r.steps(2);
+      CHECK(r.phase() == OwnerPhase::blocked && r.owner->stats().lost_sent == 1 && r.adapter->is_first_match_making() == kFlagFailure);
+      r.exactly_once(1); }
+}
+
+void ledger_saturation() {
+    // Churn while A closes slowly: the owner never holds more than A plus one pending join.
+    { Rig r; r.join_matched({remote(2)}); r.pro.set(&FakePro::writable, false);
+      for (int i = 0; i < 12; ++i) { cancel_wrapper(*r.adapter); enter(*r.adapter); r.steps(1);
+          CHECK(r.adapter->outstanding() <= 2 && r.adapter->stats().ledger_full == 0); }
+      r.pro.set(&FakePro::writable, true);
+      r.until([&] { return r.adapter->matching_flg(); }, 64, 25);
+      CHECK(r.pro.opened() == 2); cancel_wrapper(*r.adapter); r.idle(); r.exactly_once(); }
+    // With the owner as sole consumer the ledger cannot saturate: an uncertain close holds one
+    // slot forever, and every later join is refused without a socket and retired at once.
+    { Rig r; r.join_matched({remote(2)}); r.pro.set_close_error(EIO); cancel_wrapper(*r.adapter);
+      r.until([&] { return r.phase() == OwnerPhase::blocked; }, 64, 25);
+      for (int i = 0; i < 12; ++i) { enter(*r.adapter); r.steps(1); cancel_wrapper(*r.adapter); r.steps(1);
+          CHECK(r.adapter->outstanding() == 1 && r.adapter->stats().ledger_full == 0); }
+      CHECK(r.pro.opened() == 1); r.exactly_once(1); }
+}
+
+void unaccounted_obligations() {
+    // Obligations handed out to another consumer before the owner attached: the owner cannot vouch
+    // for their retirement. It fails closed: blocked, no terminal result, slots stay owed.
+    Rig r; r.owner.reset();                       // Detach the rig's owner: the adapter now refuses any owner.
+    FakeClock clock; FakeConfig cfg; Adapter a(cfg, clock); a.authenticate_player();
+    std::vector<std::uint64_t> held;
+    for (int i = 0; i < 4; ++i) {
+        enter(a); Command c;
+        while (a.take_command(c) && c.kind == CommandKind::leave) held.push_back(c.generation);   // Leaves in flight.
+        CHECK(c.kind == CommandKind::join && c.generation == a.generation());
+        BackendResult lost; lost.kind = ResultKind::lost; lost.generation = c.generation; CHECK(a.deliver(lost) == Status::ok);
+    }
+    CHECK(held.size() == 3 && a.outstanding() == 4);
+    enter(a); CHECK(a.is_first_match_making() == kFlagFailure && a.stats().ledger_full == 1);   // Saturated: refused, nothing dropped.
+    std::unique_ptr<BackendOwner> o;
+    CHECK(BackendOwner::create(a, clock, OwnerEnvironment{&r.pro, &r.ifs}, {}, o) == Status::ok);
+    CHECK(o->view().phase == OwnerPhase::blocked && o->view().inherited_unretired == 4);
+    o->step();                                    // Takes the one unclaimed leave: unknown, not retired.
+    const auto s = o->stats();
+    CHECK(s.leaves_unknown == 1 && o->view().unknown_generation != 0 && s.closed_sent == 0 && s.failed_sent == 0);
+    CHECK(a.outstanding() == 4 && slots(a, SlotState::leave_sent) == 4);
+    // The original consumer confirms its retirements; capacity returns only that way. The owner
+    // stays blocked: new entries fail without a socket (and are retired exactly once).
+    for (auto g : held) { BackendResult closed; closed.kind = ResultKind::closed; closed.generation = g; CHECK(a.deliver(closed) == Status::ok); }
+    CHECK(a.outstanding() == 1);
+    enter(a); o->step(); o->step();
+    CHECK(r.pro.opened() == 0 && a.is_first_match_making() == kFlagFailure && o->stats().joins_refused_blocked == 1);
+    CHECK(o->stats().failed_sent == 1 && a.outstanding() == 1);
+}
+
+void process_lifetime_ownership() {
+    // One owner per adapter, ever: neither a concurrent nor a replacement owner can attach.
+    Rig r; std::unique_ptr<BackendOwner> second;
+    CHECK(BackendOwner::create(*r.adapter, r.clock, OwnerEnvironment{&r.pro, &r.ifs}, {}, second) == Status::invalid_state && !second);
+    CHECK(r.adapter->backend_attached());
+    r.join_matched({remote(2)}); r.pro.set_close_error(EIO); cancel_wrapper(*r.adapter);
+    r.until([&] { return r.phase() == OwnerPhase::blocked; }, 64, 25);
+    r.owner.reset();                              // Owner destroyed after an uncertain close.
+    CHECK(!r.adapter->backend_attached() && r.adapter->outstanding() == 1);
+    r.pro.set_close_error(0);
+    CHECK(BackendOwner::create(*r.adapter, r.clock, OwnerEnvironment{&r.pro, &r.ifs}, {}, second) == Status::invalid_state && !second);
+    std::unique_ptr<OwnerThread> t;
+    CHECK(OwnerThread::create(*r.adapter, r.clock, OwnerEnvironment{&r.pro, &r.ifs}, {}, {}, t) == Status::invalid_state && !t);
+    enter(*r.adapter); CHECK(r.pro.opened() == 1);   // Nobody can connect again in this process.
+    // A clean permanent shutdown is equally final.
+    Rig q; q.join_matched({remote(2)}); cancel_wrapper(*q.adapter); q.idle(); q.owner.reset();
+    CHECK(q.adapter->outstanding() == 0 &&
+          BackendOwner::create(*q.adapter, q.clock, OwnerEnvironment{&q.pro, &q.ifs}, {}, second) == Status::invalid_state);
+}
+
+void final_authorization() {
+    // Interface listing #1 runs inside ControlSocket::create (before the final authorization),
+    // #2 inside start() (after it). A cancel or expiry before the boundary prevents the start.
+    { Rig r; r.ifs.hook = [&](std::size_t n) { if (n == 1) cancel_wrapper(*r.adapter); };
+      enter(*r.adapter); r.steps(2);
+      CHECK(r.pro.opened() == 0 && r.owner->stats().joins_withdrawn_at_start == 1 && r.owner->stats().failed_sent == 1);
+      CHECK(!r.owner->view().socket_present && r.adapter->is_first_match_making() == kFlagCancelled); r.exactly_once(); }
+    { Rig r; r.ifs.hook = [&](std::size_t n) { if (n == 1) r.clock.now += kMatchmakingDeadlineMs; };
+      enter(*r.adapter); r.steps(2);
+      CHECK(r.pro.opened() == 0 && r.owner->stats().joins_withdrawn_at_start == 1 && r.adapter->is_first_match_making() == kFlagFailure);
+      r.exactly_once(); }
+    // A cancel after the boundary (inside start's interface check): the join is started and then
+    // cleaned up as an ordinary cancel; one socket, one confirmed close, one terminal result.
+    { Rig r; r.ifs.hook = [&](std::size_t n) { if (n == 2) cancel_wrapper(*r.adapter); };
+      enter(*r.adapter); r.idle();
+      CHECK(r.pro.opened() == 1 && r.pro.live() == 0 && r.owner->stats().joins_started == 1 && r.owner->stats().closed_sent == 1);
+      r.exactly_once(); }
+    // The connect deadline is measured from a fresh time taken at start, not the step's time.
+    { Rig r; r.pro.connect_ready = false; r.ifs.hook = [&](std::size_t n) { if (n == 1) r.clock.now += 3000; };
+      enter(*r.adapter); r.steps(1);
+      CHECK(r.phase() == OwnerPhase::connecting);
+      r.clock.now += 4999; r.steps(2); CHECK(r.phase() == OwnerPhase::connecting);   // 7999 ms after the step began.
+      r.clock.now += 1; r.idle(); CHECK(r.pro.live() == 0 && r.adapter->is_first_match_making() == kFlagFailure); r.exactly_once(); }
+}
+
+void repeated_cycles_and_accounting() {
+    Rig r;
+    // No adapter lock is ever held across a socket call: game-side calls from inside every
+    // syscall would deadlock otherwise.
+    std::size_t reentrant = 0;
+    r.pro.hook = [&](FakePro::Event) { ++reentrant; (void)r.adapter->update(); (void)players(*r.adapter); (void)r.adapter->matching_flg(); };
+    std::vector<int> fds;
+    for (int i = 0; i < 40; ++i) {
+        r.join_matched({remote(static_cast<std::uint8_t>(2 + i % 3))});
+        CHECK(r.adapter->matching_flg() && players(*r.adapter).count == 2);
+        fds.push_back(r.pro.last().fd);
+        if (i % 4 == 3) { r.pro.hangup(); r.idle(); CHECK(r.adapter->update() == kUpdateForcedDisconnect); }
+        else { cancel_wrapper(*r.adapter); r.idle(); }
+        CHECK(r.pro.live() == 0 && !r.owner->view().socket_present);
+    }
+    r.pro.hook = nullptr;
+    const auto s = r.owner->stats();
+    CHECK(reentrant > 0 && r.pro.opened() == 40 && r.pro.count(FakePro::Event::close) == 40);
+    CHECK(s.joins_started == 40 && s.sessions_opened == 40 && s.confirmed_closes == 40 && s.uncertain_closes == 0);
+    CHECK(s.joined_sent == 40 && s.closed_sent == 40 && s.graceful_leaves == 30 && s.protocol_errors == 0);
+    CHECK(std::adjacent_find(fds.begin(), fds.end()) == fds.end());
+    r.exactly_once();
+}
+
+void owner_shutdown() {
+    { Rig r; r.join_matched({remote(2)}); r.pro.set(&FakePro::writable, false);
+      cancel_wrapper(*r.adapter); enter(*r.adapter); r.steps(2);    // A leaving, B pending.
+      CHECK(r.owner->view().pending_generation != 0);
+      r.owner->shutdown();
+      CHECK(r.phase() == OwnerPhase::shut_down && r.pro.live() == 0 && r.adapter->outstanding() == 0);
+      CHECK(slots(*r.adapter, SlotState::taken) == 0 && !r.owner->step());
+      r.owner->shutdown(); r.exactly_once();
+      enter(*r.adapter); r.steps(3); CHECK(r.pro.opened() == 1 && slots(*r.adapter, SlotState::queued) == 1); }
+    { Rig r; r.pro.connect_ready = false; enter(*r.adapter); r.steps(2);   // Connecting: failed.
+      r.owner.reset(); CHECK(r.pro.live() == 0 && r.adapter->outstanding() == 0 && r.adapter->is_first_match_making() == kFlagFailure); }
+    { Rig r; r.join_matched({remote(2)}); r.owner->shutdown();           // Joined: closed, -10000.
+      CHECK(r.pro.live() == 0 && r.adapter->outstanding() == 0 && r.adapter->update() == kUpdateForcedDisconnect); }
+}
+
+// ---------------------------------------------------------------- threaded
+class SteadyClock final : public Clock {
+public:
+    std::uint64_t now_ms() noexcept override {
+        return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+    }
+};
+template <typename P> bool wait_for(P pred, int ms = 5000) {
+    const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+    while (std::chrono::steady_clock::now() < end) { if (pred()) return true; std::this_thread::sleep_for(std::chrono::milliseconds(1)); }
+    return pred();
+}
+
+void thread_lifecycle() {
+    SteadyClock clock; FakeConfig cfg; FakePro pro; Interfaces ifs; pro.members = {remote(2)};
+    Adapter a(cfg, clock); a.authenticate_player();
+    OwnerThreadOptions to; to.idle_interval_ms = 1000; to.busy_interval_ms = 1;
+    { Adapter a0(cfg, clock); a0.authenticate_player();      // One owner per adapter: separate adapters.
+      std::unique_ptr<OwnerThread> t; CHECK(OwnerThread::create(a0, clock, {&pro, &ifs}, {}, to, t) == Status::ok);
+      CHECK(t->stop() == Status::ok && t->start() == Status::invalid_state && !t->running());   // Never started.
+      CHECK(t->view().phase == OwnerPhase::shut_down); }
+    std::unique_ptr<OwnerThread> t; CHECK(OwnerThread::create(a, clock, {&pro, &ifs}, {}, to, t) == Status::ok);
+    CHECK(t->start() == Status::ok && t->start() == Status::invalid_state && t->running());
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));         // Worker now parked on its idle wait.
+    const auto begin = std::chrono::steady_clock::now();
+    enter(a); t->wake();                                                // Prompt despite the 1 s idle cadence.
+    CHECK(wait_for([&] { return a.matching_flg(); }));
+    CHECK(std::chrono::steady_clock::now() - begin < std::chrono::milliseconds(900));
+    CHECK(t->view().phase == OwnerPhase::joined && t->stats().joined_sent == 1);
+    cancel_wrapper(a); t->wake();
+    CHECK(wait_for([&] { return t->view().phase == OwnerPhase::idle && a.outstanding() == 0; }));
+    enter(a); t->wake(); CHECK(wait_for([&] { return a.matching_flg(); }));
+    const auto stop_begin = std::chrono::steady_clock::now();
+    CHECK(t->stop() == Status::ok && t->stop() == Status::ok && !t->running());   // Bounded and idempotent.
+    CHECK(std::chrono::steady_clock::now() - stop_begin < std::chrono::milliseconds(500));
+    CHECK(t->view().phase == OwnerPhase::shut_down && pro.live() == 0 && a.outstanding() == 0);
+    CHECK(a.update() == kUpdateForcedDisconnect);
+    // A worker calling stop() on itself is refused instead of deadlocking.
+    Adapter a2(cfg, clock); a2.authenticate_player();
+    std::unique_ptr<OwnerThread> self; CHECK(OwnerThread::create(a2, clock, {&pro, &ifs}, {}, to, self) == Status::ok);
+    std::atomic<int> self_status{-1};
+    pro.hook = [&](FakePro::Event e) { if (e == FakePro::Event::open && self_status < 0) self_status = static_cast<int>(self->stop()); };
+    CHECK(self->start() == Status::ok); enter(a2); self->wake();
+    CHECK(wait_for([&] { return self_status >= 0; }) && self_status == static_cast<int>(Status::invalid_state));
+    pro.hook = nullptr; CHECK(self->stop() == Status::ok && pro.live() == 0);
+}
+
+void concurrent_operations_and_shutdown() {
+    for (int round = 0; round < 3; ++round) {
+        SteadyClock clock; FakeConfig cfg; FakePro pro; Interfaces ifs; pro.members = {remote(2), remote(3)};
+        Adapter a(cfg, clock); a.authenticate_player();
+        OwnerThreadOptions to; to.busy_interval_ms = 1; to.idle_interval_ms = 5;
+        std::unique_ptr<OwnerThread> t; CHECK(OwnerThread::create(a, clock, {&pro, &ifs}, {}, to, t) == Status::ok);
+        CHECK(t->start() == Status::ok);
+        std::atomic<bool> go{true}; std::atomic<std::uint64_t> matched{0};
+        std::vector<std::thread> game;
+        for (int g = 0; g < 4; ++g) game.emplace_back([&, g] {
+            std::uint64_t n = 0;
+            while (go.load()) {
+                ++n;
+                if ((n + static_cast<std::uint64_t>(g)) % 7 == 0) { enter(a); t->wake(); }
+                if ((n + static_cast<std::uint64_t>(g)) % 11 == 0) { cancel_wrapper(a, n % 2 == 0); t->wake(); }
+                (void)a.update(); (void)players(a); if (a.matching_flg()) ++matched;
+                (void)t->view(); (void)t->stats();
+                std::this_thread::sleep_for(std::chrono::microseconds(200));   // Churn slow enough for joins to start.
+            }
+        });
+        std::this_thread::sleep_for(std::chrono::milliseconds(150));
+        // Owner shutdown while game threads keep calling: two concurrent stop() callers.
+        std::atomic<int> other_status{-1};
+        std::thread other([&] { other_status = static_cast<int>(t->stop()); });     // No CHECK off the main thread.
+        CHECK(t->stop() == Status::ok); other.join();
+        CHECK(other_status == static_cast<int>(Status::ok));
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        go = false; for (auto& th : game) th.join();
+        CHECK(!t->running() && t->view().phase == OwnerPhase::shut_down);
+        CHECK(pro.live() == 0 && pro.count(FakePro::Event::close_failed) == 0);
+        // Every join the owner ever took has been retired; only never-taken joins can remain.
+        CHECK(slots(a, SlotState::taken) == 0 && slots(a, SlotState::retire_requested) == 0 && slots(a, SlotState::leave_sent) == 0);
+        const auto s = t->stats();
+        CHECK(s.failed_sent + s.closed_sent == s.joins_taken && s.leaves_unknown == 0);
+        CHECK(s.sessions_opened == pro.opened() && s.confirmed_closes == pro.opened() && s.protocol_errors == 0);
+        CHECK(s.joins_started > 0);
+        t.reset();
+    }
+}
+
+void suite() {
+    configuration();
+    success_with_remote_peer();
+    success_without_remote_peer_and_membership();
+    unauthorized_peer_rejection();
+    identity_conflict_is_terminal();
+    connection_failures();
+    deadline_expiry();
+    cancellation_in_every_phase();
+    departure_grace();
+    late_success_after_cancel();
+    slow_closure_delays_next_connection();
+    pending_join_revalidation();
+    uncertain_closure_blocks_reconnection();
+    ledger_saturation();
+    unaccounted_obligations();
+    process_lifetime_ownership();
+    final_authorization();
+    repeated_cycles_and_accounting();
+    owner_shutdown();
+    thread_lifecycle();
+    concurrent_operations_and_shutdown();
+}
+} // namespace
+
+int main() { return test::run("native_owner", suite); }

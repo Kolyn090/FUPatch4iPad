@@ -143,7 +143,7 @@
 | `roster{gen, remotes}` | Membership changed for `gen` | Republish |
 | `lost{gen}` | `gen` failed (connect, login, join or established session) **but sockets or PRO membership are still held** | Game-visible failure; leave owed |
 | `failed{gen}` | The join for `gen` did not complete **and every resource for `gen` is already released** | Confirmed retirement: slot freed; game-visible failure if current |
-| `closed{gen}` | **Every resource for `gen` is confirmed released**: `ControlSocket` confirmed close, PRO DISCONNECT handled | Confirmed retirement: slot freed; -10000 if it was the matched current session |
+| `closed{gen}` | **Every resource for `gen` is confirmed released**: `ControlSocket` confirmed close, PRO DISCONNECT handled. These are local resources; server-side membership removal is not acknowledged by PRO (see [4C.2.2 §4](STAGE4C2_2_BACKEND_OWNER.md#4-session-drive-and-result-translation)) | Confirmed retirement: slot freed; -10000 if it was the matched current session |
 
 **Owner obligations:**
 - For **every join it takes**, the owner delivers exactly **one terminal result** (`failed` or `closed`). Only that frees the slot.
@@ -158,7 +158,7 @@
 4. **Joins that expire while waiting for earlier cleanup are handled correctly.** A join extracted but not yet started is re-checked against the adapter before starting. If it has expired or been cancelled (its slot became `retire_requested`), it is not started. The owner then answers its leave with `closed`, or reports `failed` for the never-started join, which releases nothing because nothing was acquired. Queued joins that expire before extraction are withdrawn by the adapter and never reach the owner.
 5. **No fabricated `closed`** to unblock a later attempt. `closed`/`failed` are sent only when their release conditions (table above) actually hold.
 
-Acceptance for 4C.2.2 must include deterministic tests for each point. Examples: a slow close of gen A must delay gen B's connect; closure-uncertain must block reconnect; an expired, extracted join must not connect.
+Implemented in [Stage 4C.2.2](STAGE4C2_2_BACKEND_OWNER.md#5-single-real-backend-rules-4c21-7-as-implemented), with `Adapter::join_wanted(gen)` as the rule-4 revalidation query. Acceptance for 4C.2.2 must include deterministic tests for each point. Examples: a slow close of gen A must delay gen B's connect; closure-uncertain must block reconnect; an expired, extracted join must not connect.
 
 **Locking:**
 - `state_mutex_` guards all adapter state.

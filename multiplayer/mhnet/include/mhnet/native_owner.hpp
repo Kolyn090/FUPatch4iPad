@@ -1,0 +1,171 @@
+#pragma once
+// Stage 4C.2.2 real PRO backend owner. Connects the native Adapter (4C.2.1) to the existing
+// ControlSocket/Session/PeerRegistry stack in Stage 4C.2.0 LAN mode. No new networking or
+// registry code: every byte on the wire and every membership decision comes from those
+// components. UDP, PdpBridge and gameplay transport stay inactive.
+//
+// Ownership (see STAGE4C2_2_BACKEND_OWNER.md):
+//  * BackendOwner is a single-threaded core. Only one thread may call step()/shutdown(); it owns
+//    the ControlSocket exclusively. Adapter calls are short and take only the adapter's own lock;
+//    no adapter lock is ever held across a socket operation.
+//  * At most one resource-owning PRO session (one ControlSocket) exists at a time. A fresh
+//    ControlSocket is created for each started generation and destroyed only after its descriptor
+//    is confirmed closed; no new connection starts before that (nor ever after an uncertain close).
+//  * Every join taken from the adapter is tracked as pending, active or uncertain until exactly
+//    one terminal result (failed/closed) is delivered for it; an uncertain closure delivers lost
+//    and keeps the generation, the virtual MAC and the owner blocked for the process lifetime.
+//  * closed means the LOCAL socket close is confirmed (after DISCONNECT for a joined session).
+//    PRO sends no acknowledgment, so server-side membership removal is not independently confirmed.
+//  * Process lifetime: an Adapter accepts exactly one owner, ever (Adapter::attach_backend), so a
+//    replacement owner cannot bypass an uncertain close or a permanent shutdown. Obligations handed
+//    out before attach, and leaves for generations this owner never held, are unaccounted: the
+//    owner fails closed (blocked, no terminal result, the ledger slot stays owed).
+//  * OwnerThread owns a BackendOwner and one worker thread with bounded start, wakeup and stop.
+#include "mhnet/control_socket.hpp"
+#include "mhnet/native_adapter.hpp"
+#include <condition_variable>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <thread>
+
+namespace mhnet::native {
+enum class OwnerPhase : std::uint8_t {
+    idle,        // No resources. A pending join may be waiting for revalidation.
+    connecting,  // TCP connect/verification in progress (ControlSocket connecting/establishing).
+    logging_in,  // LOGIN queued or being written.
+    joining,     // CONNECT queued; awaiting BSSID.
+    joined,      // Backend joined; membership updates forwarded to the adapter.
+    leaving,     // Leave requested: graceful DISCONNECT or forced close in progress.
+    blocked,     // A closure is uncertain or an obligation is unaccounted: no new connection, ever.
+    shut_down,   // shutdown() completed; step() is inert.
+};
+
+// Borrowed OS seams; both must outlive the owner. nullptr selects the POSIX implementation.
+struct OwnerEnvironment {
+    ControlSocketSyscalls* calls{};
+    LocalInterfaceSource* interfaces{};
+};
+struct OwnerOptions {
+    std::uint64_t departure_grace_ms{500};   // Joined session: keep processing before DISCONNECT (0..5000).
+    std::uint64_t leave_timeout_ms{2000};    // DISCONNECT budget after the grace, then a forced close.
+    std::size_t commands_per_step{8};        // 1..16 adapter commands taken per step.
+    std::size_t event_batches_per_step{4};   // 1..8 batches of up to 32 Session events per step.
+    TransportTime connect_timeout_ms{5000};  // ControlSocket TCP connect/verify deadline.
+    std::size_t work_per_step{8};            // ControlSocket bounded actions per step (1..32).
+    ProControlOptions control{};             // PRO login/join/write/heartbeat timeouts.
+};
+struct OwnerStats {
+    std::uint64_t steps{}, commands{}, joins_taken{}, leaves_taken{}, leaves_unknown{};
+    std::uint64_t joins_started{}, joins_not_wanted{}, joins_withdrawn_at_start{}, joins_refused_blocked{}, joins_refused_busy{};
+    std::uint64_t create_failures{}, start_failures{}, sessions_opened{}, confirmed_closes{}, uncertain_closes{};
+    std::uint64_t graceful_leaves{}, forced_closes{}, leave_timeouts{}, protocol_errors{};
+    std::uint64_t joined_sent{}, roster_sent{}, lost_sent{}, failed_sent{}, closed_sent{};
+    std::uint64_t deliver_ok{}, deliver_stale{}, deliver_rejected{}, late_results_suppressed{};
+    std::uint64_t rejected_peers{};          // Sum of LAN peer refusals over all sessions.
+};
+struct OwnerView {
+    OwnerPhase phase{OwnerPhase::idle};
+    std::uint64_t active_generation{};       // 0 when no session holds resources.
+    std::uint64_t pending_generation{};      // 0 when no extracted join is waiting.
+    std::uint64_t uncertain_generation{};    // 0 unless a closure is uncertain (never cleared).
+    std::size_t inherited_unretired{};       // Handed-out slots present when this owner attached.
+    std::uint64_t unknown_generation{};      // Last leave for a generation this owner never held.
+    bool socket_present{}, leave_requested{}, joined{};
+    ControlSocketView socket{};              // Current (or retained uncertain) ControlSocket.
+    SessionHealth health{};
+};
+
+class BackendOwner {
+public:
+    static Status create(Adapter& adapter, Clock& clock, const OwnerEnvironment& environment,
+                         const OwnerOptions& options, std::unique_ptr<BackendOwner>& out) noexcept;
+    ~BackendOwner();
+    BackendOwner(const BackendOwner&) = delete; BackendOwner& operator=(const BackendOwner&) = delete;
+
+    // One bounded iteration: take commands, drive the session, revalidate/start a pending join.
+    // Returns true while work is in progress (a pending join or a resource-owning session).
+    bool step() noexcept;
+    // Bounded, idempotent: drops a pending join (failed), force-closes the active session and
+    // delivers its truthful terminal result (closed/failed on confirmed close, lost if uncertain).
+    void shutdown() noexcept;
+    OwnerView view() const noexcept;
+    OwnerStats stats() const noexcept { return stats_; }
+
+private:
+    struct Pending { std::uint64_t generation{}; RoomSelection room{}; };
+    struct Active {
+        std::uint64_t generation{};
+        bool login_issued{}, login_done{}, join_issued{}, joined{}, leave_requested{}, leave_issued{};
+        std::uint64_t leave_started{};
+    };
+    BackendOwner(Adapter& adapter, Clock& clock, const OwnerEnvironment& environment, const OwnerOptions& options) noexcept;
+    std::uint64_t now() noexcept;
+    void handle(const Command& command, std::uint64_t now) noexcept;
+    void request_leave(std::uint64_t now) noexcept;
+    void drive(std::uint64_t now) noexcept;
+    void drain_events() noexcept;
+    void issue_operations(std::uint64_t now) noexcept;
+    void settle() noexcept;
+    void start_pending(std::uint64_t now) noexcept;
+    void force_close() noexcept;
+    void protocol_error() noexcept;
+    void deliver(ResultKind kind, std::uint64_t generation, const PeerSnapshot* roster = nullptr) noexcept;
+    void retire_socket() noexcept;
+    bool blocked() const noexcept { return uncertain_ != 0 || inherited_ != 0 || unknown_ != 0; }
+
+    Adapter& adapter_; Clock& clock_;
+    ControlSocketSyscalls& calls_; LocalInterfaceSource* interfaces_;
+    OwnerOptions options_;
+    std::unique_ptr<ControlSocket> socket_;
+    std::optional<Pending> pending_;
+    std::optional<Active> active_;
+    std::uint64_t uncertain_{};             // Generation whose closure is uncertain (sticky).
+    std::size_t inherited_{};               // Unretired obligations found at attach (sticky block).
+    std::uint64_t unknown_{};               // Unaccounted leave obligation (sticky block).
+    std::uint64_t last_now_{};
+    bool shut_down_{}, attached_{};
+    OwnerStats stats_{};
+};
+
+struct OwnerThreadOptions {
+    std::uint64_t busy_interval_ms{10};     // Re-check cadence while a join/session is in progress.
+    std::uint64_t idle_interval_ms{100};    // Fallback cadence while idle; wake() is immediate.
+};
+// Owns one BackendOwner and one worker thread. Thread-safe: wake(), stop(), view(), stats().
+// stop() joins the worker (std::thread::join has no timeout). It returns after the current owner
+// iteration plus shutdown, which is short as long as the OS seams behave as non-blocking calls
+// (zero-timeout poll, nonblocking send/recv, close); it is not an unconditional wall-clock bound.
+// stop() must not be called from the worker itself, and the OwnerThread must not be destroyed on
+// its worker. The thread is never detached, so it can never outlive what it borrows (adapter,
+// clock, seams), which must all outlive the OwnerThread.
+class OwnerThread {
+public:
+    static Status create(Adapter& adapter, Clock& clock, const OwnerEnvironment& environment,
+                         const OwnerOptions& options, const OwnerThreadOptions& thread_options,
+                         std::unique_ptr<OwnerThread>& out) noexcept;
+    ~OwnerThread();
+    OwnerThread(const OwnerThread&) = delete; OwnerThread& operator=(const OwnerThread&) = delete;
+    Status start() noexcept;   // invalid_state if already started or stopped; resource_exhausted if no thread.
+    void wake() noexcept;      // Never blocks on the owner; coalesces.
+    Status stop() noexcept;    // Idempotent; invalid_state when called on the worker thread.
+    bool running() const noexcept;
+    OwnerView view() const noexcept;
+    OwnerStats stats() const noexcept;
+private:
+    explicit OwnerThread(std::unique_ptr<BackendOwner> owner, const OwnerThreadOptions& options) noexcept;
+    void run() noexcept;
+    void publish() noexcept;
+    std::unique_ptr<BackendOwner> owner_;
+    OwnerThreadOptions options_;
+    mutable std::mutex mutex_;              // Guards the flags and published snapshots only.
+    std::condition_variable cv_;
+    bool started_{}, stop_requested_{}, woken_{}, finished_{};
+    std::thread::id worker_id_{};
+    OwnerView view_{}; OwnerStats stats_{};
+    std::mutex join_mutex_;                 // Serializes concurrent stop() callers.
+    std::thread worker_;
+};
+} // namespace mhnet::native

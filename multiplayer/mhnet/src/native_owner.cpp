@@ -1,0 +1,347 @@
+#include "mhnet/native_owner.hpp"
+#include <chrono>
+#include <new>
+#include <variant>
+#include <vector>
+
+namespace mhnet::native {
+namespace {
+bool pressure(Status s) noexcept { return s == Status::resource_exhausted || s == Status::capacity_reached; }
+bool open_phase(ControlSocketPhase p) noexcept {
+    return p == ControlSocketPhase::connecting || p == ControlSocketPhase::establishing || p == ControlSocketPhase::connected;
+}
+bool same_room(const RoomSelection& a, const RoomSelection& b) noexcept {
+    return a.product == b.product && a.family == b.family && a.index == b.index;
+}
+} // namespace
+
+// ============================================================================ BackendOwner
+BackendOwner::BackendOwner(Adapter& adapter, Clock& clock, const OwnerEnvironment& e, const OwnerOptions& o) noexcept
+    : adapter_(adapter), clock_(clock), calls_(e.calls ? *e.calls : posix_control_socket_syscalls()),
+      interfaces_(e.interfaces), options_(o) {}
+
+Status BackendOwner::create(Adapter& adapter, Clock& clock, const OwnerEnvironment& environment,
+                            const OwnerOptions& o, std::unique_ptr<BackendOwner>& out) noexcept {
+    if (!o.leave_timeout_ms || o.leave_timeout_ms > 60000 || o.departure_grace_ms > 5000 || !o.commands_per_step || o.commands_per_step > 16 || !o.event_batches_per_step ||
+        o.event_batches_per_step > 8 || !o.connect_timeout_ms || !o.work_per_step || o.work_per_step > 32) return Status::invalid_argument;
+    if (ProControl(o.control).configuration_status() != Status::ok) return Status::invalid_argument;
+    std::unique_ptr<BackendOwner> owner;
+    try { owner.reset(new BackendOwner(adapter, clock, environment, o)); }
+    catch (const std::bad_alloc&) { return Status::resource_exhausted; }
+    // One owner per process-lifetime adapter, ever: a replacement can never bypass an uncertain
+    // closure. Obligations already handed out when it attaches are unaccounted: fail closed.
+    std::size_t unretired = 0;
+    if (adapter.attach_backend(unretired) != Status::ok) return Status::invalid_state;
+    owner->attached_ = true; owner->inherited_ = unretired;
+    out = std::move(owner); return Status::ok;
+}
+
+BackendOwner::~BackendOwner() { shutdown(); if (attached_) adapter_.detach_backend(); }
+
+std::uint64_t BackendOwner::now() noexcept {
+    // Monotonic for every ControlSocket call even if an injected clock misbehaves.
+    const auto t = clock_.now_ms(); if (t > last_now_) last_now_ = t; return last_now_;
+}
+
+bool BackendOwner::step() noexcept {
+    if (shut_down_) return false;
+    ++stats_.steps;
+    const auto t = now();
+    // 1. Commands: the adapter yields owed leaves before joins and applies its deadline first.
+    for (std::size_t n = 0; n < options_.commands_per_step; ++n) {
+        Command c; if (!adapter_.take_command(c)) break;
+        ++stats_.commands; handle(c, t);
+    }
+    // 2. The resource-owning session, if any.
+    if (active_) drive(t);
+    // 3. A waiting join starts only once nothing holds resources (and never after an uncertain close).
+    if (pending_ && !active_) start_pending(t);
+    return pending_.has_value() || active_.has_value();
+}
+
+void BackendOwner::handle(const Command& c, std::uint64_t t) noexcept {
+    if (c.kind == CommandKind::join) {
+        ++stats_.joins_taken;
+        if (blocked()) { ++stats_.joins_refused_blocked; deliver(ResultKind::failed, c.generation); return; }
+        if (pending_) {
+            // Unreachable with the adapter's ordering (a newer join always follows the leave for the
+            // older one); kept bounded: at most one pending join, never a dropped obligation.
+            if (!adapter_.join_wanted(pending_->generation)) {
+                const auto old = pending_->generation; pending_.reset();
+                ++stats_.joins_not_wanted; deliver(ResultKind::failed, old);
+            } else { ++stats_.joins_refused_busy; deliver(ResultKind::failed, c.generation); return; }
+        }
+        pending_ = Pending{c.generation, c.room};
+        return;
+    }
+    ++stats_.leaves_taken;
+    if (pending_ && pending_->generation == c.generation) {
+        pending_.reset(); deliver(ResultKind::closed, c.generation);        // Never started: nothing held.
+        return;
+    }
+    if (active_ && active_->generation == c.generation) { request_leave(t); return; }
+    if (uncertain_ && uncertain_ == c.generation) return;                    // Closure unconfirmed: never closed.
+    // Not in this owner's records. That does not establish confirmed retirement (another consumer
+    // may hold it): fail closed. No terminal result, the slot stays owed, the owner is blocked.
+    ++stats_.leaves_unknown; unknown_ = c.generation;
+}
+
+void BackendOwner::request_leave(std::uint64_t t) noexcept {
+    if (active_->leave_requested) return;
+    active_->leave_requested = true; active_->leave_started = t;
+}
+
+void BackendOwner::drive(std::uint64_t t) noexcept {
+    if (open_phase(socket_->view().phase)) (void)socket_->step(socket_->view().token, t);  // Failures surface as phase.
+    if (active_) drain_events();
+    if (active_) issue_operations(t);
+    settle();
+}
+
+void BackendOwner::drain_events() noexcept {
+    for (std::size_t b = 0; b < options_.event_batches_per_step && active_; ++b) {
+        std::vector<SessionEvent> events;
+        if (socket_->poll_events(32, events) != Status::ok || events.empty()) return;
+        for (const auto& e : events) {
+            if (!active_) return;
+            auto& a = *active_;
+            if (const auto* r = std::get_if<SessionControlResult>(&e.data)) {
+                if (r->original.kind == ProOperationKind::login && r->status == Status::ok) a.login_done = true;
+                else if (r->original.kind == ProOperationKind::join && r->status == Status::ok && r->joined_roster) {
+                    a.joined = true;
+                    if (a.leave_requested) ++stats_.late_results_suppressed;    // Late success after cancel.
+                    else deliver(ResultKind::joined, a.generation, &*r->joined_roster);
+                }
+                // Failed login/join: the Session blocks control; ControlSocket closes on its next step.
+            } else if (const auto* m = std::get_if<SessionMembershipChange>(&e.data)) {
+                const auto h = socket_->health();
+                if (!a.joined || a.leave_requested || !h.backend_joined || h.requires_control_closure ||
+                    m->generation != h.generation || m->roster.generation != m->generation || !m->roster.membership_active) {
+                    ++stats_.late_results_suppressed; continue;
+                }
+                deliver(ResultKind::roster, a.generation, &m->roster);
+            }
+        }
+    }
+}
+
+void BackendOwner::issue_operations(std::uint64_t t) noexcept {
+    auto& a = *active_;
+    const auto v = socket_->view();
+    if (!open_phase(v.phase)) return;
+    if (a.leave_requested) {
+        if (!a.leave_issued) {
+            const auto h = socket_->health();
+            if (v.phase == ControlSocketPhase::connected && a.joined && h.backend_joined && !h.requires_control_closure) {
+                // Departure grace (§7 of the 4C.2.1 contract): control, time and membership keep
+                // running so the departure is observed before PRO DISCONNECT. Nothing is published.
+                if (t - a.leave_started < options_.departure_grace_ms) return;
+                ProOperationToken token{}; const auto s = socket_->leave(token);
+                if (s == Status::ok) { a.leave_issued = true; ++stats_.graceful_leaves; }
+                else if (s != Status::would_block && !pressure(s)) { force_close(); return; }   // Retry receipt/pressure later.
+            } else { force_close(); return; }                     // Not joined: nothing to announce.
+        }
+        if (open_phase(socket_->view().phase) && t - a.leave_started >= options_.departure_grace_ms + options_.leave_timeout_ms) {
+            ++stats_.leave_timeouts; force_close();
+        }
+        return;
+    }
+    if (v.phase != ControlSocketPhase::connected) return;
+    ProOperationToken token{};
+    if (!a.login_issued) {
+        const auto s = socket_->login(token);
+        if (s == Status::ok) a.login_issued = true; else if (!pressure(s)) protocol_error();
+        return;
+    }
+    if (a.login_done && !a.join_issued) {
+        const auto s = socket_->join(token);
+        if (s == Status::ok) a.join_issued = true; else if (!pressure(s)) protocol_error();
+    }
+}
+
+void BackendOwner::force_close() noexcept {
+    ++stats_.forced_closes; (void)socket_->shutdown();       // Invalidates the Session, single close.
+}
+
+void BackendOwner::protocol_error() noexcept { ++stats_.protocol_errors; if (active_ && socket_) force_close(); }
+
+void BackendOwner::retire_socket() noexcept {
+    const auto v = socket_->view();
+    stats_.sessions_opened += v.opened; stats_.confirmed_closes += v.confirmed_closes;
+    stats_.rejected_peers += socket_->health().rejected_peers;
+}
+
+void BackendOwner::settle() noexcept {
+    if (!active_) return;
+    const auto phase = socket_->view().phase;
+    if (phase == ControlSocketPhase::closed) {
+        // Confirmed LOCAL close only (DISCONNECT already written for a joined session). This does not
+        // independently confirm server-side membership removal, which PRO never acknowledges. A fresh ControlSocket is used
+        // for the next generation, so nothing from this one can leak into it.
+        const auto a = *active_; active_.reset();
+        retire_socket(); socket_.reset();
+        deliver(a.joined || a.leave_requested ? ResultKind::closed : ResultKind::failed, a.generation);
+    } else if (phase == ControlSocketPhase::closure_uncertain) {
+        const auto g = active_->generation; active_.reset();
+        retire_socket(); ++stats_.uncertain_closes; uncertain_ = g;   // Socket retained, never reset.
+        deliver(ResultKind::lost, g);
+    }
+}
+
+void BackendOwner::start_pending(std::uint64_t) noexcept {
+    const auto p = *pending_; pending_.reset();
+    if (blocked()) { ++stats_.joins_refused_blocked; deliver(ResultKind::failed, p.generation); return; }
+    // Early check: avoids preparing a socket for a join that is already cancelled or expired.
+    if (!adapter_.join_wanted(p.generation)) { ++stats_.joins_not_wanted; deliver(ResultKind::failed, p.generation); return; }
+    NativeConfig c; SessionConfiguration sc;
+    try {
+        c = adapter_.config();
+        if (!same_room(p.room, c.hall.room)) { ++stats_.protocol_errors; deliver(ResultKind::failed, p.generation); return; }
+        sc.local = PeerConfig{c.mac, c.lan.local, c.nickname}; sc.server = c.lan.server;
+        sc.room = c.hall.room; sc.lan = c.lan; sc.control = options_.control;
+    } catch (const std::bad_alloc&) { ++stats_.create_failures; deliver(ResultKind::failed, p.generation); return; }
+    ControlSocketOptions so;
+    so.source = TransportEndpoint{c.lan.local, 0}; so.interfaces = interfaces_;
+    so.connect_timeout_ms = options_.connect_timeout_ms; so.work_per_step = options_.work_per_step;
+    std::unique_ptr<ControlSocket> created;
+    if (ControlSocket::create(sc, so, created, calls_) != Status::ok) { ++stats_.create_failures; deliver(ResultKind::failed, p.generation); return; }
+    // Final authorization boundary. Configuration copying and ControlSocket::create (including its
+    // LAN interface check) are done; the next call that can acquire a resource is start(). The
+    // query and start() are separate calls, not an atomic operation: a cancel or expiry that the
+    // adapter applies before join_wanted() returns prevents the start; one applied after it is an
+    // ordinary cancel of a started join (its leave arrives on the next step and is cleaned up).
+    if (!adapter_.join_wanted(p.generation)) {
+        ++stats_.joins_withdrawn_at_start; deliver(ResultKind::failed, p.generation); return;   // No descriptor exists yet.
+    }
+    socket_ = std::move(created);
+    const auto s = socket_->start(now());                      // Fresh monotonic time for the connect deadline.
+    if (s == Status::pending || s == Status::ok) { active_ = Active{p.generation}; ++stats_.joins_started; return; }
+    ++stats_.start_failures;
+    if (socket_->view().phase == ControlSocketPhase::closure_uncertain) {
+        retire_socket(); ++stats_.uncertain_closes; uncertain_ = p.generation;
+        deliver(ResultKind::lost, p.generation); return;
+    }
+    retire_socket(); socket_.reset();                          // Descriptor (if any) confirmed closed.
+    deliver(ResultKind::failed, p.generation);
+}
+
+void BackendOwner::deliver(ResultKind kind, std::uint64_t generation, const PeerSnapshot* roster) noexcept {
+    BackendResult r; r.kind = kind; r.generation = generation;
+    if (roster) {
+        // Admitted remote members in registry (join) order; the local identity and retiring
+        // entries are never forwarded.
+        for (const auto& e : roster->peers) {
+            if (e.local || e.membership != PeerMembership::active) continue;
+            if (r.remote_count == r.remotes.size()) { protocol_error(); return; }
+            r.remotes[r.remote_count++] = e.peer.mac;
+        }
+    }
+    switch (kind) {
+    case ResultKind::joined: ++stats_.joined_sent; break;
+    case ResultKind::roster: ++stats_.roster_sent; break;
+    case ResultKind::lost: ++stats_.lost_sent; break;
+    case ResultKind::failed: ++stats_.failed_sent; break;
+    case ResultKind::closed: ++stats_.closed_sent; break;
+    }
+    const auto s = adapter_.deliver(r);
+    if (s == Status::ok) ++stats_.deliver_ok;
+    else if (s == Status::stale_generation) ++stats_.deliver_stale;
+    else ++stats_.deliver_rejected;     // e.g. identity_conflict: the adapter then owes a leave.
+}
+
+void BackendOwner::shutdown() noexcept {
+    if (shut_down_) return;
+    if (pending_) { const auto g = pending_->generation; pending_.reset(); deliver(ResultKind::failed, g); }
+    if (active_) {
+        if (open_phase(socket_->view().phase)) force_close();
+        settle();
+    }
+    shut_down_ = true;
+}
+
+OwnerView BackendOwner::view() const noexcept {
+    OwnerView v;
+    v.phase = shut_down_ ? OwnerPhase::shut_down : blocked() ? OwnerPhase::blocked : !active_ ? OwnerPhase::idle :
+              active_->leave_requested ? OwnerPhase::leaving : active_->joined ? OwnerPhase::joined :
+              active_->join_issued ? OwnerPhase::joining : active_->login_issued ? OwnerPhase::logging_in : OwnerPhase::connecting;
+    v.active_generation = active_ ? active_->generation : 0;
+    v.pending_generation = pending_ ? pending_->generation : 0;
+    v.uncertain_generation = uncertain_; v.inherited_unretired = inherited_; v.unknown_generation = unknown_;
+    v.leave_requested = active_ && active_->leave_requested; v.joined = active_ && active_->joined;
+    if (socket_) { v.socket_present = true; v.socket = socket_->view(); v.health = socket_->health(); }
+    return v;
+}
+
+// ============================================================================ OwnerThread
+OwnerThread::OwnerThread(std::unique_ptr<BackendOwner> owner, const OwnerThreadOptions& options) noexcept
+    : owner_(std::move(owner)), options_(options) {}
+
+Status OwnerThread::create(Adapter& adapter, Clock& clock, const OwnerEnvironment& environment, const OwnerOptions& options,
+                           const OwnerThreadOptions& thread_options, std::unique_ptr<OwnerThread>& out) noexcept {
+    if (!thread_options.busy_interval_ms || !thread_options.idle_interval_ms ||
+        thread_options.busy_interval_ms > 1000 || thread_options.idle_interval_ms > 1000) return Status::invalid_argument;
+    std::unique_ptr<BackendOwner> owner;
+    const auto s = BackendOwner::create(adapter, clock, environment, options, owner); if (s != Status::ok) return s;
+    try { out.reset(new OwnerThread(std::move(owner), thread_options)); }
+    catch (const std::bad_alloc&) { return Status::resource_exhausted; }
+    out->publish(); return Status::ok;
+}
+
+OwnerThread::~OwnerThread() { (void)stop(); }
+
+Status OwnerThread::start() noexcept {
+    std::lock_guard<std::mutex> j(join_mutex_);
+    std::lock_guard<std::mutex> l(mutex_);
+    if (started_ || stop_requested_) return Status::invalid_state;
+    try { worker_ = std::thread(&OwnerThread::run, this); }     // Worker blocks on mutex_ until we return.
+    catch (...) { return Status::resource_exhausted; }
+    worker_id_ = worker_.get_id(); started_ = true; return Status::ok;
+}
+
+void OwnerThread::wake() noexcept {
+    { std::lock_guard<std::mutex> l(mutex_); woken_ = true; }
+    cv_.notify_one();
+}
+
+bool OwnerThread::running() const noexcept { std::lock_guard<std::mutex> l(mutex_); return started_ && !finished_; }
+
+void OwnerThread::run() noexcept {
+    for (;;) {
+        { std::lock_guard<std::mutex> l(mutex_); if (stop_requested_) break; }
+        const bool busy = owner_->step();          // Bounded; no lock of ours is held.
+        publish();
+        std::unique_lock<std::mutex> l(mutex_);
+        if (stop_requested_) break;
+        cv_.wait_for(l, std::chrono::milliseconds(busy ? options_.busy_interval_ms : options_.idle_interval_ms),
+                     [this] { return stop_requested_ || woken_; });
+        woken_ = false;
+        if (stop_requested_) break;
+    }
+    owner_->shutdown();                            // On the owning thread: the socket never changes threads.
+    publish();
+    std::lock_guard<std::mutex> l(mutex_); finished_ = true;
+}
+
+void OwnerThread::publish() noexcept {
+    const auto v = owner_->view(); const auto s = owner_->stats();
+    std::lock_guard<std::mutex> l(mutex_); view_ = v; stats_ = s;
+}
+
+Status OwnerThread::stop() noexcept {
+    {
+        std::lock_guard<std::mutex> l(mutex_);
+        // worker_id_ is written once under mutex_; worker_ itself is only touched under join_mutex_.
+        if (started_ && worker_id_ == std::this_thread::get_id()) return Status::invalid_state;
+    }
+    std::lock_guard<std::mutex> j(join_mutex_);
+    bool started = false;
+    { std::lock_guard<std::mutex> l(mutex_); stop_requested_ = true; started = started_; }
+    cv_.notify_all();
+    if (started) { if (worker_.joinable()) worker_.join(); }
+    else { owner_->shutdown(); publish(); std::lock_guard<std::mutex> l(mutex_); finished_ = true; }
+    return Status::ok;
+}
+
+OwnerView OwnerThread::view() const noexcept { std::lock_guard<std::mutex> l(mutex_); return view_; }
+OwnerStats OwnerThread::stats() const noexcept { std::lock_guard<std::mutex> l(mutex_); return stats_; }
+} // namespace mhnet::native

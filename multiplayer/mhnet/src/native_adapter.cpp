@@ -86,6 +86,26 @@ bool Adapter::take_command(Command& out) {
     return false;
 }
 
+bool Adapter::join_wanted(std::uint64_t generation) {
+    const std::uint64_t now = clock_.now_ms();               // Clock read outside the lock.
+    std::lock_guard<std::mutex> l(state_mutex_);
+    if (mode() != BackendMode::mhnet) return false;
+    check_deadline_locked(now);
+    const auto* e = slot_locked(generation);
+    return e && e->state == SlotState::taken && generation == generation_ && attempt_ == AttemptState::pending;
+}
+
+Status Adapter::attach_backend(std::size_t& unretired) {
+    std::lock_guard<std::mutex> l(state_mutex_);
+    if (backend_ever_attached_) return Status::invalid_state;
+    backend_ever_attached_ = backend_attached_ = true;
+    unretired = 0;
+    for (const auto& e : ledger_) if (e.state != SlotState::free && e.state != SlotState::queued) ++unretired;
+    return Status::ok;
+}
+void Adapter::detach_backend() { std::lock_guard<std::mutex> l(state_mutex_); backend_attached_ = false; }
+bool Adapter::backend_attached() const { std::lock_guard<std::mutex> l(state_mutex_); return backend_attached_; }
+
 void Adapter::clear_roster_locked() {
     std::memset(&roster_, 0, sizeof(roster_));       // Alias and remotes cleared; count 0.
     session_active_ = false;

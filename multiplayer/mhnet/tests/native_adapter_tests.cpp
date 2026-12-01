@@ -533,10 +533,47 @@ void deadline_at_extraction() {
       clock.now = 1000; }
 }
 
+void join_revalidation() {
+    // Stage 4C.2.2: the owner asks immediately before starting an extracted join.
+    FakeClock clock; FakeConfig cfg;
+    { FakeConfig off; off.status = ConfigStatus::missing; Adapter a(off, clock); a.authenticate_player();
+      CHECK(!a.join_wanted(0) && !a.join_wanted(1)); }                               // Pass-through: never.
+    { auto a = mhnet_adapter(cfg, clock); clock.now = 1000; enter(*a, 24000); const auto g = a->generation();
+      CHECK(!a->join_wanted(g));                                                     // Queued, not handed out.
+      CHECK(drain(*a).size() == 1 && a->join_wanted(g) && !a->join_wanted(g + 1) && !a->join_wanted(0));
+      clock.now = 1000 + kMatchmakingDeadlineMs - 1; CHECK(a->join_wanted(g));
+      clock.now = 1000 + kMatchmakingDeadlineMs; CHECK(!a->join_wanted(g));          // Deadline applied first.
+      CHECK(a->is_first_match_making() == kFlagFailure && a->stats().deadline_failures == 1);
+      clock.now = 1000 + 2 * kMatchmakingDeadlineMs; CHECK(!a->join_wanted(g));      // Final for that generation.
+      auto c = drain(*a); CHECK(c.size() == 1 && c[0].kind == CommandKind::leave);
+      CHECK(a->deliver(result(ResultKind::closed, g)) == Status::ok && !a->join_wanted(g)); clock.now = 1000; }
+    { auto a = mhnet_adapter(cfg, clock); clock.now = 1000; enter(*a, 24000); const auto g = a->generation(); drain(*a);
+      cancel_wrapper(*a, false); CHECK(!a->join_wanted(g));                          // Cancelled.
+      enter(*a, 24000); const auto g2 = a->generation(); CHECK(!a->join_wanted(g));
+      auto c = drain(*a); CHECK(c.size() == 2 && c[0].kind == CommandKind::leave && c[1].generation == g2 && a->join_wanted(g2));
+      CHECK(a->deliver(result(ResultKind::joined, g2)) == Status::ok && !a->join_wanted(g2));   // Already joined: not a start.
+      a->match_end(); confirm_leaves(*a); CHECK(a->deliver(result(ResultKind::closed, g)) == Status::ok && a->outstanding() == 0); }
+}
+
+void backend_attachment() {
+    // Stage 4C.2.2 audit B: at most one backend owner per adapter, ever.
+    FakeClock clock; FakeConfig cfg;
+    { auto a = mhnet_adapter(cfg, clock); std::size_t n = 99;
+      CHECK(!a->backend_attached() && a->attach_backend(n) == Status::ok && n == 0 && a->backend_attached());
+      CHECK(a->attach_backend(n) == Status::invalid_state);              // Concurrent second owner.
+      a->detach_backend(); CHECK(!a->backend_attached());
+      CHECK(a->attach_backend(n) == Status::invalid_state); }            // Replacement owner.
+    { auto a = mhnet_adapter(cfg, clock); clock.now = 1000;
+      enter(*a, 24000); drain(*a);                                       // Taken by another consumer.
+      enter(*a, 24000);                                                  // Previous retired (owed), new queued.
+      std::size_t n = 0; CHECK(a->attach_backend(n) == Status::ok && n == 1);   // Queued slots are not counted.
+      a->match_end(); confirm_leaves(*a); CHECK(a->outstanding() == 0); }
+}
+
 void suite() {
     mode_selection(); single_flight_initialization(); hall_mapping(); success_requires_remote_peer(); roster_integrity();
     native_roster_contract(); deadline_boundaries(); terminal_results(); guaranteed_cleanup(); forced_notification_scope();
-    cancellation_everywhere(); reset_flag_semantics(); repeated_cycles(); unsupported_transport(); clock_outside_lock(); deadline_at_extraction(); concurrency();
+    cancellation_everywhere(); reset_flag_semantics(); repeated_cycles(); unsupported_transport(); clock_outside_lock(); deadline_at_extraction(); join_revalidation(); backend_attachment(); concurrency();
 }
 }
 int main() { return test::run("native_adapter", suite); }
