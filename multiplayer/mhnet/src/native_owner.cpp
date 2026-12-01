@@ -15,6 +15,21 @@ bool same_room(const RoomSelection& a, const RoomSelection& b) noexcept {
 }
 } // namespace
 
+const char* start_operation_name(StartOperation o) noexcept {
+    switch (o) {
+    case StartOperation::none: return "none";
+    case StartOperation::configuration: return "configuration";
+    case StartOperation::create: return "create";
+    case StartOperation::preflight: return "preflight";
+    case StartOperation::socket_open: return "socket_open";
+    case StartOperation::configure: return "configure";
+    case StartOperation::bind: return "bind";
+    case StartOperation::connect: return "connect";
+    case StartOperation::start_check: return "start_check";
+    }
+    return "unknown";
+}
+
 // ============================================================================ BackendOwner
 BackendOwner::BackendOwner(Adapter& adapter, Clock& clock, const OwnerEnvironment& e, const OwnerOptions& o) noexcept
     : adapter_(adapter), clock_(clock), calls_(e.calls ? *e.calls : posix_control_socket_syscalls()),
@@ -165,6 +180,34 @@ void BackendOwner::force_close() noexcept {
 
 void BackendOwner::protocol_error() noexcept { ++stats_.protocol_errors; if (active_ && socket_) force_close(); }
 
+void BackendOwner::note_start_failure(std::uint64_t generation, StartOperation operation, Status status, int error) noexcept {
+    ++stats_.start_failure_records;
+    stats_.last_start_failure = StartFailure{generation, operation, status, error};
+}
+
+// Reads the failing operation from the ControlSocket's own trace before the socket is retired.
+// Each trace entry stores the errno captured right after that syscall, so a later close failure
+// (which also updates the view's error) cannot overwrite it. A LAN preflight refusal is traced as
+// `bind` without a descriptor; a real bind always has one.
+StartFailure BackendOwner::classify_start_failure(std::uint64_t generation, Status returned) const noexcept {
+    std::vector<ControlSocketDiagnostic> trace;
+    if (socket_ && socket_->diagnostics(trace) == Status::ok) {
+        for (auto it = trace.rbegin(); it != trace.rend(); ++it) {
+            if (it->status == Status::ok || it->status == Status::pending) continue;
+            StartOperation op = StartOperation::none;
+            switch (it->action) {
+            case ControlSocketAction::open: op = StartOperation::socket_open; break;
+            case ControlSocketAction::configure: op = StartOperation::configure; break;
+            case ControlSocketAction::bind: op = it->token.descriptor < 0 ? StartOperation::preflight : StartOperation::bind; break;
+            case ControlSocketAction::connect: op = StartOperation::connect; break;
+            default: continue;                     // failure/close entries come after the cause.
+            }
+            return StartFailure{generation, op, it->status, it->error};
+        }
+    }
+    return StartFailure{generation, StartOperation::start_check, returned, socket_ ? socket_->view().error : 0};
+}
+
 void BackendOwner::retire_socket() noexcept {
     const auto v = socket_->view();
     stats_.sessions_opened += v.opened; stats_.confirmed_closes += v.confirmed_closes;
@@ -199,12 +242,19 @@ void BackendOwner::start_pending(std::uint64_t) noexcept {
         if (!same_room(p.room, c.hall.room)) { ++stats_.protocol_errors; deliver(ResultKind::failed, p.generation); return; }
         sc.local = PeerConfig{c.mac, c.lan.local, c.nickname}; sc.server = c.lan.server;
         sc.room = c.hall.room; sc.lan = c.lan; sc.control = options_.control;
-    } catch (const std::bad_alloc&) { ++stats_.create_failures; deliver(ResultKind::failed, p.generation); return; }
+    } catch (const std::bad_alloc&) {
+        ++stats_.create_failures; note_start_failure(p.generation, StartOperation::configuration, Status::resource_exhausted, 0);
+        deliver(ResultKind::failed, p.generation); return;
+    }
     ControlSocketOptions so;
     so.source = TransportEndpoint{c.lan.local, 0}; so.interfaces = interfaces_;
     so.connect_timeout_ms = options_.connect_timeout_ms; so.work_per_step = options_.work_per_step;
     std::unique_ptr<ControlSocket> created;
-    if (ControlSocket::create(sc, so, created, calls_) != Status::ok) { ++stats_.create_failures; deliver(ResultKind::failed, p.generation); return; }
+    const Status made = ControlSocket::create(sc, so, created, calls_);
+    if (made != Status::ok) {
+        ++stats_.create_failures; note_start_failure(p.generation, StartOperation::create, made, 0);
+        deliver(ResultKind::failed, p.generation); return;
+    }
     // Final authorization boundary. Configuration copying and ControlSocket::create (including its
     // LAN interface check) are done; the next call that can acquire a resource is start(). The
     // query and start() are separate calls, not an atomic operation: a cancel or expiry that the
@@ -217,6 +267,7 @@ void BackendOwner::start_pending(std::uint64_t) noexcept {
     const auto s = socket_->start(now());                      // Fresh monotonic time for the connect deadline.
     if (s == Status::pending || s == Status::ok) { active_ = Active{p.generation}; ++stats_.joins_started; return; }
     ++stats_.start_failures;
+    { const StartFailure f = classify_start_failure(p.generation, s); note_start_failure(f.generation, f.operation, f.status, f.error); }
     if (socket_->view().phase == ControlSocketPhase::closure_uncertain) {
         retire_socket(); ++stats_.uncertain_closes; uncertain_ = p.generation;
         deliver(ResultKind::lost, p.generation); return;

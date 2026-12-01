@@ -48,7 +48,8 @@ using namespace mhnet::native;
 
 namespace {
 
-constexpr const char* kVersion = "4C.2.3-1";
+constexpr const char* kVersion = "4C.2.4A-1";
+constexpr const char* kExpectedBundleId = "local.fupatch.mhfu.mhnet";   // Compared only; never logged.
 
 // Diagnostic channels (rate limiting and call summaries); at most mhnet_probe::kChannels.
 enum Channel : unsigned {
@@ -56,7 +57,8 @@ enum Channel : unsigned {
     cSetPlayerGroup, cSetMatchProc, cSetMatchOnline, cMatchOnline, cUpdate, cIsFirstMatchMaking,
     cSetFirstMatchMakingFlg, cInitMatchMaking, cGameKitCallback, cDeletePlayer, cDeleteAll,
     cGetMatchPlayers, cMatchingFlg, cUdpOpen, cUdpClose, cSend, cReceive, cMatchEnd, cMatchCancel,
-    cSetForceDisconnect, cTcp, cMonitorAdapter, cMonitorOwner, cMonitorStats, cChannelCount
+    cSetForceDisconnect, cTcp, cMonitorAdapter, cMonitorOwner, cMonitorStats, cMonitorRefusals, cMonitorStartFailure,
+    cChannelCount
 };
 static_assert(cChannelCount <= mhnet_probe::kChannels, "too many channels");
 
@@ -179,6 +181,8 @@ struct Monitor {
     long long attempt = -1, gen = -1, roster = -1, matching = -1, outstanding = -1;
     long long phase = -1, active = -1, pending = -1, uncertain = -1, joined = -1, rejected = -1, blocked = -1;
     long long started = -1, withdrawn = -1, refused = -1, joined_sent = -1, roster_sent = -1;
+    long long refused_blocked = -1, refused_busy = -1, refused_create = -1, refused_start = -1;
+    unsigned long long start_records = 0;
     long long graceful = -1, forced = -1, closes = -1, uncertain_closes = -1, terminal = -1, lost = -1, unknown = -1;
 };
 std::mutex g_monitor_mutex;
@@ -226,6 +230,26 @@ void monitor() noexcept {
         mhnet_probe::post("owner.joins", f, 5);
         m.started = started; m.withdrawn = withdrawn; m.refused = refused; m.joined_sent = joined_sent; m.roster_sent = roster_sent;
     }
+    // Stage 4C.2.4A: the components of `refused` (their sum is the aggregate above).
+    const long long rb = static_cast<long long>(s.joins_refused_blocked), ru = static_cast<long long>(s.joins_refused_busy);
+    const long long rc = static_cast<long long>(s.create_failures), rs = static_cast<long long>(s.start_failures);
+    if ((rb != m.refused_blocked || ru != m.refused_busy || rc != m.refused_create || rs != m.refused_start) &&
+        mhnet_probe::allow(cMonitorRefusals)) {
+        const Field f[] = {{"blocked", rb}, {"busy", ru}, {"create", rc}, {"start", rs}, {"total", rb + ru + rc + rs}};
+        mhnet_probe::post("owner.refusals", f, 5);
+        m.refused_blocked = rb; m.refused_busy = ru; m.refused_create = rc; m.refused_start = rs;
+    }
+    // One record per failed startup attempt (bounded by the number of attempts; the most recent
+    // failure is reported if several happened between two monitor passes, with their count).
+    if (s.start_failure_records != m.start_records && mhnet_probe::allow(cMonitorStartFailure)) {
+        const StartFailure& sf = s.last_start_failure;
+        const Field f[] = {{"gen", static_cast<long long>(sf.generation)}, {"op", static_cast<long long>(sf.operation)},
+                           {"status", static_cast<long long>(sf.status)}, {"errno", sf.error},
+                           {"records", static_cast<long long>(s.start_failure_records)},
+                           {"missed", static_cast<long long>(s.start_failure_records - m.start_records - 1)}};
+        mhnet_probe::post("owner.start_failure", f, 6, start_operation_name(sf.operation));
+        m.start_records = s.start_failure_records;
+    }
     const long long graceful = static_cast<long long>(s.graceful_leaves), forced = static_cast<long long>(s.forced_closes);
     const long long closes = static_cast<long long>(s.confirmed_closes), uncertain_closes = static_cast<long long>(s.uncertain_closes);
     const long long terminal = static_cast<long long>(s.closed_sent + s.failed_sent), lost = static_cast<long long>(s.lost_sent);
@@ -239,6 +263,25 @@ void monitor() noexcept {
         m.graceful = graceful; m.forced = forced; m.closes = closes; m.uncertain_closes = uncertain_closes;
         m.terminal = terminal; m.lost = lost; m.unknown = unknown;
     }
+}
+
+// Stage 4C.2.4A: Info.plist facts that decide whether iOS can show the local-network prompt.
+// Only flags are logged, never the identifier or the description text.
+//   local_network_usage: 0 absent, 1 nonempty string, 2 present but empty or not a string
+//   bundle_id: 0 equals the expected experimental identifier, 1 differs, 2 absent
+//   bundle_id_prefix: 1 when it starts with the expected identifier (re-signer suffix), else 0
+void log_info_flags(NSDictionary* info) {
+    long long usage = 0, bundle = 2, prefix = 0;
+    id text = info ? [info objectForKey:@"NSLocalNetworkUsageDescription"] : nil;
+    if (text) usage = ([text isKindOfClass:[NSString class]] && [static_cast<NSString*>(text) length] > 0) ? 1 : 2;
+    id ident = info ? [info objectForKey:@"CFBundleIdentifier"] : nil;
+    if (ident && [ident isKindOfClass:[NSString class]]) {
+        const char* s = [static_cast<NSString*>(ident) UTF8String];
+        bundle = (s && std::strcmp(s, kExpectedBundleId) == 0) ? 0 : 1;
+        prefix = (s && std::strncmp(s, kExpectedBundleId, std::strlen(kExpectedBundleId)) == 0) ? 1 : 0;
+    }
+    const Field f[] = {{"local_network_usage", usage}, {"bundle_id", bundle}, {"bundle_id_prefix", prefix}};
+    mhnet_probe::post("info", f, 3);
 }
 
 // After a state change that may produce an owner command.
@@ -634,7 +677,8 @@ const char* channel_name(unsigned c) {
         "setPlayerGroup:", "setMatchProc:", "setMatchOnline:", "matchOnline", "update", "isFirstMatchMaking",
         "setFirstMatchMakingFlg:", "initMatchMaking", "gamekit_callbacks", "deletePlayer:", "deleteAllPlayerPerson",
         "getMatchPlayers:", "matchingFlg", "UdpOpen", "UdpClose:", "sendUDP", "receiveUDP", "matchEnd", "matchCancel",
-        "setForceDisconnectFlg:", "Tcp", "monitor.adapter", "monitor.owner", "monitor.stats"};
+        "setForceDisconnectFlg:", "Tcp", "monitor.adapter", "monitor.owner", "monitor.stats", "monitor.refusals",
+        "monitor.start_failure"};
     return c < cChannelCount ? names[c] : "?";
 }
 
@@ -705,6 +749,7 @@ extern "C" MHNetNativeStatus mhnet_native_initialize(const char* documents) {
     }
     const Field f[] = {{"pid", getpid()}, {"main", mhnet_probe::is_main_thread() ? 1 : 0}};
     mhnet_probe::post("loaded", f, 2, kVersion);
+    @autoreleasepool { log_info_flags([[NSBundle mainBundle] infoDictionary]); }
     if (!runtime()) {
         try {
             g_steady = new SteadyClock();
@@ -768,6 +813,7 @@ Adapter* mhnet_native_test_adapter() { Runtime* r = runtime(); return r ? &r->ad
 OwnerThread* mhnet_native_test_owner() { Runtime* r = runtime(); return r ? r->owner.load() : nullptr; }
 void mhnet_native_test_fail_install_at(int index) { g_fail_install_at = index; }
 void mhnet_native_test_monitor() { monitor(); }
+void mhnet_native_test_log_info(const void* dictionary) { log_info_flags((NSDictionary*)dictionary); }
 #endif
 
 #ifndef MHNET_NATIVE_NO_CONSTRUCTOR

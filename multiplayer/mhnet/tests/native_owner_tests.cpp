@@ -69,7 +69,7 @@ public:
     enum class Event { open, close, close_failed, join_received, disconnect_received, inbound_read };
     mutable std::mutex m;
     std::vector<Conn> conns; std::vector<Event> log;
-    int open_error{}, connect_error{EINPROGRESS}, so_error{}, close_error{};
+    int open_error{}, connect_error{EINPROGRESS}, so_error{}, close_error{}, setup_error{}, bind_error{};
     bool connect_ready{true}, writable{true}, auto_join{true}, send_bssid{true};
     std::vector<PeerConfig> members;                 // Records sent back on CONNECT, before the BSSID.
     TransportEndpoint last_bind{};
@@ -89,10 +89,10 @@ public:
           Conn c; c.fd = next_fd++; conns.push_back(c); log.push_back(Event::open); }
         fire(Event::open); std::lock_guard<std::mutex> l(m); return {conns.back().fd, 0};
     }
-    SocketCall nonblocking(int) noexcept override { return {0,0}; }
+    SocketCall nonblocking(int) noexcept override { std::lock_guard<std::mutex> l(m); return setup_error ? SocketCall{-1, setup_error} : SocketCall{0,0}; }
     SocketCall close_on_exec(int) noexcept override { return {0,0}; }
     SocketCall no_sigpipe(int) noexcept override { return {0,0}; }
-    SocketCall bind(int, TransportEndpoint e) noexcept override { std::lock_guard<std::mutex> l(m); last_bind = e; return {0,0}; }
+    SocketCall bind(int, TransportEndpoint e) noexcept override { std::lock_guard<std::mutex> l(m); last_bind = e; return bind_error ? SocketCall{-1, bind_error} : SocketCall{0,0}; }
     SocketCall connect(int, TransportEndpoint) noexcept override { std::lock_guard<std::mutex> l(m); return connect_error ? SocketCall{-1, connect_error} : SocketCall{0,0}; }
     SocketCall poll(int fd, bool read, bool write, SocketReady& out) noexcept override {
         std::lock_guard<std::mutex> l(m); auto* c = find(fd); if (!c) return {-1, EBADF};
@@ -531,6 +531,46 @@ void process_lifetime_ownership() {
           BackendOwner::create(*q.adapter, q.clock, OwnerEnvironment{&q.pro, &q.ifs}, {}, second) == Status::invalid_state);
 }
 
+// Stage 4C.2.4A: each startup failure is attributed to its own operation and errno, and to the
+// generation that failed, even when the cleanup close fails with a different errno.
+void start_failure_diagnostics() {
+    struct Case { const char* name; std::function<void(Rig&)> inject; StartOperation op; Status status; int error; std::size_t opened; };
+    const std::vector<Case> cases{
+        {"socket_open", [](Rig& r) { r.pro.open_error = EMFILE; }, StartOperation::socket_open, Status::transport_failure, EMFILE, 0},
+        {"configure", [](Rig& r) { r.pro.setup_error = EINVAL; }, StartOperation::configure, Status::transport_failure, EINVAL, 1},
+        {"bind", [](Rig& r) { r.pro.bind_error = EADDRNOTAVAIL; }, StartOperation::bind, Status::transport_failure, EADDRNOTAVAIL, 1},
+        {"connect", [](Rig& r) { r.pro.connect_error = EHOSTUNREACH; }, StartOperation::connect, Status::transport_failure, EHOSTUNREACH, 1},
+        {"connect_refused", [](Rig& r) { r.pro.connect_error = ECONNREFUSED; }, StartOperation::connect, Status::refused, ECONNREFUSED, 1},
+        {"create", [](Rig& r) { r.ifs.value.entries[1].running = false; }, StartOperation::create, Status::invalid_state, 0, 0},
+        {"preflight", [](Rig& r) { r.ifs.hook = [&r](std::size_t n) { if (n == 2) r.ifs.value.entries[1].up = false; }; }, StartOperation::preflight, Status::invalid_state, 0, 0},
+    };
+    for (const auto& c : cases) {
+        Rig r; c.inject(r); enter(*r.adapter); const auto g = r.adapter->generation(); r.steps(2);
+        const auto s = r.owner->stats(); const auto f = s.last_start_failure;
+        CHECK(s.start_failure_records == 1 && f.generation == g && f.operation == c.op && f.status == c.status && f.error == c.error);
+        CHECK(s.joins_started == 0 && r.pro.opened() == c.opened && r.pro.live() == 0 && r.adapter->is_first_match_making() == kFlagFailure);
+        CHECK(std::string(start_operation_name(f.operation)) == c.name || std::string(c.name) == "connect_refused");
+        r.exactly_once();
+    }
+    // The cleanup close fails too (EIO): the recorded errno is still the connect's own.
+    { Rig r; r.pro.connect_error = ENETUNREACH; r.pro.set_close_error(EIO); enter(*r.adapter); const auto g = r.adapter->generation(); r.steps(2);
+      const auto f = r.owner->stats().last_start_failure;
+      CHECK(f.generation == g && f.operation == StartOperation::connect && f.error == ENETUNREACH && r.phase() == OwnerPhase::blocked);
+      CHECK(r.owner->stats().lost_sent == 1); }
+    // Two attempts with different failures: each record carries its own generation.
+    { Rig r; r.pro.bind_error = EACCES; enter(*r.adapter); const auto g1 = r.adapter->generation(); r.steps(2);
+      CHECK(r.owner->stats().last_start_failure.generation == g1 && r.owner->stats().last_start_failure.operation == StartOperation::bind);
+      cancel_wrapper(*r.adapter); r.adapter->match_end();
+      r.pro.bind_error = 0; r.pro.connect_error = EPERM; enter(*r.adapter); const auto g2 = r.adapter->generation(); r.steps(2);
+      const auto s = r.owner->stats();
+      CHECK(g2 != g1 && s.start_failure_records == 2 && s.last_start_failure.generation == g2 &&
+            s.last_start_failure.operation == StartOperation::connect && s.last_start_failure.error == EPERM);
+      // A later successful join leaves the last failure record untouched.
+      r.pro.connect_error = EINPROGRESS; r.join_matched({remote(2)});
+      CHECK(r.owner->stats().start_failure_records == 2 && r.owner->stats().last_start_failure.generation == g2);
+      cancel_wrapper(*r.adapter); r.idle(); r.exactly_once(); }
+}
+
 void final_authorization() {
     // Interface listing #1 runs inside ControlSocket::create (before the final authorization),
     // #2 inside start() (after it). A cancel or expiry before the boundary prevents the start.
@@ -700,6 +740,7 @@ void suite() {
     unaccounted_obligations();
     process_lifetime_ownership();
     final_authorization();
+    start_failure_diagnostics();
     repeated_cycles_and_accounting();
     owner_shutdown();
     thread_lifecycle();

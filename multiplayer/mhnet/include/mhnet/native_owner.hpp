@@ -57,6 +57,27 @@ struct OwnerOptions {
     std::size_t work_per_step{8};            // ControlSocket bounded actions per step (1..32).
     ProControlOptions control{};             // PRO login/join/write/heartbeat timeouts.
 };
+// Stage 4C.2.4A diagnostics: the operation that made a join fail before it was started. The
+// errno is the one captured by that operation itself (ControlSocket trace entry), never a later
+// cleanup errno. Values only: no address, MAC or identifier.
+enum class StartOperation : std::uint8_t {
+    none,
+    configuration,   // Copying the adapter configuration (allocation failure).
+    create,          // ControlSocket::create: Session creation, LAN policy or the interface check.
+    preflight,       // ControlSocket::start: LAN interface re-check, before any descriptor exists.
+    socket_open,     // socket().
+    configure,       // Descriptor configuration: non-blocking, close-on-exec, SO_NOSIGPIPE.
+    bind,            // Explicit bind to the configured local address.
+    connect,         // Initial (non-blocking) connect().
+    start_check,     // Any other start() refusal (state, time, generation, clock).
+};
+const char* start_operation_name(StartOperation operation) noexcept;
+struct StartFailure {
+    std::uint64_t generation{};
+    StartOperation operation{StartOperation::none};
+    Status status{Status::ok};
+    int error{};                             // errno of the failing operation (0 if none).
+};
 struct OwnerStats {
     std::uint64_t steps{}, commands{}, joins_taken{}, leaves_taken{}, leaves_unknown{};
     std::uint64_t joins_started{}, joins_not_wanted{}, joins_withdrawn_at_start{}, joins_refused_blocked{}, joins_refused_busy{};
@@ -65,6 +86,8 @@ struct OwnerStats {
     std::uint64_t joined_sent{}, roster_sent{}, lost_sent{}, failed_sent{}, closed_sent{};
     std::uint64_t deliver_ok{}, deliver_stale{}, deliver_rejected{}, late_results_suppressed{};
     std::uint64_t rejected_peers{};          // Sum of LAN peer refusals over all sessions.
+    std::uint64_t start_failure_records{};   // Failed startup attempts recorded (create + start + configuration).
+    StartFailure last_start_failure{};       // The most recent one.
 };
 struct OwnerView {
     OwnerPhase phase{OwnerPhase::idle};
@@ -114,6 +137,8 @@ private:
     void protocol_error() noexcept;
     void deliver(ResultKind kind, std::uint64_t generation, const PeerSnapshot* roster = nullptr) noexcept;
     void retire_socket() noexcept;
+    void note_start_failure(std::uint64_t generation, StartOperation operation, Status status, int error) noexcept;
+    StartFailure classify_start_failure(std::uint64_t generation, Status returned) const noexcept;
     bool blocked() const noexcept { return uncertain_ != 0 || inherited_ != 0 || unknown_ != 0; }
 
     Adapter& adapter_; Clock& clock_;

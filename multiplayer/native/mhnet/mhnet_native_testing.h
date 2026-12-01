@@ -30,3 +30,5 @@ mhnet::native::OwnerThread* mhnet_native_test_owner();
 void mhnet_native_test_fail_install_at(int index);
 // Runs the change-only diagnostic monitor once.
 void mhnet_native_test_monitor();
+// Logs the Info.plist flags for `dictionary` (an NSDictionary*), as initialization does.
+void mhnet_native_test_log_info(const void* dictionary);

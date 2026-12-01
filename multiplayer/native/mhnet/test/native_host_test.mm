@@ -138,6 +138,7 @@ public:
     std::vector<Conn> conns;
     std::vector<PeerConfig> members;
     int close_error{};
+    int connect_error{EINPROGRESS};
     std::atomic<int> socket_calls_off_worker{0};
     std::thread::id main_thread{std::this_thread::get_id()};
     std::size_t opened() const { std::lock_guard<std::mutex> l(m); return conns.size(); }
@@ -150,7 +151,7 @@ public:
     SocketCall close_on_exec(int) noexcept override { return {0,0}; }
     SocketCall no_sigpipe(int) noexcept override { return {0,0}; }
     SocketCall bind(int, TransportEndpoint) noexcept override { return {0,0}; }
-    SocketCall connect(int, TransportEndpoint) noexcept override { seen(); return {-1, EINPROGRESS}; }
+    SocketCall connect(int, TransportEndpoint) noexcept override { seen(); std::lock_guard<std::mutex> l(m); return {-1, connect_error}; }
     SocketCall poll(int fd, bool read, bool write, SocketReady& out) noexcept override {
         std::lock_guard<std::mutex> l(m); auto* c = find(fd); if (!c) return {-1, EBADF};
         out = {read && !c->inbound.empty(), write, false, false}; return {1,0};
@@ -543,6 +544,48 @@ static void test_shutdown_lifecycle(GameCenterSupport* g) {
     }
 }
 
+// Stage 4C.2.4A: startup failure record, separated refusal counters, Info.plist flags.
+static void test_startup_diagnostics(GameCenterSupport* g, const std::string& log_path) {
+    FakePro pro; pro.members = {remote()};
+    { std::lock_guard<std::mutex> l(pro.m); pro.connect_error = EHOSTUNREACH; }
+    reset(pro, write_config("valid8.json", kValidConfig));
+    [g authenticatePlayer];
+    enter(g);
+    CHECK(poll_first(g, kFlagFailure) == kFlagFailure);
+    const auto gen = mhnet_native_test_adapter()->generation();
+    CHECK(wait_for([&] { return mhnet_native_test_owner()->stats().start_failure_records == 1; }));
+    const auto sf = mhnet_native_test_owner()->stats().last_start_failure;
+    CHECK(sf.generation == gen && sf.operation == StartOperation::connect && sf.error == EHOSTUNREACH);
+    CHECK(pro.opened() == 1 && pro.live() == 0);
+    mhnet_native_test_monitor();
+    [g matchEnd];
+    // Info.plist flags: values only.
+    NSDictionary* good = @{@"CFBundleIdentifier": @"local.fupatch.mhfu.mhnet", @"NSLocalNetworkUsageDescription": @"text"};
+    NSDictionary* suffixed = @{@"CFBundleIdentifier": @"local.fupatch.mhfu.mhnet.ABCDE12345", @"NSLocalNetworkUsageDescription": @""};
+    NSDictionary* none = @{@"CFBundleIdentifier": @"jp.example.other"};
+    mhnet_native_test_log_info(good); mhnet_native_test_log_info(suffixed); mhnet_native_test_log_info(none);
+    mhnet_native_test_log_info(nullptr);
+    mhnet_native_shutdown();
+    mhnet_probe::flush();
+    const std::string log = read_file(log_path);
+    char want[160];
+    std::snprintf(want, sizeof want, "owner.start_failure gen=%llu op=7 status=%d errno=%d records=1 missed=0 \"connect\"",
+                  static_cast<unsigned long long>(gen), static_cast<int>(Status::transport_failure), EHOSTUNREACH);
+    for (const char* needle : {"owner.refusals blocked=0 busy=0 create=0 start=1 total=1",
+                               "info local_network_usage=1 bundle_id=0 bundle_id_prefix=1",
+                               "info local_network_usage=2 bundle_id=1 bundle_id_prefix=1",
+                               "info local_network_usage=0 bundle_id=1 bundle_id_prefix=0",
+                               "info local_network_usage=0 bundle_id=2 bundle_id_prefix=0"})
+        if (log.find(needle) == std::string::npos) { std::fprintf(stderr, "log lacks %s\n", needle); ++g_failures; }
+    if (log.find(want) == std::string::npos) {
+        const auto at = log.find("owner.start_failure");
+        std::fprintf(stderr, "log lacks [%s]; found [%s]\n", want, at == std::string::npos ? "" : log.substr(at, 90).c_str());
+        ++g_failures;
+    }
+    for (const char* secret : {"local.fupatch", "jp.example", "ABCDE12345", "192.168."})
+        if (log.find(secret) != std::string::npos) { std::fprintf(stderr, "log leaks %s\n", secret); ++g_failures; }
+}
+
 int main() {
     @autoreleasepool {
         char templ[] = "/tmp/mhnet-native-test-XXXXXX";
@@ -558,6 +601,7 @@ int main() {
         test_uncertain_close(g);
         test_concurrent_selection(g);
         test_shutdown_lifecycle(g);
+        test_startup_diagnostics(g, mhnet_probe::log_path());
         [g release];
         mhnet_probe::shutdown();
     }
