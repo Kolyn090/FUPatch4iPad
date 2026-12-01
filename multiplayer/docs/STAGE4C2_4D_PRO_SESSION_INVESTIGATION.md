@@ -84,3 +84,15 @@ PPSSPP's own `joined … group` line shows which IP the server recorded for the 
    - `rejected_peers`.
 
    Values only, needing a rebuild and review.
+
+## 8. Closeout (4C.2.4E)
+
+The §7 experiment was performed by the operator and **succeeded**: with the `lnprobe` marker
+deleted and PPSSPP already in `MHP2Q000` from its LAN address, the native build joined the
+same group, reported matchmaking success with the real remote present, sustained the session
+and left cleanly — [STAGE4C2_4E_NATIVE_CONTROL_PLANE_VALIDATION](STAGE4C2_4E_NATIVE_CONTROL_PLANE_VALIDATION.md).
+§5 (loopback peer) did not apply in the successful run. §4 remains an **unproven hypothesis**:
+the earlier marker-present run failed all four entries, but no server-side record covers it,
+so the mechanism — including whether those connections reached the server — is unresolved.
+The §3 gap (reason of a started-session failure) stands: it is why run A's gens 2–4 cannot be
+classified beyond "session failed".
