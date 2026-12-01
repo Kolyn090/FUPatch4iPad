@@ -1,0 +1,144 @@
+// Stage 4C.2.1: strict native adapter configuration (mhnet.json schema 1).
+#include "mhnet/native_config.hpp"
+#include "test_support.hpp"
+
+#include <algorithm>
+#include <cstdio>
+#include <string>
+#include <unistd.h>
+
+using namespace mhnet;
+using namespace mhnet::native;
+namespace {
+const std::string kValid =
+    "{\n  \"schema\": 1,\n  \"server\": \"192.168.1.10\",\n  \"port\": 27312,\n  \"local\": \"192.168.1.20\",\n"
+    "  \"peers\": [\"192.168.1.10\", \"192.168.1.30\"],\n  \"mac\": \"02:4d:48:00:00:01\",\n"
+    "  \"nickname\": \"Probe Hunter\",\n  \"halls\": { \"24000\": \"MHP2Q000\" }\n}\n";
+
+std::string with(const std::string& from, const std::string& to) {
+    std::string s = kValid; const auto at = s.find(from); CHECK(at != std::string::npos); s.replace(at, from.size(), to); return s;
+}
+ConfigStatus parse(const std::string& text) { NativeConfig out; return parse_native_config(text, out); }
+
+void valid() {
+    NativeConfig c; CHECK(parse_native_config(kValid, c) == ConfigStatus::ok);
+    CHECK((c.lan.server.ipv4 == Ipv4Address{192,168,1,10}) && c.lan.server.port == 27312);
+    CHECK((c.lan.local == Ipv4Address{192,168,1,20}) && c.lan.peer_count == 2);
+    CHECK((c.lan.peers[1] == Ipv4Address{192,168,1,30}));
+    CHECK((c.mac == MacAddress{0x02,0x4d,0x48,0,0,1}) && c.nickname == "Probe Hunter");
+    CHECK(c.hall.hall == 24000 && std::string(c.hall.group.begin(), c.hall.group.end()) == "MHP2Q000");
+    CHECK(c.hall.room.family == RoomFamily::q && c.hall.room.index == 0);
+    // Key order and whitespace are irrelevant; uppercase MAC hex accepted.
+    CHECK(parse("{\"halls\":{\"24000\":\"MHP2Q000\"},\"nickname\":\"N\",\"mac\":\"0A:00:00:00:00:01\",\"peers\":[\"10.0.0.2\"],"
+                "\"local\":\"10.0.0.1\",\"port\":1,\"server\":\"10.0.0.3\",\"schema\":1}") == ConfigStatus::ok);
+    // A failed parse leaves the output untouched.
+    NativeConfig untouched; untouched.nickname = "keep";
+    CHECK(parse_native_config(with("\"port\": 27312", "\"port\": 0"), untouched) == ConfigStatus::invalid_address && untouched.nickname == "keep");
+}
+
+void descriptor_formula() {
+    RoomSelection r{};
+    CHECK(native_custom_descriptor(24000, r) && r.family == RoomFamily::q && r.index == 0);
+    CHECK(native_custom_descriptor(12345, r) && r.index == 9);
+    CHECK(native_custom_descriptor(1, r) && r.index == 1);
+    CHECK(native_custom_descriptor(25, r) && r.index == 1);            // Collision documented.
+    CHECK(native_custom_descriptor(999999999, r) && r.index == 999999999 % 24);
+    CHECK(!native_custom_descriptor(0, r));
+    for (std::uint32_t rank : {1000000000u, 1000000001u, 1000000002u, 1000000003u}) CHECK(!native_custom_descriptor(rank, r));
+    CHECK(!native_custom_descriptor(24000u | 0x40000000u, r));         // Alternate (A) path.
+}
+
+void hall_rules() {
+    CHECK(parse(with("\"24000\": \"MHP2Q000\"", "\"12345\": \"MHP2Q009\"")) == ConfigStatus::ok);
+    CHECK(parse(with("\"24000\": \"MHP2Q000\"", "\"24000\": \"MHP2Q001\"")) == ConfigStatus::invalid_hall);  // Wrong index.
+    CHECK(parse(with("\"24000\": \"MHP2Q000\"", "\"24000\": \"MHP2A000\"")) == ConfigStatus::invalid_hall);  // A family.
+    CHECK(parse(with("\"24000\": \"MHP2Q000\"", "\"1000000000\": \"MHP2Q016\"")) == ConfigStatus::invalid_hall); // Rank key.
+    CHECK(parse(with("\"24000\": \"MHP2Q000\"", "\"0\": \"MHP2Q000\"")) == ConfigStatus::invalid_hall);
+    CHECK(parse(with("\"24000\": \"MHP2Q000\"", "\"024000\": \"MHP2Q000\"")) == ConfigStatus::invalid_hall);
+    CHECK(parse(with("\"24000\": \"MHP2Q000\"", "\"24 000\": \"MHP2Q000\"")) == ConfigStatus::invalid_hall);
+    CHECK(parse(with("\"24000\": \"MHP2Q000\"", "\"24000\": \"MHP2Q00\"")) == ConfigStatus::invalid_hall);
+    CHECK(parse(with("\"24000\": \"MHP2Q000\"", "\"24000\": \"MHP2Q024\"")) == ConfigStatus::invalid_hall);
+    CHECK(parse(with("\"24000\": \"MHP2Q000\"", "\"24000\": \"mhp2q000\"")) == ConfigStatus::invalid_hall);
+    CHECK(parse(with("\"24000\": \"MHP2Q000\"", "\"24000\": 0")) == ConfigStatus::wrong_type);
+    // Exactly one hall: none, two (even both consistent) and duplicates are refused.
+    CHECK(parse(with("{ \"24000\": \"MHP2Q000\" }", "{}")) == ConfigStatus::ambiguous_hall);
+    CHECK(parse(with("\"24000\": \"MHP2Q000\"", "\"24000\": \"MHP2Q000\", \"48000\": \"MHP2Q000\"")) == ConfigStatus::ambiguous_hall);
+    CHECK(parse(with("\"24000\": \"MHP2Q000\"", "\"24000\": \"MHP2Q000\", \"24001\": \"MHP2Q001\"")) == ConfigStatus::ambiguous_hall);
+    CHECK(parse(with("\"24000\": \"MHP2Q000\"", "\"24000\": \"MHP2Q000\", \"24000\": \"MHP2Q000\"")) == ConfigStatus::duplicate_key);
+}
+
+void field_rules() {
+    CHECK(parse(with("\"schema\": 1", "\"schema\": 2")) == ConfigStatus::unsupported_schema);
+    CHECK(parse(with("\"schema\": 1", "\"schema\": \"1\"")) == ConfigStatus::wrong_type);
+    CHECK(parse(with("\"schema\": 1,", "")) == ConfigStatus::missing_field);
+    CHECK(parse(with("\"schema\": 1,", "\"schema\": 1, \"extra\": 1,")) == ConfigStatus::unknown_key);
+    CHECK(parse(with("\"schema\": 1,", "\"schema\": 1, \"schema\": 1,")) == ConfigStatus::duplicate_key);
+    // Addresses (strict, LAN policy reused).
+    for (const char* bad : {"\"localhost\"", "\"192.168.1.256\"", "\"192.168.01.10\"", "\" 192.168.1.10\"", "\"8.8.8.8\"", "\"127.0.0.1\""}) {
+        const auto st = parse(with("\"server\": \"192.168.1.10\"", std::string("\"server\": ") + bad));
+        CHECK(st == ConfigStatus::invalid_address || st == ConfigStatus::invalid_policy);
+    }
+    CHECK(parse(with("\"server\": \"192.168.1.10\"", "\"server\": 3232235786")) == ConfigStatus::wrong_type);
+    CHECK(parse(with("\"local\": \"192.168.1.20\"", "\"local\": \"192.168.1.10\"")) == ConfigStatus::invalid_policy); // == server
+    CHECK(parse(with("\"port\": 27312", "\"port\": 65536")) == ConfigStatus::invalid_address);
+    CHECK(parse(with("\"port\": 27312", "\"port\": -1")) == ConfigStatus::malformed);
+    CHECK(parse(with("\"port\": 27312", "\"port\": 27312.0")) == ConfigStatus::malformed);
+    CHECK(parse(with("\"port\": 27312", "\"port\": 2.7e4")) == ConfigStatus::malformed);
+    CHECK(parse(with("\"port\": 27312", "\"port\": 027312")) == ConfigStatus::malformed);
+    CHECK(parse(with("\"port\": 27312", "\"port\": true")) == ConfigStatus::wrong_type);
+    // Peers.
+    CHECK(parse(with("[\"192.168.1.10\", \"192.168.1.30\"]", "[]")) == ConfigStatus::invalid_policy);
+    CHECK(parse(with("[\"192.168.1.10\", \"192.168.1.30\"]", "\"192.168.1.30\"")) == ConfigStatus::wrong_type);
+    CHECK(parse(with("[\"192.168.1.10\", \"192.168.1.30\"]", "[\"192.168.1.30\", \"192.168.1.30\"]")) == ConfigStatus::invalid_policy);
+    CHECK(parse(with("[\"192.168.1.10\", \"192.168.1.30\"]", "[\"192.168.1.20\"]")) == ConfigStatus::invalid_policy);   // local
+    CHECK(parse(with("[\"192.168.1.10\", \"192.168.1.30\"]", "[\"127.0.0.1\"]")) == ConfigStatus::invalid_policy);
+    CHECK(parse(with("[\"192.168.1.10\", \"192.168.1.30\"]", "[30]")) == ConfigStatus::wrong_type);
+    std::string nine = "["; for (int i = 1; i <= 9; ++i) nine += std::string(i > 1 ? "," : "") + "\"10.1.1." + std::to_string(i) + "\""; nine += "]";
+    CHECK(parse(with("[\"192.168.1.10\", \"192.168.1.30\"]", nine)) == ConfigStatus::invalid_policy);
+    // MAC.
+    for (const char* bad : {"\"03:4d:48:00:00:01\"", "\"00:4d:48:00:00:01\"", "\"02:00:00:00:00:0\"", "\"02-4d-48-00-00-01\"",
+                            "\"02:4d:48:00:00:0g\"", "\"02:4d:48:00:00:01:\"", "\"ff:ff:ff:ff:ff:ff\"", "\"00:00:00:00:00:00\""}) {
+        CHECK(parse(with("\"mac\": \"02:4d:48:00:00:01\"", std::string("\"mac\": ") + bad)) == ConfigStatus::invalid_mac);
+    }
+    // Nickname.
+    CHECK(parse(with("\"nickname\": \"Probe Hunter\"", "\"nickname\": \"\"")) == ConfigStatus::invalid_nickname);
+    CHECK(parse(with("\"nickname\": \"Probe Hunter\"", "\"nickname\": \"" + std::string(33, 'x') + "\"")) == ConfigStatus::invalid_nickname);
+    CHECK(parse(with("\"nickname\": \"Probe Hunter\"", "\"nickname\": \"" + std::string(32, 'x') + "\"")) == ConfigStatus::ok);
+    CHECK(parse(with("\"nickname\": \"Probe Hunter\"", "\"nickname\": \"a\\\"b\"")) == ConfigStatus::ok);
+    CHECK(parse(with("\"nickname\": \"Probe Hunter\"", "\"nickname\": \"caf\\u00e9\"")) == ConfigStatus::malformed);
+    CHECK(parse(with("\"nickname\": \"Probe Hunter\"", "\"nickname\": \"a\tb\"")) == ConfigStatus::malformed);
+}
+
+void syntax_and_bounds() {
+    for (const char* bad : {"", "   ", "[]", "\"x\"", "1", "null", "{", "}", "{\"schema\":1", "{\"schema\":1,}",
+                            "{\"schema\" 1}", "{schema:1}", "{'schema':1}", "{\"schema\":1}}", "{\"schema\":1} x",
+                            "{\"a\":[1,]}", "{\"a\":nul}", "{\"a\":01}", "{\"a\":1.5}", "{\"a\":+1}", "{\"a\":\"\\x\"}",
+                            "/* c */{}", "\xEF\xBB\xBF{}", "{\"a\":{\"b\":{\"c\":{\"d\":{\"e\":1}}}}}", "{\"a\":12345678901}"}) {
+        CHECK(parse(bad) == ConfigStatus::malformed);
+    }
+    CHECK(parse(std::string("{\"a\":\"\0\"}", 9)) == ConfigStatus::malformed);
+    CHECK(parse("{}") == ConfigStatus::missing_field);
+    std::string big = kValid; big.insert(big.size() - 2, std::string(kMaxConfigBytes, ' '));
+    CHECK(parse(big) == ConfigStatus::too_large);
+    std::string at_limit = kValid; at_limit.insert(at_limit.size() - 2, std::string(kMaxConfigBytes - kValid.size(), ' '));
+    CHECK(at_limit.size() == kMaxConfigBytes && parse(at_limit) == ConfigStatus::ok);
+}
+
+void file_loading() {
+    char dir[] = "/tmp/mhnet-config-test-XXXXXX"; CHECK(mkdtemp(dir) != nullptr);
+    const std::string path = std::string(dir) + "/mhnet.json";
+    NativeConfig c;
+    CHECK(load_native_config((std::string(dir) + "/absent.json").c_str(), c) == ConfigStatus::missing);
+    CHECK(load_native_config(nullptr, c) == ConfigStatus::missing);
+    CHECK(load_native_config(dir, c) != ConfigStatus::ok);                          // A directory.
+    auto write = [&](const std::string& text) { FILE* f = std::fopen(path.c_str(), "wb"); CHECK(f != nullptr); std::fwrite(text.data(), 1, text.size(), f); std::fclose(f); };
+    write(kValid); CHECK(load_native_config(path.c_str(), c) == ConfigStatus::ok && c.hall.hall == 24000);
+    write(std::string(kMaxConfigBytes + 10, ' ')); CHECK(load_native_config(path.c_str(), c) == ConfigStatus::too_large);
+    write("{\"schema\":2}"); NativeConfig keep; keep.nickname = "keep";
+    CHECK(load_native_config(path.c_str(), keep) != ConfigStatus::ok && keep.nickname == "keep");
+    std::remove(path.c_str()); rmdir(dir);
+}
+
+void suite() { valid(); descriptor_formula(); hall_rules(); field_rules(); syntax_and_bounds(); file_loading(); }
+}
+int main() { return test::run("native_config", suite); }

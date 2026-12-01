@@ -2,6 +2,7 @@
 // peer admission. Platform-neutral; no sockets.
 #include "mhnet/lan_policy.hpp"
 #include "mhnet/session.hpp"
+#include "mhnet/identity.hpp"
 #include "fake_transport.hpp"
 #include <algorithm>
 #include <string>
@@ -157,6 +158,15 @@ void peer_admission() {
     std::vector<SessionDiagnostic> d; CHECK(s->diagnostics(d) == Status::ok);
     std::size_t refusals = 0; for (const auto& x : d) if (x.layer == SessionLayer::membership && x.status == Status::invalid_endpoint) ++refusals;
     CHECK(refusals == 3);
+    // The joined session remains usable after nonfatal refusals: lobby encoding toward an
+    // admitted peer succeeds and a voluntary leave can still be issued.
+    {
+        TransportBytes rec(30, 0); rec[0]=2; rec[1]=0x10; rec[2]=0x60; rec[3]=0x01;
+        NativePeerAlias to{}; CHECK(encode_unicast(peer(3).mac, to) == Status::ok);   // Still admitted.
+        std::copy(to.begin(), to.end(), rec.begin() + 10); rec[28] = 255; rec[29] = 255;
+        LobbyBytes converted; CHECK(s->encode_lobby_record({rec.data(), rec.size()}, converted) == Status::ok && converted.size() == 20);
+        ProOperationToken leaving; CHECK(s->leave(leaving) == Status::ok);
+    }
 }
 
 // Joined LAN session with the given initial PRO peer records (plus BSSID).

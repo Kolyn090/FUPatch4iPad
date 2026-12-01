@@ -1,0 +1,302 @@
+#include "mhnet/native_adapter.hpp"
+
+#include <algorithm>
+#include <cstring>
+
+namespace mhnet::native {
+Adapter::Adapter(ConfigSource& config, Clock& clock) noexcept : config_source_(config), clock_(clock) {}
+
+ConfigStatus Adapter::config_status() const { std::lock_guard<std::mutex> l(state_mutex_); return config_status_; }
+NativeConfig Adapter::config() const { std::lock_guard<std::mutex> l(state_mutex_); return config_; }
+AttemptState Adapter::attempt_state() const { std::lock_guard<std::mutex> l(state_mutex_); return attempt_; }
+std::uint64_t Adapter::generation() const { std::lock_guard<std::mutex> l(state_mutex_); return generation_; }
+AdapterStats Adapter::stats() const { std::lock_guard<std::mutex> l(state_mutex_); return stats_; }
+std::array<LedgerEntry, Adapter::kLedgerCapacity> Adapter::ledger() const { std::lock_guard<std::mutex> l(state_mutex_); return ledger_; }
+std::size_t Adapter::outstanding() const {
+    std::lock_guard<std::mutex> l(state_mutex_);
+    return static_cast<std::size_t>(std::count_if(ledger_.begin(), ledger_.end(), [](const LedgerEntry& e) { return e.state != SlotState::free; }));
+}
+
+// ---------------------------------------------------------------- mode (single flight)
+void Adapter::authenticate_player() {
+    std::lock_guard<std::mutex> init(init_mutex_);        // Serializes the one load; not state_mutex_.
+    if (mode() != BackendMode::undecided) return;
+    resolving_.store(true);
+    NativeConfig loaded{};
+    ConfigStatus status = ConfigStatus::io_error;
+    try { status = config_source_.load(loaded); } catch (...) { status = ConfigStatus::io_error; }
+    NativePeerAlias alias{};
+    const bool usable = status == ConfigStatus::ok && encode_unicast(loaded.mac, alias) == Status::ok;
+    {
+        std::lock_guard<std::mutex> l(state_mutex_);
+        ++stats_.config_loads;
+        config_status_ = status == ConfigStatus::ok && !usable ? ConfigStatus::invalid_mac : status;
+        if (usable) { config_ = loaded; local_alias_ = alias; }
+    }
+    mode_.store(static_cast<std::uint8_t>(usable ? BackendMode::mhnet : BackendMode::pass_through));
+    resolving_.store(false);
+}
+
+bool Adapter::forward_to_original() const {
+    const auto m = mode();
+    if (m != BackendMode::undecided) return m != BackendMode::mhnet;
+    if (resolving_.load()) {                               // Wait for the in-flight decision.
+        std::lock_guard<std::mutex> init(init_mutex_);
+    }
+    return mode() != BackendMode::mhnet;
+}
+
+bool Adapter::authenticated() const { return mode() == BackendMode::mhnet; }
+bool Adapter::is_authenticate_player() const { return authenticated(); }
+
+// ---------------------------------------------------------------- plain game state
+void Adapter::set_player_group(std::uint32_t group) { std::lock_guard<std::mutex> l(state_mutex_); group_ = group; }
+void Adapter::set_match_online(bool online) { std::lock_guard<std::mutex> l(state_mutex_); online_ = online; }
+bool Adapter::match_online() const { std::lock_guard<std::mutex> l(state_mutex_); return online_; }
+void Adapter::set_first_match_making_flg(int flag) { std::lock_guard<std::mutex> l(state_mutex_); first_flag_ = flag; }
+int Adapter::is_first_match_making() const { std::lock_guard<std::mutex> l(state_mutex_); return first_flag_; }
+bool Adapter::matching_flg() const { std::lock_guard<std::mutex> l(state_mutex_); return attempt_ == AttemptState::matched; }
+
+// ---------------------------------------------------------------- ledger
+bool Adapter::active_locked() const {
+    return attempt_ == AttemptState::pending || attempt_ == AttemptState::joined_waiting || attempt_ == AttemptState::matched;
+}
+LedgerEntry* Adapter::slot_locked(std::uint64_t generation) {
+    for (auto& e : ledger_) if (e.state != SlotState::free && e.generation == generation) return &e;
+    return nullptr;
+}
+void Adapter::retire_locked(std::uint64_t generation) {
+    auto* e = slot_locked(generation);
+    if (!e) return;
+    if (e->state == SlotState::queued) { *e = LedgerEntry{}; ++stats_.joins_withdrawn; return; }  // Never started.
+    if (e->state == SlotState::taken) e->state = SlotState::retire_requested;                       // Leave owed.
+}
+bool Adapter::take_command(Command& out) {
+    const std::uint64_t now = clock_.now_ms();               // Clock read outside the lock.
+    std::lock_guard<std::mutex> l(state_mutex_);
+    // Enforce the matchmaking deadline before extraction: an expired queued join is withdrawn
+    // (never issued); an expired taken join becomes an owed leave, issued below.
+    if (mode() == BackendMode::mhnet) check_deadline_locked(now);
+    for (auto& e : ledger_) if (e.state == SlotState::retire_requested) {
+        e.state = SlotState::leave_sent; out = Command{CommandKind::leave, e.generation, {}}; ++stats_.leaves_issued; return true;
+    }
+    for (auto& e : ledger_) if (e.state == SlotState::queued) {
+        e.state = SlotState::taken; out = Command{CommandKind::join, e.generation, e.room}; ++stats_.joins_issued; return true;
+    }
+    return false;
+}
+
+void Adapter::clear_roster_locked() {
+    std::memset(&roster_, 0, sizeof(roster_));       // Alias and remotes cleared; count 0.
+    session_active_ = false;
+}
+void Adapter::end_attempt_locked() {
+    if (active_locked()) retire_locked(generation_);
+    if (attempt_ != AttemptState::idle) attempt_ = AttemptState::idle;
+    clear_roster_locked();
+}
+void Adapter::reset_game_state_locked() {
+    // CONFIRMED initMatchMaking (0x100452AC8): online 0, proc 0, first flag 0, group 0.
+    online_ = false; proc_ = 0; first_flag_ = kFlagPending; group_ = 0;
+}
+void Adapter::session_lost_locked() {
+    // Established session lost: -10000 once for this generation, original reset values.
+    forced_generation_ = generation_;
+    online_ = false; proc_ = 0; group_ = 0; attempt_ = AttemptState::idle;
+    clear_roster_locked();
+}
+
+// ---------------------------------------------------------------- matchmaking
+void Adapter::set_match_proc(int proc) {
+    const std::uint64_t now = clock_.now_ms();               // Clock read outside the lock.
+    std::lock_guard<std::mutex> l(state_mutex_);
+    proc_ = proc;
+    if (mode() != BackendMode::mhnet) return;
+    if (proc == kProcStart || proc == kProcRestart) {
+        end_attempt_locked();                                 // Retire any previous attempt.
+        ++generation_; forced_generation_ = 0; cancelled_generation_ = 0;
+        if (proc == kProcRestart) { attempt_ = AttemptState::refused; first_flag_ = kFlagFailure; ++stats_.refusals; return; }
+        ++stats_.attempts;
+        RoomSelection room{};
+        // Only the one explicitly configured custom hall is accepted; rank keys, bit-30
+        // alternate values and every other number are refused (first flag -1).
+        if (group_ != config_.hall.hall || !native_custom_descriptor(group_, room) ||
+            room.index != config_.hall.room.index || room.family != config_.hall.room.family) {
+            attempt_ = AttemptState::refused; first_flag_ = kFlagFailure; ++stats_.refusals; return;
+        }
+        auto free = std::find_if(ledger_.begin(), ledger_.end(), [](const LedgerEntry& e) { return e.state == SlotState::free; });
+        if (free == ledger_.end()) {                          // Earlier attempts not yet retired.
+            attempt_ = AttemptState::refused; first_flag_ = kFlagFailure; ++stats_.ledger_full; return;
+        }
+        *free = LedgerEntry{generation_, SlotState::queued, config_.hall.room};
+        attempt_ = AttemptState::pending; first_flag_ = kFlagPending; started_ms_ = now;
+    } else if (proc == kProcCancel) {
+        if (active_locked()) cancelled_generation_ = generation_;
+        end_attempt_locked();                                 // Cancel wrapper (game sets flag -2).
+    }
+}
+
+void Adapter::check_deadline_locked(std::uint64_t now) {
+    if (attempt_ != AttemptState::pending && attempt_ != AttemptState::joined_waiting) return;
+    if (now < started_ms_ || now - started_ms_ < kMatchmakingDeadlineMs) return;
+    retire_locked(generation_);
+    attempt_ = AttemptState::failed; first_flag_ = kFlagFailure; ++stats_.deadline_failures;
+    clear_roster_locked();
+}
+
+int Adapter::update() {
+    const std::uint64_t now = clock_.now_ms();
+    std::lock_guard<std::mutex> l(state_mutex_);
+    check_deadline_locked(now);
+    if (forced_generation_ != 0) {
+        const bool mine = forced_generation_ == generation_;
+        forced_generation_ = 0;
+        if (mine) return kUpdateForcedDisconnect;
+    }
+    return online_ ? kUpdateOk : kUpdateOffline;
+}
+
+int Adapter::match_making(int) { return 0; }
+void Adapter::match_additional() {}
+void Adapter::disconnect() {}
+
+void Adapter::init_match_making() {
+    std::lock_guard<std::mutex> l(state_mutex_);
+    end_attempt_locked();
+    reset_game_state_locked();
+    forced_generation_ = 0; cancelled_generation_ = 0;       // The game ended the session itself.
+}
+void Adapter::match_end() { init_match_making(); }           // matchEnd -> state 29/31 -> initMatchMaking.
+void Adapter::match_cancel() {
+    std::lock_guard<std::mutex> l(state_mutex_);
+    if (active_locked()) cancelled_generation_ = generation_;
+    end_attempt_locked();
+}
+
+void Adapter::set_force_disconnect_flg(bool value) {
+    std::lock_guard<std::mutex> l(state_mutex_);
+    force_flag_ = value;
+    if (!value || mode() != BackendMode::mhnet) return;
+    // Applies to an active attempt, or to the attempt the cancel wrapper retired just before
+    // (0x100456BC4 runs setMatchProc:29 and matchCancel before setForceDisconnectFlg:).
+    const bool just_cancelled = cancelled_generation_ != 0 && cancelled_generation_ == generation_;
+    if (!active_locked() && !just_cancelled) return;
+    end_attempt_locked();
+    cancelled_generation_ = 0;
+    forced_generation_ = generation_;                         // update(): -10000 once, then -1.
+    online_ = false; proc_ = 0; group_ = 0;
+}
+
+// ---------------------------------------------------------------- roster
+void Adapter::get_match_players(MatchingInfo* out) {
+    if (!out) return;
+    std::lock_guard<std::mutex> l(state_mutex_);
+    ++stats_.roster_reads; if (!session_active_) ++stats_.roster_reads_outside_session;
+    std::memcpy(out, &roster_, sizeof(roster_));
+}
+void Adapter::delete_player(const char* name16) {
+    if (!name16) return;
+    std::lock_guard<std::mutex> l(state_mutex_);
+    // CONFIRMED original semantics (0x100455B3C): search remote entries 1..count-1 by 16-byte
+    // memcmp, move later entries down, decrement count. Entry 0 is never removed.
+    if (roster_.count < 2 || roster_.count > 4) return;
+    for (std::uint32_t i = 1; i < roster_.count; ++i) {
+        if (std::memcmp(roster_.persons[i].name, name16, 16) != 0) continue;
+        for (std::uint32_t j = i; j + 1 < roster_.count; ++j) roster_.persons[j] = roster_.persons[j + 1];
+        std::memset(&roster_.persons[roster_.count - 1], 0, sizeof(PersonInfo));
+        --roster_.count; return;
+    }
+}
+void Adapter::delete_all_player_person() {
+    std::lock_guard<std::mutex> l(state_mutex_);
+    roster_.count = 1;   // CONFIRMED (0x100455C68): count = 1 unconditionally, entries kept.
+}
+
+// ---------------------------------------------------------------- transport stubs
+int Adapter::udp_open() { std::lock_guard<std::mutex> l(state_mutex_); return ++udp_refs_; }
+int Adapter::udp_close() {
+    std::lock_guard<std::mutex> l(state_mutex_);
+    if (--udp_refs_ <= 0) udp_refs_ = 0;             // CONFIRMED refcount semantics (0x1004558AC).
+    return udp_refs_;
+}
+int Adapter::send_udp(std::size_t) { std::lock_guard<std::mutex> l(state_mutex_); ++stats_.udp_dropped; return 0; }
+int Adapter::receive_udp() const { return 0; }
+int Adapter::tcp_open() { std::lock_guard<std::mutex> l(state_mutex_); ++stats_.tcp_unsupported; return kTcpOpenUnavailable; }
+int Adapter::tcp_listen() { std::lock_guard<std::mutex> l(state_mutex_); ++stats_.tcp_unsupported; return kTcpListenUnavailable; }
+int Adapter::tcp_connect() { std::lock_guard<std::mutex> l(state_mutex_); ++stats_.tcp_unsupported; return kTcpConnectUnavailable; }
+int Adapter::tcp_accept() { std::lock_guard<std::mutex> l(state_mutex_); ++stats_.tcp_unsupported; return kTcpAcceptUnavailable; }
+int Adapter::tcp_send() { std::lock_guard<std::mutex> l(state_mutex_); ++stats_.tcp_unsupported; return kTcpSendUnavailable; }
+int Adapter::tcp_recv() { std::lock_guard<std::mutex> l(state_mutex_); ++stats_.tcp_unsupported; return kTcpRecvUnavailable; }
+void Adapter::tcp_close() { std::lock_guard<std::mutex> l(state_mutex_); ++stats_.tcp_unsupported; }
+
+// ---------------------------------------------------------------- backend results
+// Builds the native roster: entry 0 = local alias, then admitted remotes in join order. Rejects
+// inconsistent snapshots (too many, invalid, duplicate or local MAC) without changing anything.
+bool Adapter::publish_locked(const BackendResult& r) {
+    if (r.remote_count > r.remotes.size()) return false;
+    MatchingInfo next{};
+    std::memcpy(next.persons[0].name, local_alias_.data(), 16);
+    for (std::size_t i = 0; i < r.remote_count; ++i) {
+        const auto& mac = r.remotes[i];
+        if (mac == config_.mac) return false;
+        for (std::size_t j = 0; j < i; ++j) if (r.remotes[j] == mac) return false;
+        NativePeerAlias alias{};
+        if (encode_unicast(mac, alias) != Status::ok) return false;   // Never the broadcast alias.
+        std::memcpy(next.persons[i + 1].name, alias.data(), 16);
+    }
+    next.count = static_cast<std::uint32_t>(1 + r.remote_count);
+    roster_ = next; session_active_ = true; return true;
+}
+
+Status Adapter::deliver(const BackendResult& r) {
+    const std::uint64_t now = clock_.now_ms();
+    std::lock_guard<std::mutex> l(state_mutex_);
+    if (mode() != BackendMode::mhnet) { ++stats_.results_stale; return Status::stale_generation; }
+    auto* slot = slot_locked(r.generation);
+    if (!slot) { ++stats_.results_stale; return Status::stale_generation; }      // Unknown or fully retired.
+    if (slot->state == SlotState::queued) { ++stats_.results_rejected; return Status::invalid_state; }  // Never handed out.
+    const bool current = r.generation == generation_ && active_locked();
+    if (current) check_deadline_locked(now);
+    const bool still_current = r.generation == generation_ && active_locked();
+
+    switch (r.kind) {
+    case ResultKind::failed:
+    case ResultKind::closed:
+        // Confirmed retirement: every resource for this generation is released.
+        *slot = LedgerEntry{}; ++stats_.retirements; ++stats_.results_accepted;
+        if (still_current) {
+            if (attempt_ == AttemptState::matched) session_lost_locked();
+            else { first_flag_ = kFlagFailure; attempt_ = AttemptState::failed; clear_roster_locked(); }
+        }
+        return Status::ok;
+    case ResultKind::lost:
+        if (slot->state == SlotState::taken) slot->state = SlotState::retire_requested;   // Leave owed.
+        ++stats_.results_accepted;
+        if (still_current) {
+            if (attempt_ == AttemptState::matched) session_lost_locked();
+            else { first_flag_ = kFlagFailure; attempt_ = AttemptState::failed; clear_roster_locked(); }
+        }
+        return Status::ok;
+    case ResultKind::joined:
+    case ResultKind::roster: {
+        if (!still_current) { ++stats_.results_stale; return Status::stale_generation; }  // Slot stays owed.
+        if (r.kind == ResultKind::roster && attempt_ == AttemptState::pending) { ++stats_.results_rejected; return Status::invalid_state; }
+        if (r.kind == ResultKind::joined && attempt_ != AttemptState::pending) { ++stats_.results_rejected; return Status::invalid_state; }
+        if (!publish_locked(r)) {
+            // Inconsistent membership from the backend: fail closed, cleanup owed.
+            ++stats_.results_rejected;
+            retire_locked(r.generation);
+            if (attempt_ == AttemptState::matched) session_lost_locked();
+            else { first_flag_ = kFlagFailure; attempt_ = AttemptState::failed; clear_roster_locked(); }
+            return Status::identity_conflict;
+        }
+        if (attempt_ != AttemptState::matched) {
+            if (r.remote_count >= 1) { attempt_ = AttemptState::matched; first_flag_ = kFlagSuccess; }
+            else attempt_ = AttemptState::joined_waiting;   // Joined but alone: keep waiting.
+        }
+        ++stats_.results_accepted; return Status::ok;
+    }
+    }
+    return Status::invalid_argument;
+}
+} // namespace mhnet::native

@@ -1,0 +1,44 @@
+#pragma once
+// Stage 4C.2.1 native adapter configuration: Documents/MHNetConfig/mhnet.json (schema 1).
+// Strict and all-or-nothing: any problem leaves the output untouched and the caller selects
+// original pass-through behaviour. No DNS, no discovery, no defaults for required fields.
+#include "mhnet/lan_policy.hpp"
+#include "mhnet/room.hpp"
+#include <cstdint>
+#include <string>
+#include <string_view>
+
+namespace mhnet::native {
+inline constexpr std::size_t kMaxConfigBytes = 4096;
+inline constexpr std::uint64_t kConfigSchema = 1;
+inline constexpr std::uint32_t kMaxCustomHall = 999999999; // Game's Play with Friends range.
+inline constexpr std::size_t kMaxConfigNickname = 32;
+
+enum class ConfigStatus : std::uint8_t {
+    ok, missing, io_error, too_large, malformed, duplicate_key, unknown_key, missing_field,
+    wrong_type, unsupported_schema, invalid_address, invalid_policy, invalid_mac,
+    invalid_nickname, invalid_hall, ambiguous_hall,
+};
+const char* config_status_name(ConfigStatus status) noexcept;
+
+struct HallMapping {
+    std::uint32_t hall{};      // Play with Friends number, 1..999,999,999.
+    GroupName group{};         // Exact 8-byte PRO group, e.g. MHP2Q000.
+    RoomSelection room{};      // MHNet room for that group.
+};
+struct NativeConfig {
+    LanPolicy lan{};           // local, server endpoint, peer allowlist (validated).
+    MacAddress mac{};          // Locally administered unicast virtual MAC.
+    std::string nickname{};    // Printable ASCII, 1..32 bytes, PRO nickname.
+    HallMapping hall{};        // Exactly one explicit custom hall (experimental).
+};
+
+// The game's own retained-descriptor formula on the standard (Q) task path, CONFIRMED in
+// Stage 4C.1C: MHP2Q0 + (group & 0xBFFFFFFF) % 24. Returns false for values outside the custom
+// hall range (rank keys 1,000,000,000..3 and bit-30 alternate values are refused).
+bool native_custom_descriptor(std::uint32_t hall, RoomSelection& out) noexcept;
+
+ConfigStatus parse_native_config(std::string_view text, NativeConfig& out);
+// Reads at most kMaxConfigBytes + 1 bytes from `path`; missing file -> ConfigStatus::missing.
+ConfigStatus load_native_config(const char* path, NativeConfig& out);
+} // namespace mhnet::native

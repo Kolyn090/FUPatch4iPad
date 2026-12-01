@@ -1,0 +1,188 @@
+#pragma once
+// Stage 4C.2.1 portable native adapter core. It owns the game-facing GameCenterSupport state in
+// MHNet mode and talks to the (future, 4C.2.2) MHNet owner only through a bounded,
+// non-droppable retirement ledger and generation-tagged results. No sockets, threads, GameKit,
+// UDP or gameplay transport here.
+//
+// Locking: state_mutex_ protects all adapter state. No callback (configuration source, clock)
+// and no I/O ever runs while holding it. init_mutex_ only serializes the single configuration
+// load at the first authenticatePlayer.
+//
+// Owner contract (4C.2.2), see STAGE4C2_1_NATIVE_ADAPTER.md §7:
+//  * take_command() yields leave{gen} (owed cleanup) before join{gen}. A join is handed out at
+//    most once. A join cancelled before it was taken is withdrawn and never handed out.
+//  * For every join it has taken, the owner delivers exactly one terminal result:
+//      failed{gen}  the join did not complete and every resource for gen is already released;
+//      closed{gen}  every resource for gen (sockets, PRO membership) is confirmed released.
+//    Only a terminal result frees the ledger slot ("confirmed retirement").
+//  * lost{gen}: a joining or joined session failed but resources are still held. The adapter
+//    then owes leave{gen}; the owner must finish with closed{gen}.
+//  * joined/roster for a generation that is no longer current are ignored for the game, but the
+//    slot stays owed until its terminal result, so no backend resource can leak.
+//  * MANDATORY single real backend: at most one resource-owning PRO session; no new connection
+//    until the previous generation is confirmed retired (never while closure is uncertain); an
+//    extracted join that expired or was cancelled meanwhile is not started; never fabricate a
+//    terminal result. The ledger itself may issue join{B} before closed{A} arrives.
+#include "mhnet/native_config.hpp"
+#include "mhnet/identity.hpp"
+#include <array>
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <mutex>
+
+namespace mhnet::native {
+// gcMatchingInfo = {gcPersonInfo [16c] x4; unsigned int count} (CONFIRMED type encoding
+// ^{gcMatchingInfo=[4{gcPersonInfo=[16c]}]I}; getMatchPlayers: copies 0x44 bytes).
+struct PersonInfo { char name[16]; };
+struct MatchingInfo { PersonInfo persons[4]; std::uint32_t count; };
+static_assert(sizeof(PersonInfo) == 16, "gcPersonInfo layout");
+static_assert(sizeof(MatchingInfo) == 68, "gcMatchingInfo layout (getMatchPlayers copies 0x44 bytes)");
+static_assert(offsetof(MatchingInfo, count) == 64, "gcMatchingInfo count offset");
+
+enum class BackendMode : std::uint8_t { undecided, pass_through, mhnet };
+enum class AttemptState : std::uint8_t { idle, refused, pending, joined_waiting, matched, failed };
+
+// Game-facing values (CONFIRMED in Stages 3B/4C.1C).
+inline constexpr int kFlagPending = 0, kFlagSuccess = 2, kFlagFailure = -1, kFlagCancelled = -2;
+inline constexpr int kUpdateOk = 0, kUpdateOffline = -1, kUpdateForcedDisconnect = -10000;
+inline constexpr int kProcStart = 1, kProcRestart = 18, kProcCancel = 29;
+inline constexpr std::uint64_t kMatchmakingDeadlineMs = 15000;   // 15,000,000 us (states 3/4)
+
+// Unsupported gameplay TCP in MHNet mode: the original "not available" values (Stage 4C.2 plan
+// §2). Out-parameters are never touched.
+inline constexpr int kTcpOpenUnavailable = -1, kTcpListenUnavailable = -1;
+inline constexpr int kTcpConnectUnavailable = -2, kTcpAcceptUnavailable = -2;
+inline constexpr int kTcpSendUnavailable = -1, kTcpRecvUnavailable = -1;
+
+enum class CommandKind : std::uint8_t { join, leave };
+struct Command {
+    CommandKind kind{CommandKind::join};
+    std::uint64_t generation{};
+    RoomSelection room{};          // join only
+};
+enum class ResultKind : std::uint8_t { joined, roster, lost, failed, closed };
+struct BackendResult {
+    ResultKind kind{ResultKind::joined};
+    std::uint64_t generation{};
+    std::array<MacAddress, kMaxPeers - 1> remotes{};   // Admitted remote members, join order.
+    std::size_t remote_count{};
+    Status status{Status::ok};                          // lost/failed: reason (diagnostic only)
+};
+
+class ConfigSource {
+public:
+    virtual ~ConfigSource() = default;
+    virtual ConfigStatus load(NativeConfig& out) = 0;   // May throw; treated as io_error.
+};
+class Clock {
+public:
+    virtual ~Clock() = default;
+    virtual std::uint64_t now_ms() noexcept = 0;   // Monotonic.
+};
+
+struct AdapterStats {
+    std::uint64_t joins_issued{}, leaves_issued{}, joins_withdrawn{}, retirements{}, ledger_full{};
+    std::uint64_t results_accepted{}, results_stale{}, results_rejected{}, config_loads{};
+    std::uint64_t attempts{}, refusals{}, deadline_failures{}, udp_dropped{}, tcp_unsupported{};
+    std::uint64_t roster_reads{}, roster_reads_outside_session{};
+};
+
+enum class SlotState : std::uint8_t { free, queued, taken, retire_requested, leave_sent };
+struct LedgerEntry { std::uint64_t generation{}; SlotState state{SlotState::free}; RoomSelection room{}; };
+
+class Adapter {
+public:
+    // One active attempt plus up to three attempts awaiting confirmed retirement. A hall entry
+    // that finds no free slot is refused (first flag -1): cleanup is never dropped.
+    static constexpr std::size_t kLedgerCapacity = 4;
+    Adapter(ConfigSource& config, Clock& clock) noexcept;
+    Adapter(const Adapter&) = delete; Adapter& operator=(const Adapter&) = delete;
+
+    // ---- Mode (decided exactly once, at the first authenticatePlayer) ----
+    BackendMode mode() const noexcept { return static_cast<BackendMode>(mode_.load()); }
+    ConfigStatus config_status() const;
+    // Hook policy. Before the first authenticatePlayer: original. While that call is loading
+    // the configuration: waits for the decision (never a temporary pass-through).
+    bool forward_to_original() const;
+
+    // ---- Game-facing selectors (meaningful in MHNet mode; hooks forward otherwise) ----
+    void authenticate_player();
+    bool authenticated() const;
+    bool is_authenticate_player() const;
+    void set_player_group(std::uint32_t group);
+    void set_match_online(bool online);
+    bool match_online() const;
+    void set_match_proc(int proc);
+    void set_first_match_making_flg(int flag);
+    int is_first_match_making() const;
+    int update();
+    int match_making(int mode);          // Only reached from the original update: inert.
+    void match_additional();             // Only reached from the original update: inert.
+    void init_match_making();
+    void match_end();
+    void match_cancel();
+    void disconnect();                   // Only reached from the original state machine: inert.
+    void set_force_disconnect_flg(bool value);
+    void get_match_players(MatchingInfo* out);
+    void delete_player(const char* name16);
+    void delete_all_player_person();
+    bool matching_flg() const;
+    int udp_open();
+    int udp_close();
+    int send_udp(std::size_t length);    // 4C.2.1: accepted and dropped (no UDP transport).
+    int receive_udp() const;             // 4C.2.1: nothing to deliver (0 -> WOULD_BLOCK).
+    // Unsupported gameplay TCP (never touch out-parameters).
+    int tcp_open(); int tcp_listen(); int tcp_connect(); int tcp_accept();
+    int tcp_send(); int tcp_recv(); void tcp_close();
+
+    // ---- Backend side (MHNet owner, 4C.2.2) ----
+    // Enforces the deadline first; then leave (owed cleanup) before join; false if none.
+    bool take_command(Command& out);
+    Status deliver(const BackendResult& result);
+
+    // ---- Introspection for tests and diagnostics ----
+    AttemptState attempt_state() const;
+    std::uint64_t generation() const;
+    AdapterStats stats() const;
+    NativeConfig config() const;
+    std::array<LedgerEntry, kLedgerCapacity> ledger() const;
+    std::size_t outstanding() const;     // Slots not yet confirmed retired.
+
+private:
+    bool active_locked() const;
+    LedgerEntry* slot_locked(std::uint64_t generation);
+    void retire_locked(std::uint64_t generation);      // Owe cleanup or withdraw a queued join.
+    void end_attempt_locked();
+    void reset_game_state_locked();                    // initMatchMaking values.
+    void clear_roster_locked();
+    bool publish_locked(const BackendResult& r);
+    void check_deadline_locked(std::uint64_t now);
+    void session_lost_locked();
+
+    ConfigSource& config_source_; Clock& clock_;
+    // Single-flight initialization.
+    mutable std::mutex init_mutex_;
+    std::atomic<std::uint8_t> mode_{static_cast<std::uint8_t>(BackendMode::undecided)};
+    std::atomic<bool> resolving_{false};
+    mutable std::mutex state_mutex_;
+    ConfigStatus config_status_{ConfigStatus::missing};
+    NativeConfig config_{};
+    NativePeerAlias local_alias_{};
+    // Game-visible state (mirrors the original ivars' value semantics).
+    bool online_{}, force_flag_{};
+    int proc_{}, first_flag_{};
+    std::uint32_t group_{};
+    MatchingInfo roster_{};
+    int udp_refs_{};
+    std::uint64_t forced_generation_{};   // One-shot -10000 owed to exactly this generation.
+    std::uint64_t cancelled_generation_{}; // Retired by the cancel wrapper (proc 29).
+    // Attempt.
+    AttemptState attempt_{AttemptState::idle};
+    std::uint64_t generation_{};
+    std::uint64_t started_ms_{};
+    bool session_active_{};               // From join success until reset: alias in entry 0.
+    std::array<LedgerEntry, kLedgerCapacity> ledger_{};
+    mutable AdapterStats stats_{};
+};
+} // namespace mhnet::native
