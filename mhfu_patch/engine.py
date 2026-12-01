@@ -6,7 +6,7 @@ import re
 import shutil
 import time
 
-from . import dylib, macho, package
+from . import dylib, exeuuid, macho, package
 from . import manifest as mf
 from . import ziprewrite
 
@@ -281,7 +281,7 @@ def _prepare_injection(path, info):
 def patch(ipa_path, out_path, version=None, keep_fat=False, dry_run=False,
           on_event=None, is_cancelled=None, directory=None, patch_set=None,
           force=False, profile=None, inject_dylib=None, bundle_id=None,
-          display_name=None, local_network_usage=None):
+          display_name=None, local_network_usage=None, executable_uuid=None):
     """Patch the IPA and write the result. Returns a report.
 
     inject_dylib: optional path to a thin arm64 dylib. Only when given, the dylib is
@@ -294,8 +294,22 @@ def patch(ipa_path, out_path, version=None, keep_fat=False, dry_run=False,
 
     local_network_usage: optional, explicit operator choice only; sets
     NSLocalNetworkUsageDescription for experimental MHNet builds. Default: unchanged.
+
+    executable_uuid: optional, experimental (Stage 4C.2.4C): 'derive' or an explicit UUID.
+    Replaces only the 16-byte uuid of the executable's single LC_UUID after the patch steps are
+    verified. 'derive' needs bundle_id. Default: unchanged.
     """
     identity = identity_overrides(bundle_id, display_name, local_network_usage)
+    uuid_request = None
+    if executable_uuid is not None:
+        try:
+            uuid_request = exeuuid.parse_request(executable_uuid)
+        except exeuuid.UuidError as exc:
+            raise PatchError(str(exc))
+        if uuid_request == exeuuid.DERIVE and not bundle_id:
+            raise PatchError('--executable-uuid derive requires --bundle-id')
+        if keep_fat:
+            raise PatchError('--executable-uuid is supported only for thin arm64 output')
     started = time.monotonic()
     ipa_path = os.path.abspath(ipa_path)
     out_path = os.path.abspath(out_path)
@@ -379,6 +393,21 @@ def patch(ipa_path, out_path, version=None, keep_fat=False, dry_run=False,
                          % (got, result_sha))
     _emit(on_event, 'steps', 24, 'binary sha ok')
     final_sha = result_sha
+    uuid_report = None
+    if uuid_request is not None:
+        base = int(m['slice']['vaddr_base'], 0)
+        protected = [(int(s['vaddr'], 0) - base, len(bytes.fromhex(s['replace'])))
+                     for s in mf.profile_steps(m, selected)]
+        try:
+            _, current = exeuuid.locate(new_slice)
+            target = exeuuid.derive(current, bundle_id) if uuid_request == exeuuid.DERIVE else uuid_request
+            new_slice, uuid_report = exeuuid.apply(new_slice, target, protected)
+        except exeuuid.UuidError as exc:
+            raise PatchError('executable UUID change failed: %s' % exc)
+        uuid_report['method'] = 'derive' if uuid_request == exeuuid.DERIVE else 'explicit'
+        final_sha = hashlib.sha256(new_slice).hexdigest()
+        uuid_report['slice_sha256'] = final_sha
+        _emit(on_event, 'steps', 24, 'executable UUID replaced')
     if injection:
         try:
             layout = dylib.analyze(new_slice)
@@ -435,6 +464,8 @@ def patch(ipa_path, out_path, version=None, keep_fat=False, dry_run=False,
         'patch_set': m['id'],
         'dry_run': bool(dry_run),
         'identity': identity or None,
+        'executable_uuid': uuid_report,
+        'final_slice_sha256': final_sha,
         'dylib': ({key: injection[key] for key in (
             'member', 'load_path', 'install_name', 'minos', 'sha256', 'size', 'command_size',
             'padding_before',

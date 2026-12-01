@@ -87,7 +87,8 @@ def cmd_patch(args):
                               inject_dylib=(os.path.expanduser(args.inject_dylib)
                                             if args.inject_dylib else None),
                               bundle_id=args.bundle_id, display_name=args.display_name,
-                              local_network_usage=args.local_network_usage)
+                              local_network_usage=args.local_network_usage,
+                              executable_uuid=args.executable_uuid)
     except engine.StepMismatch as exc:
         print('\nFAILED: %s' % exc, file=sys.stderr)
         return 3
@@ -135,6 +136,9 @@ def cmd_patch(args):
 def _print_dylib(report):
     for key, value in (report.get('identity') or {}).items():
         print('  plist   : %s = %s' % (key, value))
+    eu = report.get('executable_uuid')
+    if eu:
+        print('  uuid    : %s -> %s (%s, offset %#x)' % (eu['old'], eu['new'], eu['method'], eu['offset']))
     info = report.get('dylib')
     if not info:
         return
@@ -226,6 +230,9 @@ def build_parser():
                    help='optional: set CFBundleIdentifier (default: unchanged)')
     p.add_argument('--display-name', metavar='NAME',
                    help='optional: set CFBundleDisplayName (default: unchanged)')
+    p.add_argument('--executable-uuid', metavar='derive|UUID',
+                   help='optional, experimental: replace the executable LC_UUID; "derive" = '
+                        'UUIDv5(original UUID, --bundle-id) (default: unchanged)')
     p.add_argument('--local-network-usage', metavar='TEXT',
                    help='optional, experimental: set NSLocalNetworkUsageDescription '
                         '(default: unchanged)')
