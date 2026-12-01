@@ -32,6 +32,8 @@
 #include <string>
 
 #include "mhnet_native.h"
+#include "local_network_probe.hpp"
+#include "local_network_probe_apple.h"
 #include "mhnet/native_owner.hpp"
 #include "../probe/probe_log.h"
 #ifdef MHNET_NATIVE_TESTING
@@ -48,7 +50,7 @@ using namespace mhnet::native;
 
 namespace {
 
-constexpr const char* kVersion = "4C.2.4A-1";
+constexpr const char* kVersion = "4C.2.4B-1";
 constexpr const char* kExpectedBundleId = "local.fupatch.mhfu.mhnet";   // Compared only; never logged.
 
 // Diagnostic channels (rate limiting and call summaries); at most mhnet_probe::kChannels.
@@ -57,7 +59,7 @@ enum Channel : unsigned {
     cSetPlayerGroup, cSetMatchProc, cSetMatchOnline, cMatchOnline, cUpdate, cIsFirstMatchMaking,
     cSetFirstMatchMakingFlg, cInitMatchMaking, cGameKitCallback, cDeletePlayer, cDeleteAll,
     cGetMatchPlayers, cMatchingFlg, cUdpOpen, cUdpClose, cSend, cReceive, cMatchEnd, cMatchCancel,
-    cSetForceDisconnect, cTcp, cMonitorAdapter, cMonitorOwner, cMonitorStats, cMonitorRefusals, cMonitorStartFailure,
+    cSetForceDisconnect, cTcp, cMonitorAdapter, cMonitorOwner, cMonitorStats, cMonitorRefusals, cMonitorStartFailure, cProbe,
     cChannelCount
 };
 static_assert(cChannelCount <= mhnet_probe::kChannels, "too many channels");
@@ -102,8 +104,52 @@ struct Runtime {
     std::atomic<OwnerThread*> owner{nullptr};      // Written once, under `lifecycle`.
     std::atomic<bool> shut_down{false};            // Written under `lifecycle`; never cleared.
     std::atomic<bool> mode_logged{false};
+    // Stage 4C.2.4B opt-in local network permission diagnostic. `app_active` follows the UIKit
+    // active/resign/background notifications (no UIKit linkage); it starts false.
+    std::atomic<bool> app_active{false};
+    mhnet_native::ProbeBackend* probe_backend{};             // Borrowed (tests) or owned_backend.
+    std::unique_ptr<mhnet_native::NetworkFrameworkProbeBackend> owned_backend;
+    std::unique_ptr<mhnet_native::LocalNetworkProbe> probe;   // Created once by init_probe().
     Runtime(std::string path, Clock& c) : config_path(std::move(path)), clock(&c), adapter(bootstrap, c) { bootstrap.runtime = this; }
+    std::string probe_flag_path() const {
+        const auto slash = config_path.rfind('/');
+        return (slash == std::string::npos ? std::string(".") : config_path.substr(0, slash)) + "/lnprobe";
+    }
+    void init_probe(mhnet_native::ProbeOptions options = {});
 };
+
+// Values only: probe id, generation, Network framework enums, errno, durations. Never an address.
+void post_probe_record(const mhnet_native::ProbeRecord& r) {
+    using K = mhnet_native::ProbeRecord::Kind;
+    const auto& o = r.observation;
+    switch (r.kind) {
+    case K::enabled: { const Field f[] = {{"value", r.flag ? 1 : 0}}; mhnet_probe::post("lnprobe.enabled", f, 1); break; }
+    case K::skip:
+        if (mhnet_probe::allow(cProbe)) { const Field f[] = {{"gen", static_cast<long long>(r.generation)}}; mhnet_probe::post("lnprobe.skip", f, 1, mhnet_native::probe_skip_name(r.skip)); }
+        break;
+    case K::start: {
+        const Field f[] = {{"probe", static_cast<long long>(r.probe)}, {"gen", static_cast<long long>(r.generation)}, {"reason_api", r.flag ? 1 : 0}};
+        mhnet_probe::post("lnprobe.start", f, 3); break; }
+    case K::trigger: {
+        const Field f[] = {{"probe", static_cast<long long>(r.probe)}, {"errno", r.error}};
+        mhnet_probe::post("lnprobe.trigger", f, 2, "udp_connect"); break; }
+    case K::state: {
+        const Field f[] = {{"probe", static_cast<long long>(r.probe)}, {"state", o.state}, {"path", o.path_status},
+                           {"reason", o.reason}, {"domain", o.error_domain}, {"code", o.error_code}};
+        mhnet_probe::post("lnprobe.state", f, 6, mhnet_native::nw_state_name(o.state)); break; }
+    case K::end: {
+        const Field f[] = {{"probe", static_cast<long long>(r.probe)}, {"gen", static_cast<long long>(r.generation)},
+                           {"state", o.state}, {"path", o.path_status}, {"reason", o.reason}, {"domain", o.error_domain},
+                           {"code", o.error_code}, {"ms", static_cast<long long>(r.elapsed_ms)}};
+        mhnet_probe::post("lnprobe.end", f, 8, mhnet_native::probe_outcome_name(r.outcome)); break; }
+    }
+}
+
+void Runtime::init_probe(mhnet_native::ProbeOptions options) {
+    if (probe) return;
+    if (!probe_backend) { owned_backend.reset(new mhnet_native::NetworkFrameworkProbeBackend()); probe_backend = owned_backend.get(); }
+    probe.reset(new mhnet_native::LocalNetworkProbe(*probe_backend, *clock, post_probe_record, options));
+}
 
 SteadyClock* g_steady = nullptr;                   // Leaked, process lifetime.
 std::atomic<Runtime*> g_runtime{nullptr};
@@ -140,6 +186,8 @@ ConfigStatus Bootstrap::load(NativeConfig& out) {
     }
     runtime->owner.store(thread.release(), std::memory_order_release);   // Process lifetime.
     mhnet_probe::post("backend.owner_started");
+    // Stage 4C.2.4B: operator opt-in for the local network diagnostic, decided once (file presence).
+    if (runtime->probe) runtime->probe->set_enabled(::access(runtime->probe_flag_path().c_str(), F_OK) == 0);
     return ConfigStatus::ok;
 }
 
@@ -366,6 +414,12 @@ void h_setMatchProc(id self, SEL cmd, int proc) {
     note_change(g_proc, proc, "setMatchProc", cSetMatchProc);
     a->set_match_proc(proc);                                            // 1 entry, 18 refused, 29 cancel.
     kick();
+    // Stage 4C.2.4B: one opt-in permission probe per accepted hall entry, on the probe's own queue.
+    // It runs alongside, and never changes, the POSIX attempt; no retry.
+    if (proc == kProcStart && a->attempt_state() == AttemptState::pending) {
+        Runtime* r = runtime();
+        if (r && r->probe && r->probe->enabled()) r->probe->begin(a->generation(), a->config().lan.server, r->app_active.load());
+    }
 }
 
 void (*o_setMatchOnline)(id, SEL, bool);                                // v20@0:8B16
@@ -389,6 +443,7 @@ int h_update(id self, SEL cmd) {
     const int v = a->update();
     note_change(g_update, v, "update.result", cUpdate);
     monitor();
+    if (Runtime* r = runtime()) if (r->probe) r->probe->poll();      // Probe timeout and cancel grace.
     return v;
 }
 
@@ -678,7 +733,7 @@ const char* channel_name(unsigned c) {
         "setFirstMatchMakingFlg:", "initMatchMaking", "gamekit_callbacks", "deletePlayer:", "deleteAllPlayerPerson",
         "getMatchPlayers:", "matchingFlg", "UdpOpen", "UdpClose:", "sendUDP", "receiveUDP", "matchEnd", "matchCancel",
         "setForceDisconnectFlg:", "Tcp", "monitor.adapter", "monitor.owner", "monitor.stats", "monitor.refusals",
-        "monitor.start_failure"};
+        "monitor.start_failure", "lnprobe"};
     return c < cChannelCount ? names[c] : "?";
 }
 
@@ -687,6 +742,7 @@ void stop_runtime(Runtime* r) noexcept {
     if (!r) return;
     OwnerThread* o = nullptr;
     { std::lock_guard<std::mutex> l(r->lifecycle); r->shut_down.store(true); o = r->owner.load(); r->adapter.disable_backend(); }
+    if (r->probe) r->probe->shutdown();
     if (o) (void)o->stop();                        // Joins the worker.
 }
 #endif
@@ -753,7 +809,9 @@ extern "C" MHNetNativeStatus mhnet_native_initialize(const char* documents) {
     if (!runtime()) {
         try {
             g_steady = new SteadyClock();
-            g_runtime.store(new Runtime(base + "/MHNetConfig/mhnet.json", *g_steady), std::memory_order_release);
+            auto* r = new Runtime(base + "/MHNetConfig/mhnet.json", *g_steady);
+            r->init_probe();
+            g_runtime.store(r, std::memory_order_release);
         } catch (...) {
             mhnet_probe::post("runtime", "unavailable; no hooks installed");
             mhnet_probe::start_writer();
@@ -782,6 +840,7 @@ extern "C" void mhnet_native_shutdown(void) {
     if (first) mhnet_probe::post("backend.shutdown", "permanent");
     // Outside the lifecycle lock (it joins the worker). Every caller, including a repeated or
     // concurrent one, returns only after the worker has stopped (OwnerThread serializes stop()).
+    if (r->probe) r->probe->shutdown();            // Cancels a running diagnostic probe.
     if (owner) (void)owner->stop();                // Never on the worker.
     monitor();
 }
@@ -805,6 +864,9 @@ bool mhnet_native_test_reset_runtime(const MHNetNativeTestEnvironment& e) {
     r->environment = OwnerEnvironment{e.calls, e.interfaces};
     r->owner_options = e.owner; r->thread_options = e.thread; r->fail_owner_start = e.fail_owner_start;
     r->before_owner_start = e.before_owner_start;
+    r->probe_backend = e.probe_backend;
+    r->app_active.store(e.foreground);
+    { mhnet_native::ProbeOptions o; if (e.probe_timeout_ms) o.timeout_ms = e.probe_timeout_ms; r->init_probe(o); }
     g_runtime.store(r, std::memory_order_release);
     { std::lock_guard<std::mutex> l(g_monitor_mutex); g_monitor = Monitor{}; }
     return true;
@@ -813,6 +875,8 @@ Adapter* mhnet_native_test_adapter() { Runtime* r = runtime(); return r ? &r->ad
 OwnerThread* mhnet_native_test_owner() { Runtime* r = runtime(); return r ? r->owner.load() : nullptr; }
 void mhnet_native_test_fail_install_at(int index) { g_fail_install_at = index; }
 void mhnet_native_test_monitor() { monitor(); }
+void mhnet_native_test_set_foreground(bool active) { if (Runtime* r = runtime()) r->app_active.store(active); }
+mhnet_native::LocalNetworkProbe* mhnet_native_test_probe() { Runtime* r = runtime(); return r ? r->probe.get() : nullptr; }
 void mhnet_native_test_log_info(const void* dictionary) { log_info_flags((NSDictionary*)dictionary); }
 #endif
 
@@ -835,7 +899,9 @@ __attribute__((constructor)) static void mhnet_native_constructor() {
         NSString* documents = [NSHomeDirectory() stringByAppendingPathComponent:@"Documents"];
         const MHNetNativeStatus s = mhnet_native_initialize([documents fileSystemRepresentation]);
         if (s == MHNetNativeLogUnavailable || s == MHNetNativeRuntimeUnavailable) return;
-        observe(@"UIApplicationDidEnterBackgroundNotification", ^{ wake_owner(); monitor(); mhnet_probe::flush_wait(250); });
+        observe(@"UIApplicationDidBecomeActiveNotification", ^{ if (Runtime* r = runtime()) r->app_active.store(true); });
+        observe(@"UIApplicationWillResignActiveNotification", ^{ if (Runtime* r = runtime()) r->app_active.store(false); });
+        observe(@"UIApplicationDidEnterBackgroundNotification", ^{ if (Runtime* r = runtime()) r->app_active.store(false); wake_owner(); monitor(); mhnet_probe::flush_wait(250); });
         observe(@"UIApplicationWillEnterForegroundNotification", ^{ monitor(); mhnet_probe::flush_async(); });
         observe(@"UIApplicationWillTerminateNotification", ^{ mhnet_native_shutdown(); mhnet_probe::flush_wait(250); });
     }

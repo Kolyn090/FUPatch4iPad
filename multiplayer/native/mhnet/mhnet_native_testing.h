@@ -5,6 +5,7 @@
 #error "mhnet_native_testing.h is for host tests only"
 #endif
 #include "mhnet/native_owner.hpp"
+#include "local_network_probe.hpp"
 #include <functional>
 #include <string>
 
@@ -17,6 +18,9 @@ struct MHNetNativeTestEnvironment {
     mhnet::native::OwnerThreadOptions thread{};
     bool fail_owner_start{};                       // Simulates an owner thread that cannot start.
     std::function<void()> before_owner_start;      // Runs inside the startup critical section.
+    mhnet_native::ProbeBackend* probe_backend{};   // nullptr: the Network framework backend.
+    bool foreground{true};                         // Initial app-active state.
+    std::uint64_t probe_timeout_ms{};              // 0: default (5000).
 };
 // Opens the diagnostic log (once per process).
 bool mhnet_native_test_open_log(const char* directory);
@@ -30,5 +34,7 @@ mhnet::native::OwnerThread* mhnet_native_test_owner();
 void mhnet_native_test_fail_install_at(int index);
 // Runs the change-only diagnostic monitor once.
 void mhnet_native_test_monitor();
+void mhnet_native_test_set_foreground(bool active);
+mhnet_native::LocalNetworkProbe* mhnet_native_test_probe();
 // Logs the Info.plist flags for `dictionary` (an NSDictionary*), as initialization does.
 void mhnet_native_test_log_info(const void* dictionary);

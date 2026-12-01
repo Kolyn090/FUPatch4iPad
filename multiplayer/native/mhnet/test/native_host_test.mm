@@ -27,6 +27,11 @@
 
 #include "../mhnet_native.h"
 #include "../mhnet_native_testing.h"
+#include "../local_network_probe_apple.h"
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
 #include "../../probe/probe_log.h"
 
 using namespace mhnet;
@@ -586,6 +591,110 @@ static void test_startup_diagnostics(GameCenterSupport* g, const std::string& lo
         if (log.find(secret) != std::string::npos) { std::fprintf(stderr, "log leaks %s\n", secret); ++g_failures; }
 }
 
+// Stage 4C.2.4B: local network diagnostic. (1) The real Network framework backend on loopback
+// (macOS: loopback is not a local network, so no permission is involved): lifecycle, timeout,
+// cancellation and release. (2) Integration with a scripted backend: opt-in, foreground, logging.
+class ScriptedProbeBackend final : public mhnet_native::ProbeBackend {
+public:
+    std::mutex m; std::vector<std::uint64_t> runs, cancels; std::vector<unsigned long long> run_gens;
+    bool available() noexcept override { return true; }
+    bool reason_api() noexcept override { return true; }
+    bool run(std::uint64_t probe, const TransportEndpoint&, std::uint64_t, mhnet_native::ProbeSink&) noexcept override { std::lock_guard<std::mutex> l(m); runs.push_back(probe); return true; }
+    void cancel(std::uint64_t probe) noexcept override { std::lock_guard<std::mutex> l(m); cancels.push_back(probe); }
+    std::size_t run_count() { std::lock_guard<std::mutex> l(m); return runs.size(); }
+    std::size_t cancel_count() { std::lock_guard<std::mutex> l(m); return cancels.size(); }
+};
+static int loopback_listener(std::uint16_t& port) {
+    const int fd = ::socket(AF_INET, SOCK_STREAM, 0); if (fd < 0) return -1;
+    sockaddr_in a{}; a.sin_len = sizeof a; a.sin_family = AF_INET; a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (::bind(fd, reinterpret_cast<sockaddr*>(&a), sizeof a) != 0 || ::listen(fd, 4) != 0) { ::close(fd); return -1; }
+    socklen_t n = sizeof a; ::getsockname(fd, reinterpret_cast<sockaddr*>(&a), &n); port = ntohs(a.sin_port); return fd;
+}
+static void test_local_network_probe(GameCenterSupport* g, const std::string& log_path) {
+    // (1) Real backend.
+    {
+        std::uint16_t port = 0; const int listener = loopback_listener(port);
+        CHECK(listener >= 0);
+        std::mutex m; std::vector<mhnet_native::ProbeRecord> records;
+        auto* backend = new mhnet_native::NetworkFrameworkProbeBackend();
+        mhnet_native::ProbeOptions o; o.timeout_ms = 1500;
+        mhnet_native::LocalNetworkProbe probe(*backend, g_test_clock, [&](const mhnet_native::ProbeRecord& r) { std::lock_guard<std::mutex> l(m); records.push_back(r); }, o);
+        probe.set_enabled(true);
+        CHECK(backend->available() && backend->reason_api());
+        CHECK(probe.begin(1, {{127,0,0,1}, port}, true));
+        CHECK(wait_for([&] { return !probe.active(); }, 4000));
+        CHECK(wait_for([&] { return backend->live() == 0; }, 2000));          // Connection released.
+        mhnet_native::ProbeRecord end{}; int trigger = -1; bool saw_ready = false;
+        { std::lock_guard<std::mutex> l(m);
+          for (auto& r : records) {
+              if (r.kind == mhnet_native::ProbeRecord::Kind::end) end = r;
+              if (r.kind == mhnet_native::ProbeRecord::Kind::trigger) trigger = r.error;
+              if (r.kind == mhnet_native::ProbeRecord::Kind::state && r.observation.state == mhnet_native::kNwReady) saw_ready = true;
+          } }
+        CHECK(trigger == 0 && saw_ready && end.outcome == mhnet_native::ProbeOutcome::ready && end.observation.state == mhnet_native::kNwCancelled);
+        ::close(listener);
+        // Closed port: refused -> waiting (or failed) -> cancelled at the timeout; released.
+        { std::lock_guard<std::mutex> l(m); records.clear(); }
+        CHECK(probe.begin(2, {{127,0,0,1}, port}, true));
+        CHECK(wait_for([&] { probe.poll(); return !probe.active(); }, 6000));
+        CHECK(wait_for([&] { return backend->live() == 0; }, 2000));
+        { std::lock_guard<std::mutex> l(m);
+          for (auto& r : records) if (r.kind == mhnet_native::ProbeRecord::Kind::end) end = r; }
+        CHECK(end.probe == 2 && (end.outcome == mhnet_native::ProbeOutcome::waiting_timeout || end.outcome == mhnet_native::ProbeOutcome::failed));
+        CHECK(end.observation.state == mhnet_native::kNwCancelled && end.observation.error_domain == 1 && end.observation.error_code == ECONNREFUSED);
+        // Cancellation while running (shutdown), then destruction drains the queue.
+        std::uint16_t port2 = 0; const int l2 = loopback_listener(port2);
+        ::close(l2);
+        CHECK(probe.begin(3, {{127,0,0,1}, port2}, true));
+        probe.shutdown();
+        CHECK(wait_for([&] { return !probe.active(); }, 3000));
+        CHECK(wait_for([&] { return backend->live() == 0; }, 2000));
+        { std::lock_guard<std::mutex> l(m); for (auto& r : records) if (r.kind == mhnet_native::ProbeRecord::Kind::end) end = r; }
+        CHECK(end.probe == 3 && end.outcome == mhnet_native::ProbeOutcome::shutdown);
+        delete backend;
+    }
+    // (2) Integration with a scripted backend.
+    ::mkdir((g_dir + "/probe").c_str(), 0700);
+    for (int pass = 0; pass < 3; ++pass) {
+        FakePro pro; pro.members = {remote()};
+        ScriptedProbeBackend scripted;
+        const std::string flag = g_dir + "/probe/lnprobe";
+        if (pass == 0) { FILE* f = std::fopen(flag.c_str(), "w"); std::fclose(f); } else if (pass == 2) ::unlink(flag.c_str());
+        MHNetNativeTestEnvironment e;
+        e.config_path = write_config("probe/valid9.json", kValidConfig); e.calls = &pro; e.interfaces = &g_ifs;
+        e.thread.busy_interval_ms = 1; e.thread.idle_interval_ms = 5; e.probe_backend = &scripted;
+        e.foreground = pass != 1;                                          // pass 1: opted in, background.
+        CHECK(mhnet_native_test_reset_runtime(e)); clear_calls();
+        [g authenticatePlayer];
+        CHECK(mhnet_native_test_probe()->enabled() == (pass != 2));
+        enter(g);
+        CHECK(poll_first(g, kFlagSuccess) == kFlagSuccess);                // POSIX transport unaffected.
+        CHECK(scripted.run_count() == (pass == 0 ? 1u : 0u));
+        if (pass == 0) {
+            CHECK(mhnet_native_test_probe()->active());
+            cancel_wrapper(g, false); [g matchEnd];
+            enter(g); (void)poll_first(g, kFlagSuccess);
+            CHECK(scripted.run_count() == 1);                                // Still running: busy, no second run.
+            mhnet_native_test_set_foreground(false);
+            cancel_wrapper(g, false); [g matchEnd];
+            enter(g); (void)poll_first(g, kFlagSuccess);
+            CHECK(scripted.run_count() == 1);                                // Background: skipped.
+            mhnet_native_shutdown();
+            CHECK(scripted.cancel_count() == 1);                             // Shutdown cancels the running probe.
+        } else {
+            cancel_wrapper(g, false); [g matchEnd];
+            mhnet_native_shutdown();
+        }
+        CHECK(calls_total() == 0);
+    }
+    mhnet_probe::flush();
+    const std::string log = read_file(log_path);
+    for (const char* needle : {"lnprobe.enabled value=1", "lnprobe.enabled value=0", "lnprobe.start probe=1", "lnprobe.skip", "\"background\"", "\"busy\""})
+        if (log.find(needle) == std::string::npos) { std::fprintf(stderr, "log lacks %s\n", needle); ++g_failures; }
+    for (const char* secret : {"192.168.", "127.0.0.1"})
+        if (log.find(secret) != std::string::npos) { std::fprintf(stderr, "log leaks %s\n", secret); ++g_failures; }
+}
+
 int main() {
     @autoreleasepool {
         char templ[] = "/tmp/mhnet-native-test-XXXXXX";
@@ -602,6 +711,7 @@ int main() {
         test_concurrent_selection(g);
         test_shutdown_lifecycle(g);
         test_startup_diagnostics(g, mhnet_probe::log_path());
+        test_local_network_probe(g, mhnet_probe::log_path());
         [g release];
         mhnet_probe::shutdown();
     }
