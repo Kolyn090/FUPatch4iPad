@@ -26,6 +26,7 @@ PdpSocketSyscalls& posix_pdp_socket_syscalls() noexcept;
 struct PdpSocketStats {
     std::uint64_t opened{}, close_calls{}, confirmed_closes{}, uncertain_closes{};
     std::size_t live{};
+    std::uint64_t receive_calls{}, datagrams_received{};
     int last_error{};
 };
 
@@ -87,6 +88,7 @@ struct NativeLobbyDatagram {
 };
 struct PdpBridgeStats {
     std::uint64_t received{}, rejected_source{}, rejected_endpoint{}, rejected_truncated{}, rejected_other{};
+    std::uint64_t transport_accepted{}, lobby_translated{};
     std::uint64_t gameplay_dropped{}, lobby_rejected{}, sends_completed{}, sends_failed{}, sends_finalized{};
     std::size_t pending{}, completions{};
 };

@@ -1,6 +1,13 @@
 # PPSSPP multiplayer research
 
-**Current native checkpoint:** [Stage 4C.3C.1A UDP lifetime synchronization](docs/STAGE4C3C1A_UDP_LIFETIME_SYNC.md) is implemented and awaiting review; 1B accounting and full receive-only acceptance remain pending. No physical receive-only or mutual visibility result is claimed. Earlier stage summaries below are historical.
+**Final offline acceptance (December 2, 2026):** Stage 4C.3C is accepted offline after
+independent review with zero Critical, High, Medium or Low findings. Operator-executed normal,
+ASan/UBSan and TSan UDP loopback fixtures all passed after configuring the temporary loopback
+alias. Earlier pending-review and environmental-blocker statements below are historical.
+**Physical receive-only acceptance remains pending.** No bidirectional UDP activation is implied.
+
+
+**Current native checkpoint:** [Stage 4C.3C.1A UDP lifetime synchronization](docs/STAGE4C3C1A_UDP_LIFETIME_SYNC.md#final-independent-acceptance) is accepted. [Stage 4C.3C.1B accounting and diagnostics](docs/STAGE4C3C1B_RECEIVE_ACCOUNTING.md) are implemented, pending independent 1C review. Authorized TCP loopback passes; UDP alias-dependent fixtures remain unverified. Full receive-only acceptance, physical receive-only reception and mutual visibility remain pending. Earlier stage summaries below are historical.
 
 
 **Current checkpoint:** [Stage 4B.6.2](docs/STAGE4B_HALL_DIAGNOSTIC.md#stage-4b62-live-result). One live run of the committed [Stage 4B.6.1 bounded active hall diagnostic](docs/STAGE4B_HALL_DIAGNOSTIC.md) showed actual MHFU in PPSSPP accepting a translated synthetic 0x6201 and replying with an accepted 0x6202, corroborated by the PPSSPP log. PPSSPP peer removal after MHNet's departure is unresolved. **Stage 4B.6.3B:** the [visibility mode](docs/STAGE4B_HALL_DIAGNOSTIC.md#stage-4b63a-bounded-visibility-mode-implemented-not-run-live) rendered a synthetic MHNet hunter in actual MHFU in PPSSPP in two live runs, with clean removal ([result](docs/STAGE4B_HALL_DIAGNOSTIC.md#stage-4b63b-live-visibility-result)). **Stage 4B.6.4B:** the [movement mode](docs/STAGE4B_HALL_DIAGNOSTIC.md#stage-4b64b-live-movement-result) made the synthetic hunter walk and stop in actual MHFU. Next: [Stage 4C native iOS integration](docs/STAGE4C_NATIVE_INTEGRATION.md) (assessment only). Native iOS integration, mixed-platform sessions and gameplay interoperability are not verified. Agent handoff: [PROJECT_HANDOFF.md](../docs/PROJECT_HANDOFF.md).

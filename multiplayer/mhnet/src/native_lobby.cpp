@@ -49,9 +49,7 @@ OutboundLobbyStats OutboundLobbyQueue::stats() const noexcept {
 InboundLobbyQueue::InboundLobbyQueue(std::size_t capacity) : slots_(capacity == 0 ? 1 : capacity) {}
 
 NativeReceiveSnapshot NativeReceiveStats::snapshot() const noexcept {
-    return {delivered.load(std::memory_order_relaxed), truncated.load(std::memory_order_relaxed),
-            empty.load(std::memory_order_relaxed), invalid_arguments.load(std::memory_order_relaxed),
-            stale.load(std::memory_order_relaxed), ref_zero_discard.load(std::memory_order_relaxed)};
+    std::lock_guard<std::mutex> lock(mutex_); return values_;
 }
 
 InboundLobbyQueue::Push InboundLobbyQueue::push(const PeerTicket& source, std::uint16_t port, bool critical,

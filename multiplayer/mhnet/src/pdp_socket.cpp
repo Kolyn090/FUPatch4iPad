@@ -115,7 +115,9 @@ Status PdpSocketIo::send(SimResource id, TransportEndpoint remote, const Transpo
 }
 Status PdpSocketIo::receive(std::uint16_t port, TransportBytes& buffer, PdpSocketRead& out) noexcept {
     for (auto& s : sockets_) if (s && s->bound && s->local.port == port) {
+        ++stats_.receive_calls;
         out = calls_.receive(s->fd, buffer.data(), buffer.size());
+        if (out.call.value >= 0) ++stats_.datagrams_received;
         return Status::ok;
     }
     return Status::invalid_endpoint;
@@ -283,6 +285,7 @@ Status PdpBridge::read_endpoint(TransportHandle handle, std::uint16_t port, bool
         if (s == Status::not_found || s == Status::missing_membership || s == Status::local_identity ||
             s == Status::retiring_identity || s == Status::identity_conflict) { ++stats_.rejected_source; continue; }
         if (s != Status::ok) { ++stats_.rejected_other; continue; }
+        ++stats_.transport_accepted;
         if (port == 20001) { // Gameplay schemas are not established: consumed, never delivered or translated.
             PdpDatagram dropped;
             if (session_.pdp_receive(handle, kMaxPdpDatagram, dropped, true).status == Status::ok) ++stats_.gameplay_dropped;
@@ -321,7 +324,7 @@ SessionLobbyReceiveResult PdpBridge::receive_lobby_result(NativeLobbyDatagram& o
     native.generation = d.generation; native.source = d.source; native.source_port = d.source_port;
     native.destination_port = d.destination_port; native.bytes = std::move(d.bytes);
     if (!broadcast_mac(d.source)) encode_unicast(d.source, native.source_alias);
-    out = std::move(native); return {Status::ok, true};
+    out = std::move(native); ++stats_.lobby_translated; return {Status::ok, true};
 }
 Status PdpBridge::discard_receive_step(PdpReceiveBarrier& p, std::size_t& remaining) noexcept {
     if (!healthy() || options_.transmit) return Status::invalid_state;

@@ -1,9 +1,16 @@
 # Stage 4C.3C: Receive-Only UDP Implementation
 
+**Final offline acceptance (December 2, 2026):** Stage 4C.3C is accepted offline after
+independent review with zero Critical, High, Medium or Low findings. Operator-executed normal,
+ASan/UBSan and TSan UDP loopback fixtures all passed after configuring the temporary loopback
+alias. Earlier pending-review and environmental-blocker statements below are historical.
+**Physical receive-only acceptance remains pending.** No bidirectional UDP activation is implied.
+
+
 **Status:** implemented and checkpointed as WIP; **not accepted**. Independent review identified six outstanding findings listed below. This record describes the implementation state, not stage acceptance.
 Base: `c5baa5f`. No physical device run, IPA build, codec relaxation, bidirectional UDP activation or mutual visibility is claimed.
 
-**Follow-up:** [Stage 4C.3C.1A synchronization](STAGE4C3C1A_UDP_LIFETIME_SYNC.md) implements the bounded receive barrier, Adapter-owned lifetime gate and leaf queues. It awaits review; accounting and full stage acceptance remain pending. The sections below preserve the original recovery-checkpoint implementation and assessment; the linked 1A record describes the current follow-up.
+**Current follow-up:** [Stage 4C.3C.1A synchronization](STAGE4C3C1A_UDP_LIFETIME_SYNC.md#final-independent-acceptance) is independently accepted at `9e6169c3dc8479025646112c817c03519dc4b730`, including M1 failure ordering. [Stage 4C.3C.1B accounting](STAGE4C3C1B_RECEIVE_ACCOUNTING.md) is implemented and verified within its documented coverage, pending independent 1C review. It corrects transactional snapshots, closed polling and L1 diagnostics. UDP loopback remains unavailable because the required `127.0.0.2` alias cannot bind; full stage and physical acceptance remain pending. The implementation and findings below describe the historical recovery checkpoint, not the current source or remaining blockers.
 
 ## Architecture
 
@@ -99,4 +106,4 @@ The independent review did not accept the implementation. These findings were un
 - Gameplay UDP 20001 remains consumed/dropped and PTP remains disabled.
 - Physical server-loss, bind and socket-close behavior still requires device acceptance.
 
-The [post-activation M1 correction](STAGE4C3C1A_UDP_LIFETIME_SYNC.md#post-activation-transport-failure-m1) handles terminal bridge failures and preserves consumed-result accounting. It awaits focused re-review; L1 and the specified 1B corrections remain deferred.
+The [post-activation M1 correction](STAGE4C3C1A_UDP_LIFETIME_SYNC.md#post-activation-transport-failure-m1) handles terminal bridge failures and preserves consumed-result accounting. Its final pre-cleanup failure ordering is independently accepted in 1A. The formerly deferred L1/accounting corrections are now described in the [1B record](STAGE4C3C1B_RECEIVE_ACCOUNTING.md), pending independent 1C review.

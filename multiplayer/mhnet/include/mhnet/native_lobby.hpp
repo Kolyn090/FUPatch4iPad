@@ -70,10 +70,25 @@ struct InboundLobbyStats {
 
 struct NativeReceiveSnapshot {
     std::uint64_t delivered{}, truncated{}, empty{}, invalid_arguments{}, stale{}, ref_zero_discard{};
+    std::uint64_t pending{}, unmatched{}, stale_generation{}, stale_incarnation{}, stale_lifetime{};
 };
-struct NativeReceiveStats {
-    std::atomic<std::uint64_t> delivered{}, truncated{}, empty{}, invalid_arguments{}, stale{}, ref_zero_discard{};
+class NativeReceiveStats {
+public:
     NativeReceiveSnapshot snapshot() const noexcept;
+private:
+    friend class Adapter;
+    friend struct NativeReceiveStatsTestAccess; // Defined only in the unit-test translation unit.
+    mutable std::mutex mutex_;
+    NativeReceiveSnapshot values_{};
+};
+struct ReceiveLedgerSnapshot {
+    ReceiveToken token{};
+    std::uint32_t references{};
+    bool ready{}, matched{};
+    NativeReceiveSnapshot receive{};
+    ReceiveAdmissionSnapshot admission{};
+    InboundLobbyStats queue{};
+    std::uint64_t lifetime_flushed{};
 };
 
 

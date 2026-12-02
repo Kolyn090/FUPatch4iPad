@@ -1,5 +1,25 @@
 # FUPatch4iPad / MHPatch — Project Handoff
 
+**Final offline acceptance (December 2, 2026):** Stage 4C.3C is accepted offline after
+independent review with zero Critical, High, Medium or Low findings. Operator-executed normal,
+ASan/UBSan and TSan UDP loopback fixtures all passed after configuring the temporary loopback
+alias. Earlier pending-review and environmental-blocker statements below are historical.
+**Physical receive-only acceptance remains pending.** No bidirectional UDP activation is implied.
+
+
+## Current Stage 4C.3C.1B checkpoint
+
+[Receive accounting and diagnostic corrections](../multiplayer/docs/STAGE4C3C1B_RECEIVE_ACCOUNTING.md)
+are implemented on accepted 1A commit `9e6169c3dc8479025646112c817c03519dc4b730`, pending independent
+**1C acceptance review**. Preserve the current uncommitted implementation and tests. Native ledger
+transactions, one-entry closed polling and L1 freshness are implemented; split diagnostic
+records respect eight fields and do not imply owner/Adapter transactional coherence. Final
+verification and accounting identities are canonical in that record. Authorized TCP loopback
+passes; UDP fixtures remain blocked by unavailable `127.0.0.2` binding (errno 49), including a
+hall-fixture prerequisite failure. Full Stage 4C.3C and physical receive-only acceptance remain
+pending. Earlier deferred-work/pending-review notices below are historical. No commit, IPA or
+physical experiment accompanies this checkpoint.
+
 ## Stage 4C.3C.1A accepted checkpoint
 
 [Final independent acceptance](../multiplayer/docs/STAGE4C3C1A_UDP_LIFETIME_SYNC.md#final-independent-acceptance): synchronization accepted, M1 fully resolved and no

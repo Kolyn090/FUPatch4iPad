@@ -21,7 +21,8 @@ struct PdpPendingSend {
     TransportBytes bytes{};
 };
 struct PdpReceiveResult { Status status{Status::ok}; std::size_t required{}; };
-struct PdpStats { std::size_t endpoints{}, owners{}, pending{}, received{}, owned_bytes{}, completions{}; };
+struct PdpStats { std::size_t endpoints{}, owners{}, pending{}, received{}, owned_bytes{}, completions{};
+    std::uint64_t received_admitted{}, received_consumed{}, received_discarded{}; };
 
 class PdpTransport {
 public:
@@ -66,6 +67,7 @@ private:
     std::array<TransportOutcome, 64> outcomes_{};
     std::size_t outcome_count_{};
     std::uint64_t next_id_{}, next_operation_{}, next_receive_{};
+    std::uint64_t received_admitted_{}, received_consumed_{}, received_discarded_{};
     TransportTime now_{};
 };
 } // namespace mhnet

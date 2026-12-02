@@ -340,15 +340,24 @@ bool Adapter::receive_ready(const ReceiveContext& c) const {
 InboundPush Adapter::admit_receive(const ReceiveContext& c, const PeerTicket& source, std::uint16_t port,
                                  bool critical, const std::uint8_t* bytes, std::size_t size) {
     std::lock_guard<std::mutex> l(state_mutex_);
-    if (!receive_eligible_locked() || !receive_acknowledged_ ||
-        !same_receive_token(c.token, receive_token_locked()) || !ticket_valid_locked(source)) return InboundPush::udp_closed_epoch;
+    ++receive_admission_.attempts;
+    if (!receive_eligible_locked() || !receive_acknowledged_) {
+        ++receive_admission_.closed_pending; return InboundPush::udp_closed_epoch;
+    }
+    if (!same_receive_token(c.token, receive_token_locked()) || !ticket_valid_locked(source)) {
+        ++receive_admission_.stale; return InboundPush::udp_closed_epoch;
+    }
     // Verify the ORIGINAL incarnation in the frozen context, never re-resolve a retained MAC.
     bool found = false;
     for (std::size_t i = 0; i < c.count && i < c.peers.size(); ++i)
         if (c.peers[i].mac == source.mac && c.peers[i].generation == source.generation &&
             c.peers[i].incarnation == source.incarnation && !source.broadcast) found = true;
-    if (!found) return InboundPush::udp_closed_epoch;
-    return receive_queue_->push(source, port, critical, bytes, size, c.token);
+    if (!found) { ++receive_admission_.stale; return InboundPush::udp_closed_epoch; }
+    const auto result = receive_queue_->push(source, port, critical, bytes, size, c.token);
+    if (result == InboundPush::ok || result == InboundPush::evicted_oldest_normal) ++receive_admission_.admitted;
+    else if (result == InboundPush::dropped_full_critical) ++receive_admission_.full;
+    else ++receive_admission_.invalid;
+    return result;
 }
 std::size_t Adapter::flush_receive() {
     std::lock_guard<std::mutex> l(state_mutex_);
@@ -357,29 +366,51 @@ std::size_t Adapter::flush_receive() {
     receive_flushed_ += n; return n;
 }
 std::uint64_t Adapter::receive_flushed() const { std::lock_guard<std::mutex> l(state_mutex_); return receive_flushed_; }
+ReceiveLedgerSnapshot Adapter::receive_ledger(const NativeReceiveStats& stats) const {
+    std::lock_guard<std::mutex> lock(state_mutex_);
+    ReceiveLedgerSnapshot out;
+    out.token = receive_token_locked(); out.references = udp_refs_ > 0 ? static_cast<std::uint32_t>(udp_refs_) : 0;
+    out.ready = receive_eligible_locked() && receive_acknowledged_; out.matched = attempt_ == AttemptState::matched;
+    out.receive = stats.snapshot(); out.admission = receive_admission_;
+    if (receive_queue_) out.queue = receive_queue_->stats();
+    out.lifetime_flushed = receive_flushed_;
+    return out;
+}
 int Adapter::deliver_receive(InboundLobbyQueue& queue, void* buffer, int max_length, char* sender,
                              unsigned short* port, NativeReceiveStats& stats) {
     std::lock_guard<std::mutex> l(state_mutex_);
-    if (!buffer || !sender || !port || max_length <= 0) { ++stats.invalid_arguments; return 0; }
+    std::lock_guard<std::mutex> receive_lock(stats.mutex_);
+    if (!buffer || !sender || !port || max_length <= 0) { ++stats.values_.invalid_arguments; return 0; }
     // State -> queue; the queue never calls back. Retain state through the bounded caller copy,
     // so final close either follows this delivery or prevents it completely.
     static thread_local InboundLobbyEntry entry;
     const bool gated = receive_queue_ != nullptr;
-    if (gated && (&queue != receive_queue_ || !receive_eligible_locked() || !receive_acknowledged_)) {
-        ++stats.empty; return 0;
+    if (gated) {
+        if (&queue != receive_queue_) { ++stats.values_.unmatched; return 0; }
+        if (udp_refs_ == 0) {
+            if (queue.pop(entry)) ++stats.values_.ref_zero_discard;
+            else ++stats.values_.empty;
+            return 0; // At most one defensive residual entry. Final close still flushes atomically.
+        }
+        if (!receive_eligible_locked()) { ++stats.values_.unmatched; return 0; }
+        if (!receive_acknowledged_) { ++stats.values_.pending; return 0; }
     }
     for (std::size_t i = 0; i < queue.capacity(); ++i) {
-        if (!queue.pop(entry)) { ++stats.empty; return 0; }
-        if (udp_refs_ == 0) { ++stats.ref_zero_discard; return 0; }
+        if (!queue.pop(entry)) { ++stats.values_.empty; return 0; }
+        if (udp_refs_ == 0) { ++stats.values_.ref_zero_discard; return 0; }
         if (!ticket_valid_locked(entry.source) || (gated && !same_receive_token(entry.context, receive_token_locked()))) {
-            ++stats.stale; continue;
+            ++stats.values_.stale;
+            if (entry.source.generation != generation_ || (gated && entry.context.generation != generation_)) ++stats.values_.stale_generation;
+            else if (gated && !same_receive_token(entry.context, receive_token_locked())) ++stats.values_.stale_lifetime;
+            else ++stats.values_.stale_incarnation;
+            continue;
         }
         NativePeerAlias alias{};
-        if (encode_unicast(entry.source.mac, alias) != Status::ok) { ++stats.stale; continue; }
+        if (encode_unicast(entry.source.mac, alias) != Status::ok) { ++stats.values_.stale; ++stats.values_.stale_incarnation; continue; }
         const auto n = std::min(entry.size, static_cast<std::size_t>(max_length));
-        if (entry.size > n) ++stats.truncated;
+        if (entry.size > n) ++stats.values_.truncated;
         std::memcpy(buffer, entry.bytes.data(), n); std::memcpy(sender, alias.data(), alias.size()); *port = entry.port;
-        ++stats.delivered; return static_cast<int>(n);
+        ++stats.values_.delivered; return static_cast<int>(n);
     }
     return 0;
 }

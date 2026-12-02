@@ -31,6 +31,7 @@ PdpTransport::Endpoint* PdpTransport::endpoint(TransportHandle h) noexcept {
 }
 PdpStats PdpTransport::stats() const noexcept {
     PdpStats s{}; s.completions = outcome_count_;
+    s.received_admitted = received_admitted_; s.received_consumed = received_consumed_; s.received_discarded = received_discarded_;
     for (const auto& e : endpoints_) if (e) ++s.endpoints;
     for (const auto& o : owners_) if (o) ++s.owners;
     for (const auto& w : sends_) if (w) { ++s.pending; s.owned_bytes += w->data.bytes.size(); }
@@ -57,7 +58,7 @@ void PdpTransport::close_endpoint(std::size_t i, Status reason, std::int32_t err
     for (auto& o : owners_) if (o && o->endpoint == old.key.incarnation) o.reset();
     for (std::size_t n = 0; n < sends_.size(); ++n)
         if (sends_[n] && sends_[n]->data.operation.handle.incarnation == old.key.incarnation) finish(n, reason, error);
-    for (auto& r : received_) if (r && r->endpoint == old.key.incarnation) r.reset();
+    for (auto& r : received_) if (r && r->endpoint == old.key.incarnation) { r.reset(); ++received_discarded_; }
     io_.close(old.resource);
 }
 void PdpTransport::reset(Status reason) noexcept { for (std::size_t i = 0; i < endpoints_.size(); ++i) close_endpoint(i, reason); }
@@ -72,7 +73,7 @@ Status PdpTransport::synchronize() noexcept {
         const auto* peer = by_mac(s, sends_[i]->data.destination);
         if (!peer || peer->peer.ipv4 != sends_[i]->data.remote.ipv4) finish(i, Status::retiring_identity);
     }
-    for (auto& r : received_) if (r && !by_mac(s, r->data.source)) r.reset();
+    for (auto& r : received_) if (r && !by_mac(s, r->data.source)) { r.reset(); ++received_discarded_; }
     return Status::ok;
 }
 Status PdpTransport::ready(TransportHandle h, Endpoint*& out) noexcept {
@@ -149,7 +150,7 @@ Status PdpTransport::send(TransportHandle h, const MacAddress& mac, std::uint32_
         }
         if (local) {
             for (auto& r : received_) if (!r) {
-                r = Received{destination->key.incarnation, {h.generation, mac, e->port, static_cast<std::uint16_t>(port), std::move(staged[0]->data.bytes), input.size == 0}, ++next_receive_}; break;
+                r = Received{destination->key.incarnation, {h.generation, mac, e->port, static_cast<std::uint16_t>(port), std::move(staged[0]->data.bytes), input.size == 0}, ++next_receive_}; ++received_admitted_; break;
             }
             outcomes_[outcome_count_++] = {tokens[0], Status::ok, 0, mac};
         } else {
@@ -197,7 +198,7 @@ Status PdpTransport::incoming(TransportHandle h, TransportEndpoint source, std::
     try {
         PdpDatagram d{h.generation, peer.peer.mac, source.port, static_cast<std::uint16_t>(port), {}, input.size == 0};
         if (input.size != 0) d.bytes.assign(input.data, input.data + input.size);
-        for (auto& r : received_) if (!r) { r = Received{e->key.incarnation, std::move(d), ++next_receive_}; break; }
+        for (auto& r : received_) if (!r) { r = Received{e->key.incarnation, std::move(d), ++next_receive_}; ++received_admitted_; break; }
         return Status::ok;
     } catch (const std::bad_alloc&) { return Status::resource_exhausted; }
 }
@@ -224,7 +225,7 @@ PdpReceiveResult PdpTransport::receive(TransportHandle h, std::size_t capacity, 
     const auto size = (*front)->data.bytes.size();
     if (size == 0 && !empty) return {Status::empty_datagram, 0};
     if (capacity < size) return {Status::too_small, size};
-    out = std::move((*front)->data); front->reset(); return {Status::ok, size};
+    out = std::move((*front)->data); front->reset(); ++received_consumed_; return {Status::ok, size};
 }
 Status PdpTransport::advance_time(TransportTime now) noexcept {
     if (now < now_) return Status::invalid_argument;

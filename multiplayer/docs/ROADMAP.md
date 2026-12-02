@@ -1,5 +1,23 @@
 # Research roadmap
 
+**Final offline acceptance (December 2, 2026):** Stage 4C.3C is accepted offline after
+independent review with zero Critical, High, Medium or Low findings. Operator-executed normal,
+ASan/UBSan and TSan UDP loopback fixtures all passed after configuring the temporary loopback
+alias. Earlier pending-review and environmental-blocker statements below are historical.
+**Physical receive-only acceptance remains pending.** No bidirectional UDP activation is implied.
+
+
+## Stage 4C.3C.1B implementation checkpoint
+
+[Receive accounting and diagnostics](STAGE4C3C1B_RECEIVE_ACCOUNTING.md) are implemented on accepted
+1A commit `9e6169c3dc8479025646112c817c03519dc4b730`, pending independent **1C review**. Native
+ledger snapshots, closed-poll cardinality and L1 freshness are corrected; diagnostic posts fit
+the eight-field ceiling without implying cross-domain coherence. Full offline verification and
+authorized TCP loopback results are recorded there. UDP fixtures remain unverified because
+`127.0.0.2` cannot bind (errno 49); the hall fixture fails that prerequisite. No IPA or physical
+receive-only experiment occurred. Full Stage 4C.3C acceptance remains pending. Earlier
+deferred-work/current-checkpoint language below is historical and superseded by this notice.
+
 ## Stage 4C.3C.1A accepted checkpoint
 
 [Final independent acceptance](STAGE4C3C1A_UDP_LIFETIME_SYNC.md#final-independent-acceptance): synchronization accepted, M1 fully resolved and no

@@ -136,7 +136,13 @@ struct OwnerStats {
     std::uint64_t barrier_socket_calls{}, barrier_socket_discarded{}, barrier_staged_discarded{};
     StartFailure last_start_failure{};       // The most recent one.
 };
+struct ReceiveTransportAccounting {
+    std::uint64_t native_generation{};
+    std::uint64_t barrier_raw{}, barrier_staged{}, lobby_consumed{};
+    PdpSocketStats io{}; PdpBridgeStats bridge{}; PdpStats staging{};
+};
 struct OwnerView {
+    ReceiveTransportAccounting receive_accounting{};
     OwnerPhase phase{OwnerPhase::idle};
     std::uint64_t active_generation{};       // 0 when no session holds resources.
     std::uint64_t pending_generation{};      // 0 when no extracted join is waiting.
@@ -201,6 +207,9 @@ private:
     OutboundLobbyQueue* lobby_outbound_; InboundLobbyQueue* lobby_inbound_; LobbyTap* lobby_tap_;
     LobbyUdpMode lobby_mode_; PdpSocketSyscalls* udp_calls_;
     void process_lobby() noexcept;
+    ReceiveTransportAccounting receive_accounting() const noexcept;
+    ReceiveTransportAccounting retired_receive_accounting_{};
+    std::uint64_t session_barrier_raw_base_{}, session_barrier_staged_base_{}, session_lobby_base_{};
     void pump_receive(std::uint64_t now) noexcept;
     void fail_receive_transport() noexcept;
     bool close_udp_bridge(bool graceful) noexcept;

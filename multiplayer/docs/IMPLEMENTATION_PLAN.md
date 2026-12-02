@@ -1,5 +1,18 @@
 # Stage 3D implementation readiness and bounded next steps
 
+**Final offline acceptance (December 2, 2026):** Stage 4C.3C is accepted offline after
+independent review with zero Critical, High, Medium or Low findings. Operator-executed normal,
+ASan/UBSan and TSan UDP loopback fixtures all passed after configuring the temporary loopback
+alias. Earlier pending-review and environmental-blocker statements below are historical.
+**Physical receive-only acceptance remains pending.** No bidirectional UDP activation is implied.
+
+
+**Current native follow-up:** [1A synchronization is accepted](STAGE4C3C1A_UDP_LIFETIME_SYNC.md#final-independent-acceptance);
+[1B receive accounting and diagnostics](STAGE4C3C1B_RECEIVE_ACCOUNTING.md) are implemented and
+await independent 1C review. No further networking activation is authorized by these records.
+Unavailable UDP loopback coverage and physical receive-only validation remain outstanding;
+earlier implementation gates and deferred-work notices below preserve their historical scope.
+
 **Current checkpoint:** [Stage 4B.4.3 offline lobby schema research](STAGE4B_LOBBY_SCHEMAS.md) is complete for the three observed keys (0x6101, 0x6402, 0x6003); no schema was activated. [Stage 4B.4.2 actual receive-only capture](STAGE4B_PDP_EXPERIMENT.md#completed-stage-4b42-manual-capture) is externally VERIFIED: 16 complete current-member PSP lobby datagrams, 1880 bytes, zero rejections, confirmed TCP/UDP closure. Stage 4B.4.1 receive diagnostics passed the user's manual macOS run (15/15 CTest entries, real TCP and UDP loopback included). [Stage 4B.3](STAGE4B_PEER_EXPERIMENT.md#completed-external-stage-4b32-validation) control-plane discovery and departure remain VERIFIED. No outbound PDP, real PTP, translation delivery, native integration or gameplay is established. Earlier gates/results below describe their historical checkpoints.
 
 **Historical Stage 4B.3.1 checkpoint: diagnostic implementation and offline verification complete.** Stage 4B.2 actual control-plane validation remains complete; Stage 4B.3.2 shared-peer execution is CONDITIONALLY READY only with separate authorization, independently reconfirmed peer/group and verified isolation. No live shared-peer experiment has run. See the [peer experiment guide](STAGE4B_PEER_EXPERIMENT.md); earlier checkpoint statements and counts below are historical.

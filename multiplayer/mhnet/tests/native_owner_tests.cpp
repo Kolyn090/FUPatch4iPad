@@ -933,6 +933,46 @@ void lobby_receive_only() {
 }
 
 // Real owner -> bridge -> Session/PDP -> codec -> native queue regressions. No sockets.
+void reconciled_transport_domains() {
+    ScriptedUdp udp; LobbyRig r(LobbyUdpMode::receive_only, true, {}, &udp); r.join();
+    auto verify = [](const ReceiveTransportAccounting& a) {
+        return a.io.datagrams_received == a.bridge.received + a.barrier_raw &&
+            a.bridge.received == a.bridge.transport_accepted + a.bridge.rejected_source + a.bridge.rejected_endpoint + a.bridge.rejected_truncated + a.bridge.rejected_other &&
+            a.bridge.transport_accepted == a.staging.received_admitted &&
+            a.staging.received_admitted == a.staging.received_consumed + a.staging.received_discarded + a.staging.received &&
+            a.staging.received_consumed == a.bridge.gameplay_dropped + a.barrier_staged + a.lobby_consumed &&
+            a.lobby_consumed == a.bridge.lobby_translated + a.bridge.lobby_rejected;
+    };
+    auto p = psp_lobby_poll(); udp.inject(10000, remote(2).ipv4, 10000, p);
+    CHECK(r.adapter->udp_open() == 1); r.until([&] { return r.owner->view().udp_receive_ready; });
+    CHECK(verify(r.owner->view().receive_accounting));
+    udp.inject(10000, remote(2).ipv4, 10000, p);
+    udp.inject(10000, kStranger, 10000, p);
+    udp.inject(10000, remote(2).ipv4, 10000, TransportBytes{1,2});
+    udp.inject(20001, remote(2).ipv4, 20001, p);
+    r.owner->step(); CHECK(verify(r.owner->view().receive_accounting));
+    const auto active = r.owner->view().receive_accounting;
+    CHECK(active.barrier_raw == 1 && active.bridge.lobby_translated == 1 && active.bridge.lobby_rejected == 1);
+    CHECK(active.bridge.rejected_source == 1 && active.bridge.gameplay_dropped == 1);
+    cancel_wrapper(*r.adapter); r.idle();
+    const auto terminal = r.owner->view().receive_accounting;
+    CHECK(verify(terminal) && terminal.staging.received == 0 && terminal.io.live == 0);
+    CHECK(terminal.native_generation == active.native_generation);
+    // An immediate failure in a later resource-start attempt must not inherit the retired
+    // generation or its traffic/barrier totals. No UDP endpoint has opened in this attempt.
+    r.pro.connect_error = ECONNREFUSED; enter(*r.adapter);
+    const auto failed_generation = r.adapter->generation(); r.idle();
+    const auto failed = r.owner->view().receive_accounting;
+    CHECK(failed_generation != active.native_generation && failed.native_generation == failed_generation);
+    CHECK(verify(failed) && failed.io.datagrams_received == 0 && failed.io.live == 0);
+    CHECK(failed.barrier_raw == 0 && failed.barrier_staged == 0 && failed.lobby_consumed == 0);
+    CHECK(failed.bridge.received == 0 && failed.staging.received_admitted == 0);
+    r.pro.connect_error = EINPROGRESS; r.join(); r.owner->step();
+    const auto fresh = r.owner->view().receive_accounting;
+    CHECK(verify(fresh) && fresh.native_generation != failed_generation && fresh.io.datagrams_received == 0);
+    CHECK(udp.sent_remote.empty());
+}
+
 void receive_barrier_buffers_and_churn() {
     ScriptedUdp udp; OwnerOptions opts; opts.lobby_rx_per_step = 1;
     LobbyRig r(LobbyUdpMode::receive_only, true, opts, &udp); r.join();
@@ -952,8 +992,14 @@ void receive_barrier_buffers_and_churn() {
     r.owner->step(); udp.after_read = {};
     CHECK(r.owner->stats().lobby_rx_enqueued == 0 && r.owner->stats().lobby_rx_udp_closed == 1);
     CHECK(!r.owner->view().udp_receive_ready && r.in.stats().depth == 0);
+    const auto staged = r.owner->view().receive_accounting;
+    CHECK(staged.staging.received == 2 && staged.staging.received_admitted == 3 &&
+          staged.staging.received_consumed == 1 && staged.lobby_consumed == 1);
     r.until([&] { return r.owner->view().udp_receive_ready; });
     CHECK(r.owner->stats().barrier_staged_discarded == 2); // Actual leftover PDP records.
+    const auto purged = r.owner->view().receive_accounting;
+    CHECK(purged.staging.received == 0 && purged.staging.received_consumed == 3 &&
+          purged.barrier_staged == 2 && purged.staging.received_consumed == purged.lobby_consumed + purged.barrier_staged);
     // Several unseen transitions do not allow old readiness or kernel bytes to cross.
     CHECK(r.adapter->udp_close() == 0);
     udp.inject(10000, remote(2).ipv4, 10000, packet);
@@ -1412,6 +1458,7 @@ void suite() {
     lobby_dry_run_translation();
     lobby_routing_preflight();
     lobby_receive_only();
+    reconciled_transport_domains();
     receive_barrier_buffers_and_churn();
     receive_barrier_ack_and_limits();
     receive_barrier_control_and_shutdown();

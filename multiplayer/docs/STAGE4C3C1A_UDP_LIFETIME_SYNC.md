@@ -1,12 +1,22 @@
 # Stage 4C.3C.1A — UDP lifetime synchronization
 
+**Final offline acceptance (December 2, 2026):** Stage 4C.3C is accepted offline after
+independent review with zero Critical, High, Medium or Low findings. Operator-executed normal,
+ASan/UBSan and TSan UDP loopback fixtures all passed after configuring the temporary loopback
+alias. Earlier pending-review and environmental-blocker statements below are historical.
+**Physical receive-only acceptance remains pending.** No bidirectional UDP activation is implied.
+
+
 **Status:** Stage 4C.3C.1A synchronization independently accepted; M1 fully resolved; no remaining 1A blockers. Full Stage 4C.3C acceptance remains pending.
 Base: recovery checkpoint `21f74f1e72963a392435fb18754756168c449027`; accepted baseline: `c5baa5f`.
 This implements the approved bounded barrier/frozen-context design. No physical experiment,
 IPA, application UUID change, codec relaxation, wire change or outbound UDP activation occurred.
 The [original receive-only record](STAGE4C3C_RECEIVE_ONLY.md) preserves the recovery checkpoint,
 historical test results and six independent findings. Stage 4C.3C.1B accounting review and the
-final complete acceptance matrix remain pending.
+final complete acceptance matrix remain pending. **Current follow-up:** [Stage 1B accounting and
+diagnostic corrections](STAGE4C3C1B_RECEIVE_ACCOUNTING.md) are implemented, pending independent
+1C acceptance. The deferred-work notices and verification limitations below preserve the 1A
+checkpoint; the linked record supplies current results and the remaining UDP-loopback limitation.
 
 ## Lifetime and packet guarantee
 

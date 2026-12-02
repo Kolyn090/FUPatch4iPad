@@ -80,6 +80,7 @@ public:
     Status poll_events(std::size_t maximum, std::vector<SessionEvent>& out) noexcept;
     Status diagnostics(std::vector<SessionDiagnostic>& out) const noexcept;
     SessionHealth health() const noexcept;
+    PdpStats pdp_stats() const noexcept { return pdp_.stats(); } // Owner-only, no pumping or I/O.
     Status snapshot(SessionSnapshot& out) noexcept;
     Status transport_established(ProConnectionId& out) noexcept;
     Status login(ProOperationToken& out) noexcept;

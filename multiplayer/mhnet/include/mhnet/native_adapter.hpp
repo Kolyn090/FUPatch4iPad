@@ -104,7 +104,9 @@ struct PeerTicket {
 struct LedgerEntry { std::uint64_t generation{}; SlotState state{SlotState::free}; RoomSelection room{}; };
 
 class InboundLobbyQueue;
-struct NativeReceiveStats;
+class NativeReceiveStats;
+struct ReceiveLedgerSnapshot;
+struct ReceiveAdmissionSnapshot { std::uint64_t attempts{}, admitted{}, closed_pending{}, stale{}, full{}, invalid{}; };
 enum class InboundPush : std::uint8_t;
 // Native lifetime identity, deliberately distinct from the core membership generation.
 struct ReceiveToken {
@@ -172,6 +174,7 @@ public:
                         char* sender, unsigned short* port, NativeReceiveStats& stats);
     std::size_t flush_receive();
     std::uint64_t receive_flushed() const;
+    ReceiveLedgerSnapshot receive_ledger(const NativeReceiveStats& stats) const;
     int send_udp(std::size_t length);    // 4C.2.1: accepted and dropped (no UDP transport).
     int receive_udp() const;             // 4C.2.1: nothing to deliver (0 -> WOULD_BLOCK).
     // Unsupported gameplay TCP (never touch out-parameters).
@@ -250,6 +253,7 @@ private:
     std::uint32_t group_{};
     MatchingInfo roster_{};
     int udp_refs_{};
+    ReceiveAdmissionSnapshot receive_admission_{};
     InboundLobbyQueue* receive_queue_{};
     std::uint64_t udp_epoch_{}, receive_revision_{}, receive_flushed_{};
     bool receive_acknowledged_{}, receive_exhausted_{};

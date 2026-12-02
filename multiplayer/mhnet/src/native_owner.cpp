@@ -428,6 +428,7 @@ void BackendOwner::settle() noexcept {
         // Confirmed LOCAL close only (DISCONNECT already written for a joined session). This does not
         // independently confirm server-side membership removal, which PRO never acknowledges. A fresh ControlSocket is used
         // for the next generation, so nothing from this one can leak into it.
+        retired_receive_accounting_ = receive_accounting();
         const auto a = *active_; active_.reset();
         // Stage 4C.3C: the bridge may still be open (paths that close the control socket without
         // force_close, e.g. a server-side reset observed as closed). Close it now, before the
@@ -440,13 +441,14 @@ void BackendOwner::settle() noexcept {
             }
         }
         flush_lobby();
-        lobby_bridge_.reset(); lobby_io_.reset();
+        retired_receive_accounting_ = receive_accounting(); lobby_bridge_.reset(); lobby_io_.reset();
         retire_socket(); socket_.reset();
         if (udp_uncertain || uncertain_ == a.generation)
             deliver(ResultKind::lost, a.generation);
         else
             deliver(a.joined || a.leave_requested ? ResultKind::closed : ResultKind::failed, a.generation);
     } else if (phase == ControlSocketPhase::closure_uncertain) {
+        retired_receive_accounting_ = receive_accounting();
         const auto g = active_->generation; active_.reset();
         if (lobby_bridge_) {
             if (lobby_bridge_->state() == PdpBridgeState::closure_uncertain)
@@ -455,7 +457,7 @@ void BackendOwner::settle() noexcept {
                 uncertain_ = g;
         }
         flush_lobby();
-        lobby_bridge_.reset(); lobby_io_.reset();
+        retired_receive_accounting_ = receive_accounting(); lobby_bridge_.reset(); lobby_io_.reset();
         retire_socket(); ++stats_.uncertain_closes; uncertain_ = g;   // Socket retained, never reset.
         deliver(ResultKind::lost, g);
     }
@@ -484,6 +486,13 @@ void BackendOwner::start_pending(std::uint64_t) noexcept {
     so.source = TransportEndpoint{c.lan.local, 0}; so.interfaces = interfaces_;
     so.connect_timeout_ms = options_.connect_timeout_ms; so.work_per_step = options_.work_per_step;
     std::unique_ptr<ControlSocket> created;
+    // Accounting belongs to this resource-start attempt, including synchronous failures.
+    // Never label a fresh/failed attempt with the previous retired session's totals.
+    retired_receive_accounting_ = {};
+    retired_receive_accounting_.native_generation = p.generation;
+    session_barrier_raw_base_ = stats_.barrier_socket_discarded;
+    session_barrier_staged_base_ = stats_.barrier_staged_discarded;
+    session_lobby_base_ = stats_.lobby_rx_bridge;
     // Stage 4C.3C: in receive-only mode the owner owns the PDP data plane and passes it to the
     // ControlSocket as the explicit data io (replacing the fail-closed ClosedDataIo). The io
     // and bridge live for this generation only and are retired with the session.
@@ -535,9 +544,10 @@ void BackendOwner::start_pending(std::uint64_t) noexcept {
     { const StartFailure f = classify_start_failure(p.generation, s); note_start_failure(f.generation, f.operation, f.status, f.error); }
     if (socket_->view().phase == ControlSocketPhase::closure_uncertain) {
         retire_socket(); ++stats_.uncertain_closes; uncertain_ = p.generation;
-        lobby_bridge_.reset(); lobby_io_.reset();
+        retired_receive_accounting_ = receive_accounting(); lobby_bridge_.reset(); lobby_io_.reset();
         deliver(ResultKind::lost, p.generation); return;
     }
+    retired_receive_accounting_ = receive_accounting();
     retire_socket(); socket_.reset();                          // Descriptor (if any) confirmed closed.
     lobby_bridge_.reset(); lobby_io_.reset();
     deliver(ResultKind::failed, p.generation);
@@ -578,8 +588,16 @@ void BackendOwner::shutdown() noexcept {
     shut_down_ = true;
 }
 
+ReceiveTransportAccounting BackendOwner::receive_accounting() const noexcept {
+    if (!lobby_io_ || !lobby_bridge_ || !socket_ || !socket_->data_plane_session()) return retired_receive_accounting_;
+    return {active_ ? active_->generation : retired_receive_accounting_.native_generation,
+            stats_.barrier_socket_discarded - session_barrier_raw_base_,
+            stats_.barrier_staged_discarded - session_barrier_staged_base_,
+            stats_.lobby_rx_bridge - session_lobby_base_,
+            lobby_io_->stats(), lobby_bridge_->stats(), socket_->data_plane_session()->pdp_stats()};
+}
 OwnerView BackendOwner::view() const noexcept {
-    OwnerView v;
+    OwnerView v; v.receive_accounting = receive_accounting();
     v.phase = shut_down_ ? OwnerPhase::shut_down : blocked() ? OwnerPhase::blocked : !active_ ? OwnerPhase::idle :
               active_->leave_requested ? OwnerPhase::leaving : active_->joined ? OwnerPhase::joined :
               active_->join_issued ? OwnerPhase::joining : active_->login_issued ? OwnerPhase::logging_in : OwnerPhase::connecting;

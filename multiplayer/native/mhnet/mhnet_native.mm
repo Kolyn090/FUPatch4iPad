@@ -438,8 +438,21 @@ struct Monitor {
     long long refused_blocked = -1, refused_busy = -1, refused_create = -1, refused_start = -1;
     unsigned long long start_records = 0;
     long long graceful = -1, forced = -1, closes = -1, uncertain_closes = -1, terminal = -1, lost = -1, unknown = -1;
-    unsigned long long lobby_send_sig = ~0ull, lobby_owner_sig = ~0ull, lobby_receive_sig = ~0ull, barrier_sig = ~0ull;
+    std::array<long long, 9> lobby_send_state{};
+    std::array<long long, 8> lobby_owner_state{};
+    std::array<long long, 10> lobby_receive_state{};
+    bool lobby_send_recorded{}, lobby_owner_recorded{}, lobby_receive_recorded{};
+    std::array<unsigned long long, 12> barrier_state{}; bool barrier_recorded{};
 };
+// Compare exactly the emitted fields. This is change detection, not a transaction
+// across separately sampled operational metrics. Cache only after the existing rate gate.
+template <std::size_t N>
+bool lobby_changed(std::array<long long, N>& previous, bool& recorded, const Field (&fields)[N]) {
+    std::array<long long, N> current{};
+    for (std::size_t i = 0; i < N; ++i) current[i] = fields[i].value;
+    if ((recorded && current == previous) || !mhnet_probe::allow(cMonitorStats)) return false;
+    previous = current; recorded = true; return true;
+}
 std::mutex g_monitor_mutex;
 Monitor g_monitor;
 
@@ -524,47 +537,53 @@ void monitor() noexcept {
         const unsigned long long acc = h.accepted.load(), unm = h.unmatched.load(), mal = h.malformed.load();
         const unsigned long long typ = h.unsupported_type.load(), prt = h.unsupported_port.load(), dst = h.bad_destination.load();
         const unsigned long long ful = h.full.load(), clo = h.closed.load(), big = h.too_large.load();
-        const unsigned long long sig = acc + unm + mal + typ + prt + dst + ful + clo + big;
-        if (sig != m.lobby_send_sig && mhnet_probe::allow(cMonitorStats)) {
-            const Field f[] = {{"accepted", static_cast<long long>(acc)}, {"unmatched", static_cast<long long>(unm)},
+        const Field f[] = {{"accepted", static_cast<long long>(acc)}, {"unmatched", static_cast<long long>(unm)},
                                {"malformed", static_cast<long long>(mal)}, {"type", static_cast<long long>(typ)},
                                {"port", static_cast<long long>(prt)}, {"destination", static_cast<long long>(dst)},
                                {"full", static_cast<long long>(ful)}, {"closed", static_cast<long long>(clo)},
                                {"too_large", static_cast<long long>(big)}};
-            mhnet_probe::post("lobby.send", f, 9);
-            m.lobby_send_sig = sig;
+        if (lobby_changed(m.lobby_send_state, m.lobby_send_recorded, f)) {
+            mhnet_probe::post("lobby.send", f, 8); mhnet_probe::post("lobby.send.limit", f + 8, 1);
         }
         const OutboundLobbyStats q = r->lobby_out->stats();
-        const unsigned long long osig = s.lobby_dequeued + s.lobby_translated + s.lobby_rejected + s.lobby_stale_generation +
-                                        s.lobby_stale_peer + s.lobby_flushed + q.flushed;
-        if (osig != m.lobby_owner_sig && mhnet_probe::allow(cMonitorStats)) {
-            const Field f[] = {{"dequeued", static_cast<long long>(s.lobby_dequeued)}, {"translated", static_cast<long long>(s.lobby_translated)},
+        const Field owner_fields[] = {{"dequeued", static_cast<long long>(s.lobby_dequeued)}, {"translated", static_cast<long long>(s.lobby_translated)},
                                {"rejected", static_cast<long long>(s.lobby_rejected)}, {"stale_gen", static_cast<long long>(s.lobby_stale_generation)},
                                {"stale_peer", static_cast<long long>(s.lobby_stale_peer)}, {"flushed", static_cast<long long>(q.flushed)},
                                {"high_water", static_cast<long long>(q.high_water)},
                                {"data_plane", v.udp_data_plane ? 1 : 0}};
-            mhnet_probe::post("lobby.owner", f, 8);
-            m.lobby_owner_sig = osig;
+        if (lobby_changed(m.lobby_owner_state, m.lobby_owner_recorded, owner_fields)) {
+            mhnet_probe::post("lobby.owner", owner_fields, 8);
         }
     }
     // Stage 4C.3C receive-only (values only; change-only). Owner reception and native delivery.
     if (lobby_receive_mode(r)) {
-        const auto bsig = s.barrier_socket_calls + s.barrier_attempts + s.barrier_activated + s.barrier_failures;
-        if (bsig != m.barrier_sig && mhnet_probe::allow(cMonitorStats)) {
-            const Field f[] = {{"attempts", static_cast<long long>(s.barrier_attempts)},
-                {"activated", static_cast<long long>(s.barrier_activated)}, {"failed", static_cast<long long>(s.barrier_failures)},
-                {"restarts", static_cast<long long>(s.barrier_restarts)}, {"calls", static_cast<long long>(s.barrier_socket_calls)},
-                {"socket_discarded", static_cast<long long>(s.barrier_socket_discarded)},
+        const auto ledger = a.receive_ledger(r->lobby_rx);
+        // Operational owner metrics are sampled separately; native token/readiness/flushes
+        // come from one coherent ledger. Compare every emitted field, never a lossy sum.
+        const std::array<unsigned long long, 12> state{{s.barrier_attempts, s.barrier_activated,
+            s.barrier_failures, s.barrier_restarts, s.barrier_socket_calls, s.barrier_socket_discarded,
+            s.barrier_staged_discarded, ledger.lifetime_flushed, ledger.ready ? 1ULL : 0ULL,
+            ledger.token.generation, ledger.token.epoch, ledger.token.revision}};
+        if ((!m.barrier_recorded || state != m.barrier_state) && mhnet_probe::allow(cMonitorStats)) {
+            // Logger has an eight-key ceiling. Keep the coherent state together and emit
+            // separately sampled IO metrics in a second bounded record. Its repeated token is
+            // correlation metadata only: the two records are NOT one transaction across domains.
+            const Field f[] = {{"lifetime_flushed", static_cast<long long>(ledger.lifetime_flushed)},
+                {"ready", ledger.ready ? 1 : 0}, {"generation", static_cast<long long>(ledger.token.generation)},
+                {"epoch", static_cast<long long>(ledger.token.epoch)}, {"revision", static_cast<long long>(ledger.token.revision)},
+                {"attempts", static_cast<long long>(s.barrier_attempts)}, {"activated", static_cast<long long>(s.barrier_activated)},
+                {"failed", static_cast<long long>(s.barrier_failures)}};
+            const Field io[] = {{"restarts", static_cast<long long>(s.barrier_restarts)},
+                {"calls", static_cast<long long>(s.barrier_socket_calls)}, {"socket_discarded", static_cast<long long>(s.barrier_socket_discarded)},
                 {"staged_discarded", static_cast<long long>(s.barrier_staged_discarded)},
-                {"lifetime_flushed", static_cast<long long>(a.receive_flushed())}, {"ready", v.udp_receive_ready ? 1 : 0}};
-            mhnet_probe::post("lobby.barrier", f, 9); m.barrier_sig = bsig;
+                {"generation", static_cast<long long>(ledger.token.generation)}, {"epoch", static_cast<long long>(ledger.token.epoch)},
+                {"revision", static_cast<long long>(ledger.token.revision)}};
+            mhnet_probe::post("lobby.barrier", f, 8); mhnet_probe::post("lobby.barrier.io", io, 7);
+            m.barrier_state = state; m.barrier_recorded = true;
         }
-        const NativeReceiveSnapshot rx = r->lobby_rx.snapshot();
+        const NativeReceiveSnapshot rx = ledger.receive;
         const unsigned long long closed_flushed = r->lobby_rx_closed_flushed.load();
-        const unsigned long long rsig = rx.delivered + rx.truncated + rx.empty + rx.stale + rx.ref_zero_discard + closed_flushed +
-                                        s.lobby_rx_bridge + s.lobby_rx_enqueued + s.lobby_rx_rejected;
-        if (rsig != m.lobby_receive_sig && mhnet_probe::allow(cMonitorStats)) {
-            const Field f[] = {{"delivered", static_cast<long long>(rx.delivered)}, {"truncated", static_cast<long long>(rx.truncated)},
+        const Field f[] = {{"delivered", static_cast<long long>(rx.delivered)}, {"truncated", static_cast<long long>(rx.truncated)},
                                {"empty", static_cast<long long>(rx.empty)}, {"stale", static_cast<long long>(rx.stale)},
                                {"ref_zero", static_cast<long long>(rx.ref_zero_discard)},
                                {"closed_flushed", static_cast<long long>(closed_flushed)},
@@ -572,8 +591,8 @@ void monitor() noexcept {
                                {"rx_enqueued", static_cast<long long>(s.lobby_rx_enqueued)},
                                {"rx_rejected", static_cast<long long>(s.lobby_rx_rejected)},
                                {"bridge_open", v.udp_bridge_open ? 1 : 0}};
-            mhnet_probe::post("lobby.receive", f, 10);
-            m.lobby_receive_sig = rsig;
+        if (lobby_changed(m.lobby_receive_state, m.lobby_receive_recorded, f)) {
+            mhnet_probe::post("lobby.receive", f, 8); mhnet_probe::post("lobby.receive.owner", f + 8, 2);
         }
     }
 }
@@ -1292,9 +1311,9 @@ MHNetNativeLobbyTestView mhnet_native_test_lobby() {
     v.too_large = h.too_large;
     v.capture_records = r->lobby_tap.capture.records; v.capture_bytes = r->lobby_tap.capture.written;
     v.capture_dropped = r->lobby_tap.capture.dropped;
-    // Stage 4C.3C receive-only counters. The Runtime pointer is stable (never destroyed), so
-    // reading them without a lock is safe for an idle owner; tests step or stop it first.
-    const NativeReceiveSnapshot rx = r->lobby_rx.snapshot();
+    // Stage 4C.3C receive-only counters. Native delivery uses the coherent Adapter ledger;
+    // the remaining owner/tap test observations require an idle owner (stepped or stopped).
+    const NativeReceiveSnapshot rx = r->adapter.receive_ledger(r->lobby_rx).receive;
     v.rx_delivered = rx.delivered; v.rx_truncated = rx.truncated; v.rx_empty = rx.empty; v.rx_stale = rx.stale;
     v.rx_ref_zero = rx.ref_zero_discard; v.rx_closed_flushed = r->lobby_rx_closed_flushed.load();
     if (OwnerThread* o = r->owner.load()) {

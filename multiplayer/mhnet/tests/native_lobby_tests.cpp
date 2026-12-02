@@ -12,8 +12,15 @@
 #include <memory>
 #include <string>
 #include <thread>
+#include <future>
 #include <vector>
 
+namespace mhnet::native {
+struct NativeReceiveStatsTestAccess {
+    static std::mutex& mutex(NativeReceiveStats& s) { return s.mutex_; }
+    static NativeReceiveSnapshot& values(NativeReceiveStats& s) { return s.values_; }
+};
+}
 using namespace mhnet;
 using namespace mhnet::native;
 namespace {
@@ -395,7 +402,91 @@ void concurrent_producers_consumer_and_close() {
     CHECK(s.popped == delivered && s.pushed == s.popped + s.evicted_normal + s.depth);
 }
 
+void controlled_counter_transaction() {
+    NativeReceiveStats stats;
+    std::unique_lock<std::mutex> writer(NativeReceiveStatsTestAccess::mutex(stats));
+    NativeReceiveStatsTestAccess::values(stats).truncated = 1; // Pause between the two related updates.
+    std::promise<void> started; auto begun = started.get_future();
+    auto reader = std::async(std::launch::async, [&] { started.set_value(); return stats.snapshot(); });
+    begun.wait();
+    CHECK(reader.wait_for(std::chrono::milliseconds(20)) == std::future_status::timeout);
+    NativeReceiveStatsTestAccess::values(stats).delivered = 1;
+    writer.unlock();
+    const auto snapshot = reader.get(); CHECK(snapshot.truncated == 1 && snapshot.delivered == 1);
+}
+
+void coherent_receive_ledger() {
+    Matched m({kPeerA}); InboundLobbyQueue q(2); m.a->configure_receive(q);
+    NativeReceiveStats stats; char sender[16]; unsigned short port{}; std::uint8_t buffer[8];
+    CHECK(m.a->udp_open() == 1);
+    CHECK(deliver_native_receive(q, *m.a, buffer, 8, sender, &port, stats) == 0);
+    CHECK(m.a->receive_ledger(stats).receive.pending == 1);
+    ReceiveContext c; CHECK(m.a->receive_request(c) && m.a->acknowledge_receive(c));
+    auto data = bytes(40, 1);
+    for (int i = 0; i < 3; ++i)
+        CHECK(m.a->admit_receive(c, c.peers[0], kLobbyPort, false, data.data(), data.size()) ==
+              (i == 2 ? InboundPush::evicted_oldest_normal : InboundPush::ok));
+    auto check = [](const ReceiveLedgerSnapshot& l) {
+        return l.queue.pushed == l.queue.depth + l.queue.evicted_normal + l.queue.flushed + l.queue.popped &&
+            l.queue.popped == l.receive.delivered + l.receive.stale + l.receive.ref_zero_discard &&
+            l.receive.truncated <= l.receive.delivered &&
+            l.admission.attempts == l.admission.admitted + l.admission.closed_pending + l.admission.stale + l.admission.full + l.admission.invalid &&
+            l.receive.stale == l.receive.stale_generation + l.receive.stale_incarnation + l.receive.stale_lifetime;
+    };
+    CHECK(check(m.a->receive_ledger(stats)));
+    CHECK(deliver_native_receive(q, *m.a, buffer, 8, sender, &port, stats) == 8);
+    auto l = m.a->receive_ledger(stats); CHECK(check(l) && l.receive.truncated == 1 && l.receive.delivered == 1 && l.queue.depth == 1);
+    CHECK(deliver_native_receive(q, *m.a, nullptr, 8, sender, &port, stats) == 0);
+    CHECK(m.a->receive_ledger(stats).queue.depth == 1);
+    const auto close = m.a->close_udp_transaction(); CHECK(close.flushed == 1 && close.references == 0);
+    CHECK(check(m.a->receive_ledger(stats)) && m.a->receive_ledger(stats).queue.depth == 0);
+    std::atomic<bool> done{false}; std::atomic<bool> bad{false};
+    std::thread producer([&] {
+        for (int i = 0; i < 500; ++i) {
+            m.a->udp_open(); ReceiveContext current;
+            if (m.a->receive_request(current) && m.a->acknowledge_receive(current)) {
+                for (int n = 0; n < 3; ++n) {
+                    const auto admitted = m.a->admit_receive(current, current.peers[0], kLobbyPort, false, data.data(), data.size());
+                    if (admitted != (n == 2 ? InboundPush::evicted_oldest_normal : InboundPush::ok)) bad = true;
+                }
+            }
+            (void)m.a->deliver_receive(q, buffer, 8, sender, &port, stats);
+            if (m.a->close_udp_transaction().flushed != 1) bad = true;
+        }
+        done = true;
+    });
+    do { if (!check(m.a->receive_ledger(stats))) bad = true; } while (!done.load());
+    producer.join(); CHECK(!bad && check(m.a->receive_ledger(stats)));
+    const auto complete = m.a->receive_ledger(stats);
+    CHECK(complete.queue.evicted_normal == 501 && complete.receive.delivered == 501 && complete.lifetime_flushed == 501);
+    // Partition actual Adapter refusal paths, not only successful queue operations.
+    CHECK(m.a->admit_receive(c, c.peers[0], kLobbyPort, false, data.data(), data.size()) == InboundPush::udp_closed_epoch);
+    CHECK(m.a->udp_open() == 1); ReceiveContext current;
+    CHECK(m.a->receive_request(current) && m.a->acknowledge_receive(current));
+    CHECK(m.a->admit_receive(c, c.peers[0], kLobbyPort, false, data.data(), data.size()) == InboundPush::udp_closed_epoch);
+    auto oversized = bytes(kLobbyEntryBytes + 1, 0);
+    CHECK(m.a->admit_receive(current, current.peers[0], kLobbyPort, false, oversized.data(), oversized.size()) == InboundPush::too_large);
+    for (int i = 0; i < 2; ++i)
+        CHECK(m.a->admit_receive(current, current.peers[0], kLobbyPort, true, data.data(), data.size()) == InboundPush::ok);
+    CHECK(m.a->admit_receive(current, current.peers[0], kLobbyPort, true, data.data(), data.size()) == InboundPush::dropped_full_critical);
+    const auto refused = m.a->receive_ledger(stats);
+    CHECK(check(refused) && refused.admission.closed_pending == 1 && refused.admission.stale == 1 &&
+          refused.admission.full == 1 && refused.admission.invalid == 1);
+    CHECK(m.a->close_udp_transaction().flushed == 2 && check(m.a->receive_ledger(stats)));
+    // Standalone legacy residual queue: at most one entry per closed poll. The configured
+    // final-close flush above remains mandatory and was not weakened to create these entries.
+    Matched legacy({kPeerA}); InboundLobbyQueue residual(2); PeerTicket ticket; CHECK(legacy.a->resolve_peer(kPeerA, ticket));
+    CHECK(residual.push(ticket, kLobbyPort, false, data.data(), data.size()) == InboundPush::ok);
+    CHECK(residual.push(ticket, kLobbyPort, false, data.data(), data.size()) == InboundPush::ok);
+    NativeReceiveStats residual_stats;
+    CHECK(deliver_native_receive(residual, *legacy.a, buffer, 8, sender, &port, residual_stats) == 0 && residual.stats().depth == 1);
+    CHECK(deliver_native_receive(residual, *legacy.a, buffer, 8, sender, &port, residual_stats) == 0 && residual.stats().depth == 0);
+    CHECK(residual_stats.snapshot().ref_zero_discard == 2);
+}
+
 void suite() {
+    controlled_counter_transaction();
+    coherent_receive_ledger();
     outbound_queue();
     inbound_queue_overflow_policy();
     tickets_and_incarnations();

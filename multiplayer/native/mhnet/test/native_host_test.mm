@@ -1036,6 +1036,80 @@ static void test_lobby_receive_transport_failure(GameCenterSupport* g) {
     }
 }
 
+static void test_barrier_close_diagnostic(GameCenterSupport* g) {
+    // Fresh normal-limit logger: prior suites may have consumed this channel's token bucket.
+    // Isolate the diagnostic fixture rather than bypass production rate limiting.
+    mhnet_probe::shutdown();
+    const auto directory = g_dir + "/ledger-diagnostic-log";
+    CHECK(::mkdir(directory.c_str(), 0700) == 0);
+    CHECK(mhnet_native_test_open_log(directory.c_str()));
+    FakePro pro; pro.members = {remote()}; FakeUdp udp;
+    reset_lobby(pro, write_config("ledger-diagnostic.json", config_with("\"lobby_udp\": \"receive_only\"").c_str()),
+                {}, 0, nullptr, LobbyUdpMode::receive_only, &udp);
+    [g authenticatePlayer]; enter(g); CHECK(poll_first(g, kFlagSuccess) == kFlagSuccess);
+    auto* o = mhnet_native_test_owner(); auto* a = mhnet_native_test_adapter();
+    CHECK([g UdpOpen] == 1);
+    CHECK(wait_for([&] { ReceiveContext c; return a->receive_request(c) && a->receive_ready(c); }));
+    udp.inject(10000, remote().ipv4, 10000, psp_lobby_record(0x6003));
+    CHECK(wait_for([&] { return o->stats().lobby_rx_enqueued == 1; }));
+    mhnet_native_test_monitor(); mhnet_probe::flush();
+    const auto before = o->stats(); const auto path = mhnet_probe::log_path();
+    const auto old_log = read_file(path);
+    [g UdpClose:0];
+    mhnet_native_test_monitor(); mhnet_probe::flush();
+    const auto after = o->stats(); const auto appended = read_file(path).substr(old_log.size());
+    CHECK(before.barrier_attempts == after.barrier_attempts && before.barrier_activated == after.barrier_activated &&
+          before.barrier_failures == after.barrier_failures && before.barrier_socket_calls == after.barrier_socket_calls);
+    CHECK(appended.find("lobby.barrier") != std::string::npos);
+    CHECK(appended.find("lifetime_flushed=1 ready=0 generation=") != std::string::npos);
+    CHECK(appended.find(" epoch=") != std::string::npos && appended.find(" revision=") != std::string::npos);
+    // Every post fits the logger's eight-field limit; do not rely on silent truncation.
+    // The repeated token correlates records, but does not make owner metrics transactional
+    // with Adapter state or make the two independently posted records an atomic pair.
+    for (const auto& record : {std::make_pair(" lobby.barrier ", 8), std::make_pair(" lobby.barrier.io ", 7)}) {
+        const auto at = appended.find(record.first); CHECK(at != std::string::npos);
+        if (at == std::string::npos) continue;
+        const auto line = appended.substr(at, appended.find('\n', at) - at);
+        CHECK(std::count(line.begin(), line.end(), '=') == record.second);
+        CHECK(line.find("generation=") != std::string::npos && line.find("epoch=") != std::string::npos && line.find("revision=") != std::string::npos);
+    }
+    const auto length = read_file(path).size(); mhnet_native_test_monitor(); mhnet_probe::flush();
+    CHECK(read_file(path).substr(length).find("lobby.barrier") == std::string::npos);
+    // Real hooks + threaded owner: consume inbound and complete outbound translation,
+    // leaving both queues empty before terminal retirement.
+    CHECK([g UdpOpen] == 1);
+    CHECK(wait_for([&] { ReceiveContext c; return a->receive_request(c) && a->receive_ready(c); }));
+    udp.inject(10000, remote().ipv4, 10000, psp_lobby_record(0x6003));
+    CHECK(wait_for([&] { return o->stats().lobby_rx_enqueued == 2; }));
+    char buffer[128], sender[16]; unsigned short port{};
+    CHECK([g receiveUDP:buffer maxLength:128 sender:sender recvPort:&port] == 34);
+    const auto all = lobby_record(0x6003, 2, broadcast_alias().c_str());
+    CHECK([g sendUDPALL:envelope(all)] == 0);
+    CHECK(wait_for([&] { return o->stats().lobby_translated == 1; }));
+    mhnet_native_test_monitor(); mhnet_probe::flush();
+    const auto terminal_start = read_file(path).size(); const auto prior = o->stats();
+    CHECK(o->stop() == Status::ok); // Real owner terminal shutdown, no queued packets to flush.
+    mhnet_native_test_monitor(); mhnet_probe::flush();
+    const auto terminal_log = read_file(path).substr(terminal_start); const auto settled = o->stats();
+    CHECK(prior.lobby_dequeued == settled.lobby_dequeued && prior.lobby_translated == settled.lobby_translated &&
+          prior.lobby_rejected == settled.lobby_rejected && prior.lobby_flushed == settled.lobby_flushed &&
+          prior.lobby_rx_bridge == settled.lobby_rx_bridge && prior.lobby_rx_enqueued == settled.lobby_rx_enqueued &&
+          prior.lobby_rx_rejected == settled.lobby_rx_rejected);
+    CHECK(terminal_log.find("lobby.receive.owner rx_rejected=0 bridge_open=0") != std::string::npos);
+    CHECK(terminal_log.find("high_water=1 data_plane=0") != std::string::npos);
+    auto* out = mhnet_native_test_lobby().outbound;
+    CHECK(out->stats().depth == 0 && mhnet_native_test_lobby().inbound->stats().depth == 0);
+    // Stopped owner leaves the queue open. Isolate high_water alone using real queue
+    // operations; pushed/popped are not displayed by lobby.owner. No socket work occurs.
+    const auto high_start = read_file(path).size(); const std::uint8_t byte = 1;
+    CHECK(out->push(PeerTicket{}, &byte, 1, 0) == OutboundLobbyQueue::Push::ok);
+    CHECK(out->push(PeerTicket{}, &byte, 1, 0) == OutboundLobbyQueue::Push::ok);
+    auto entry = std::make_unique<OutboundLobbyEntry>(); CHECK(out->pop(*entry) && out->pop(*entry));
+    mhnet_native_test_monitor(); mhnet_probe::flush();
+    CHECK(read_file(path).substr(high_start).find("high_water=2 data_plane=0") != std::string::npos);
+    CHECK(out->stats().depth == 0); mhnet_native_shutdown();
+}
+
 static void test_lobby_modes(GameCenterSupport* g) {
     const auto rec = lobby_record(0x6003, 2, "024d48000002\0\0\0\0");
     // Absent field (4C.2 config), disabled, and the valid-but-unauthorized bidirectional mode:
@@ -1610,6 +1684,7 @@ int main() {
         test_lobby_receive(g);
         test_lobby_receive_bind_failure(g);
         test_lobby_receive_transport_failure(g);
+        test_barrier_close_diagnostic(g);
         test_lobby_modes(g);
         test_lobby_dry_run(g, mhnet_probe::log_path());
         test_lobby_capture(g);
