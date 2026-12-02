@@ -1,4 +1,6 @@
 #include "mhnet/native_adapter.hpp"
+#include "mhnet/native_lobby.hpp"
+#include <limits>
 
 #include <algorithm>
 #include <cstring>
@@ -106,6 +108,9 @@ bool Adapter::broadcast_ticket(PeerTicket& out) const {
 }
 bool Adapter::ticket_valid(const PeerTicket& t) const {
     std::lock_guard<std::mutex> l(state_mutex_);
+    return ticket_valid_locked(t);
+}
+bool Adapter::ticket_valid_locked(const PeerTicket& t) const {
     if (mode() != BackendMode::mhnet || attempt_ != AttemptState::matched || t.generation != generation_) return false;
     if (t.broadcast) return true;
     for (std::size_t i = 0; i < backend_peer_count_; ++i)
@@ -140,6 +145,7 @@ void Adapter::detach_backend() { std::lock_guard<std::mutex> l(state_mutex_); ba
 void Adapter::disable_backend() {
     std::lock_guard<std::mutex> l(state_mutex_);
     backend_disabled_ = true;
+    invalidate_receive_locked();
     if (attempt_ == AttemptState::pending || attempt_ == AttemptState::joined_waiting) {
         retire_locked(generation_);                         // Queued: withdrawn; taken: leave stays owed.
         attempt_ = AttemptState::failed; first_flag_ = kFlagFailure; clear_roster_locked();
@@ -149,6 +155,7 @@ bool Adapter::backend_disabled() const { std::lock_guard<std::mutex> l(state_mut
 bool Adapter::backend_attached() const { std::lock_guard<std::mutex> l(state_mutex_); return backend_attached_; }
 
 void Adapter::clear_roster_locked() {
+    invalidate_receive_locked();
     std::memset(&roster_, 0, sizeof(roster_));       // Alias and remotes cleared; count 0.
     session_active_ = false;
     backend_peers_ = {}; backend_peer_count_ = 0;    // Every incarnation ends with the session.
@@ -279,11 +286,102 @@ void Adapter::delete_all_player_person() {
 }
 
 // ---------------------------------------------------------------- transport stubs
-int Adapter::udp_open() { std::lock_guard<std::mutex> l(state_mutex_); return ++udp_refs_; }
-int Adapter::udp_close() {
+void Adapter::advance_udp_epoch_locked() {
+    if (udp_epoch_ == std::numeric_limits<std::uint64_t>::max()) receive_exhausted_ = true;
+    else ++udp_epoch_;
+    invalidate_receive_locked();
+}
+void Adapter::invalidate_receive_locked() {
+    receive_acknowledged_ = false;
+    if (receive_revision_ == std::numeric_limits<std::uint64_t>::max()) receive_exhausted_ = true;
+    else ++receive_revision_;
+    if (receive_queue_) receive_flushed_ += receive_queue_->flush();
+}
+void Adapter::configure_receive(InboundLobbyQueue& queue) {
     std::lock_guard<std::mutex> l(state_mutex_);
-    if (--udp_refs_ <= 0) udp_refs_ = 0;             // CONFIRMED refcount semantics (0x1004558AC).
+    receive_queue_ = &queue;
+    invalidate_receive_locked();
+}
+int Adapter::udp_open() {
+    std::lock_guard<std::mutex> l(state_mutex_);
+    if (udp_refs_ == std::numeric_limits<int>::max()) { receive_exhausted_ = true; return udp_refs_; }
+    if (udp_refs_++ == 0) advance_udp_epoch_locked();
     return udp_refs_;
+}
+UdpCloseResult Adapter::close_udp_transaction() {
+    std::lock_guard<std::mutex> l(state_mutex_);
+    const auto before = receive_flushed_;
+    if (udp_refs_ > 0 && --udp_refs_ == 0) advance_udp_epoch_locked();
+    return {udp_refs_, static_cast<std::size_t>(receive_flushed_ - before)};
+}
+int Adapter::udp_close() { return close_udp_transaction().references; }
+ReceiveToken Adapter::receive_token_locked() const { return {generation_, udp_epoch_, receive_revision_}; }
+bool Adapter::receive_eligible_locked() const {
+    return receive_queue_ && !receive_exhausted_ && !backend_disabled_ && mode() == BackendMode::mhnet &&
+           attempt_ == AttemptState::matched && udp_refs_ > 0;
+}
+bool Adapter::receive_request(ReceiveContext& out) const {
+    std::lock_guard<std::mutex> l(state_mutex_);
+    if (!receive_eligible_locked()) return false;
+    out = {}; out.token = receive_token_locked(); out.count = backend_peer_count_;
+    for (std::size_t i = 0; i < out.count; ++i)
+        out.peers[i] = PeerTicket{generation_, backend_peers_[i].incarnation, backend_peers_[i].mac, false};
+    return true;
+}
+bool Adapter::acknowledge_receive(const ReceiveContext& c) {
+    std::lock_guard<std::mutex> l(state_mutex_);
+    if (!receive_eligible_locked() || !same_receive_token(c.token, receive_token_locked())) return false;
+    receive_acknowledged_ = true; return true;
+}
+bool Adapter::receive_ready(const ReceiveContext& c) const {
+    std::lock_guard<std::mutex> l(state_mutex_);
+    return receive_eligible_locked() && receive_acknowledged_ && same_receive_token(c.token, receive_token_locked());
+}
+InboundPush Adapter::admit_receive(const ReceiveContext& c, const PeerTicket& source, std::uint16_t port,
+                                 bool critical, const std::uint8_t* bytes, std::size_t size) {
+    std::lock_guard<std::mutex> l(state_mutex_);
+    if (!receive_eligible_locked() || !receive_acknowledged_ ||
+        !same_receive_token(c.token, receive_token_locked()) || !ticket_valid_locked(source)) return InboundPush::udp_closed_epoch;
+    // Verify the ORIGINAL incarnation in the frozen context, never re-resolve a retained MAC.
+    bool found = false;
+    for (std::size_t i = 0; i < c.count && i < c.peers.size(); ++i)
+        if (c.peers[i].mac == source.mac && c.peers[i].generation == source.generation &&
+            c.peers[i].incarnation == source.incarnation && !source.broadcast) found = true;
+    if (!found) return InboundPush::udp_closed_epoch;
+    return receive_queue_->push(source, port, critical, bytes, size, c.token);
+}
+std::size_t Adapter::flush_receive() {
+    std::lock_guard<std::mutex> l(state_mutex_);
+    receive_acknowledged_ = false;
+    const auto n = receive_queue_ ? receive_queue_->flush() : 0;
+    receive_flushed_ += n; return n;
+}
+std::uint64_t Adapter::receive_flushed() const { std::lock_guard<std::mutex> l(state_mutex_); return receive_flushed_; }
+int Adapter::deliver_receive(InboundLobbyQueue& queue, void* buffer, int max_length, char* sender,
+                             unsigned short* port, NativeReceiveStats& stats) {
+    std::lock_guard<std::mutex> l(state_mutex_);
+    if (!buffer || !sender || !port || max_length <= 0) { ++stats.invalid_arguments; return 0; }
+    // State -> queue; the queue never calls back. Retain state through the bounded caller copy,
+    // so final close either follows this delivery or prevents it completely.
+    static thread_local InboundLobbyEntry entry;
+    const bool gated = receive_queue_ != nullptr;
+    if (gated && (&queue != receive_queue_ || !receive_eligible_locked() || !receive_acknowledged_)) {
+        ++stats.empty; return 0;
+    }
+    for (std::size_t i = 0; i < queue.capacity(); ++i) {
+        if (!queue.pop(entry)) { ++stats.empty; return 0; }
+        if (udp_refs_ == 0) { ++stats.ref_zero_discard; return 0; }
+        if (!ticket_valid_locked(entry.source) || (gated && !same_receive_token(entry.context, receive_token_locked()))) {
+            ++stats.stale; continue;
+        }
+        NativePeerAlias alias{};
+        if (encode_unicast(entry.source.mac, alias) != Status::ok) { ++stats.stale; continue; }
+        const auto n = std::min(entry.size, static_cast<std::size_t>(max_length));
+        if (entry.size > n) ++stats.truncated;
+        std::memcpy(buffer, entry.bytes.data(), n); std::memcpy(sender, alias.data(), alias.size()); *port = entry.port;
+        ++stats.delivered; return static_cast<int>(n);
+    }
+    return 0;
 }
 int Adapter::send_udp(std::size_t) { std::lock_guard<std::mutex> l(state_mutex_); ++stats_.udp_dropped; return 0; }
 int Adapter::receive_udp() const { return 0; }
@@ -319,6 +417,10 @@ bool Adapter::publish_locked(const BackendResult& r) {
             if (backend_peers_[j].mac == r.remotes[i]) peers[i].incarnation = backend_peers_[j].incarnation;
         if (!peers[i].incarnation) peers[i].incarnation = ++next_incarnation_;
     }
+    bool changed = r.remote_count != backend_peer_count_;
+    for (std::size_t i = 0; i < r.remote_count; ++i)
+        if (peers[i].mac != backend_peers_[i].mac || peers[i].incarnation != backend_peers_[i].incarnation) changed = true;
+    if (changed) invalidate_receive_locked();
     backend_peers_ = peers; backend_peer_count_ = r.remote_count;
     roster_ = next; session_active_ = true; return true;
 }

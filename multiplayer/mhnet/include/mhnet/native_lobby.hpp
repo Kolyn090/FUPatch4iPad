@@ -4,7 +4,7 @@
 //   * OutboundLobbyQueue: native game datagrams (envelope already stripped, payload copied by the
 //     hook) waiting for owner-thread translation (4C.3B: dry run only) or, later, transmission.
 //   * InboundLobbyQueue: translated PSP datagrams waiting for the game's receiveUDP (not produced
-//     in 4C.3B; the queue and the native receive semantics exist and are tested offline).
+//     in 4C.3B; 4C.3C.1A admits only an owner-acknowledged receive context).
 // Every entry carries a PeerTicket (session generation + peer incarnation) that is revalidated
 // against the Adapter by the consumer. Queue locks are leaf locks: no other lock, Objective-C call
 // or socket operation ever runs while one is held. No allocation after construction.
@@ -57,6 +57,7 @@ private:
 
 struct InboundLobbyEntry {
     PeerTicket source{};
+    ReceiveToken context{};
     std::uint16_t port{kLobbyPort};
     bool critical{};                    // Announcement/departure family: protected from eviction.
     std::size_t size{};
@@ -80,21 +81,17 @@ struct NativeReceiveStats {
 // queue dropped the oldest of 64 entries). If every queued entry is critical, the incoming
 // datagram is dropped instead (counted), so a queued announcement or departure is never evicted
 // by later traffic.
+enum class InboundPush : std::uint8_t { ok, evicted_oldest_normal, dropped_full_critical, too_large, closed, udp_closed_epoch };
 class InboundLobbyQueue {
 public:
-    enum class Push : std::uint8_t { ok, evicted_oldest_normal, dropped_full_critical, too_large, closed, udp_closed_epoch };
+    using Push = InboundPush;
     explicit InboundLobbyQueue(std::size_t capacity = 64);
     InboundLobbyQueue(const InboundLobbyQueue&) = delete; InboundLobbyQueue& operator=(const InboundLobbyQueue&) = delete;
-    Push push(const PeerTicket& source, std::uint16_t port, bool critical, const std::uint8_t* data, std::size_t size) noexcept;
+    Push push(const PeerTicket& source, std::uint16_t port, bool critical, const std::uint8_t* data, std::size_t size,
+              ReceiveToken context = {}) noexcept;
     bool pop(InboundLobbyEntry& out) noexcept;
     std::size_t flush() noexcept;
     void close() noexcept;
-    int udp_open(Adapter& adapter) noexcept;
-    int udp_close(Adapter& adapter) noexcept;
-    Push push_if_udp_open(Adapter& adapter, const PeerTicket& source, std::uint16_t port, bool critical,
-                          const std::uint8_t* data, std::size_t size) noexcept;
-    int deliver(Adapter& adapter, void* buffer, int max_length,
-                char* sender16, unsigned short* port, NativeReceiveStats& stats) noexcept;
     std::size_t capacity() const noexcept { return slots_.size(); }
     InboundLobbyStats stats() const noexcept;
 private:
@@ -102,7 +99,6 @@ private:
     std::vector<InboundLobbyEntry> slots_;      // Ring of `count_` entries from `head_`.
     std::size_t head_{}, count_{};
     bool closed_{};
-    std::uint64_t udp_epoch_{};
     InboundLobbyStats stats_{};
 };
 

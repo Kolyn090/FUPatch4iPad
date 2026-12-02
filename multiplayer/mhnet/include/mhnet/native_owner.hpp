@@ -132,6 +132,8 @@ struct OwnerStats {
     std::uint64_t lobby_rx_queue_full{}, lobby_rx_rejected{}, lobby_in_flushed{};
     std::uint64_t udp_opens{}, udp_open_failures{}, udp_graceful_closes{}, udp_forced_closes{};
     std::uint64_t udp_uncertain_closes{};
+    std::uint64_t barrier_attempts{}, barrier_activated{}, barrier_failures{}, barrier_restarts{};
+    std::uint64_t barrier_socket_calls{}, barrier_socket_discarded{}, barrier_staged_discarded{};
     StartFailure last_start_failure{};       // The most recent one.
 };
 struct OwnerView {
@@ -145,6 +147,8 @@ struct OwnerView {
     bool lobby_dry_run{};                    // The active session translates outbound lobby datagrams.
     bool udp_data_plane{};                   // A PDP data plane exists (receive-only in 4C.3C).
     bool udp_bridge_open{};                  // Stage 4C.3C: the receive bridge is bound in the active generation.
+    bool udp_receive_ready{};
+    ReceiveToken udp_receive_token{};         // Readiness is meaningful only for this exact published context.
     ControlSocketView socket{};              // Current (or retained uncertain) ControlSocket.
     SessionHealth health{};
 };
@@ -197,13 +201,19 @@ private:
     OutboundLobbyQueue* lobby_outbound_; InboundLobbyQueue* lobby_inbound_; LobbyTap* lobby_tap_;
     LobbyUdpMode lobby_mode_; PdpSocketSyscalls* udp_calls_;
     void process_lobby() noexcept;
-    void pump_receive() noexcept;
+    void pump_receive(std::uint64_t now) noexcept;
+    void fail_receive_transport() noexcept;
     bool close_udp_bridge(bool graceful) noexcept;
     void flush_lobby() noexcept;
     OwnerOptions options_;
     std::unique_ptr<ControlSocket> socket_;
     std::unique_ptr<PdpSocketIo> lobby_io_;        // Stage 4C.3C data plane (owner-owned).
     std::unique_ptr<PdpBridge> lobby_bridge_;     // Receive-only bridge; transmit disabled.
+    ReceiveContext receive_context_{};
+    bool receive_context_present_{}, barrier_active_{};
+    std::uint64_t barrier_started_{};
+    std::size_t barrier_remaining_{256};
+    PdpReceiveBarrier barrier_{};
     std::optional<Pending> pending_;
     std::optional<Active> active_;
     std::uint64_t uncertain_{};             // Generation whose closure is uncertain (sticky).

@@ -95,6 +95,14 @@ struct PdpBridgeStats {
 // close was ambiguous; never retried and the bridge refuses to reopen (fail-closed reuse).
 enum class PdpBridgeState : std::uint8_t { closed, open, degraded, closure_uncertain };
 
+// Explicit opt-in discard barrier. Normal Stage 4B pump behavior is unchanged. Progress may
+// only be reused for one owner's immutable activation request; a changed request resets it.
+struct PdpReceiveBarrier {
+    bool staging_cleared{};
+    std::array<bool, 2> empty{};
+    std::uint64_t staged_discarded{}, socket_discarded{}, socket_calls{};
+};
+
 // Single-threaded driver; Session and io must outlive it. No background execution or clock.
 // Required ordering per tick: Session control processing -> Session::advance_time(now) ->
 // PdpBridge::pump() -> receive_lobby()/drain_sends().
@@ -114,8 +122,18 @@ public:
     // Performs pending physical sends, then bounded receives. Returns invalid_state (and finalizes
     // pending sends) once the required endpoints or generation are no longer available.
     Status pump() noexcept;
+    // Native receive-only handoff: latch terminal recv errors and return BEFORE Session/PDP
+    // invalidation or physical cleanup. Caller must revoke native delivery, then close(). No
+    // callbacks; no further reads after a latched error. Legacy pump() keeps eager cleanup.
+    Status pump_receive_only() noexcept;
     // PSP -> native: next translated lobby datagram, or would_block. Rejections are consumed.
     Status receive_lobby(NativeLobbyDatagram& out) noexcept;
+    // Preserve Session's dequeue boundary: an API/transport failure before consumption is
+    // not a rejected datagram. The legacy status-only Stage 4B interface above is unchanged.
+    SessionLobbyReceiveResult receive_lobby_result(NativeLobbyDatagram& out) noexcept;
+    // ok = both sockets observed empty; would_block = bounded progress, NOT readiness.
+    // Every syscall (including EINTR/EAGAIN) consumes remaining_calls. Never decodes or sends.
+    Status discard_receive_step(PdpReceiveBarrier& progress, std::size_t& remaining_calls) noexcept;
     Status drain_sends(std::vector<PdpBridgeSend>& out) noexcept;
     PdpBridgeStats stats() const noexcept;
 private:
@@ -123,7 +141,7 @@ private:
     bool healthy() noexcept;
     void degrade(Status reason) noexcept;
     void flush_sends() noexcept;
-    void read_endpoint(TransportHandle handle, std::uint16_t port) noexcept;
+    Status read_endpoint(TransportHandle handle, std::uint16_t port, bool defer_failure = false) noexcept;
     void finalize(std::size_t slot, Status status, std::int32_t error = 0, Status bookkeeping = Status::ok) noexcept;
     std::size_t pending_count() const noexcept;
     Session& session_; PdpSocketIo& io_; const PdpBridgeOptions options_;
@@ -132,6 +150,8 @@ private:
     std::array<std::optional<Pending>, 32> pending_{};
     std::array<PdpBridgeSend, 64> completed_{}; std::size_t completed_count_{};
     TransportBytes buffer_{};
+    struct ReceiveFailure { TransportHandle handle{}; int error{}; };
+    std::optional<ReceiveFailure> receive_failure_{};
     PdpBridgeStats stats_{};
 };
 } // namespace mhnet

@@ -200,3 +200,8 @@ Implemented (uncommitted), with offline and loopback verification only. It adds 
 ## Stage 4B.6.4B and Stage 4C
 
 Stage 4B.6.4B live movement succeeded ([result](STAGE4B_HALL_DIAGNOSTIC.md#stage-4b64b-live-movement-result)). A narrowly scoped report fix (`outbound_total` including type 10) is proposed. Stage 4C native integration is assessed in [STAGE4C_NATIVE_INTEGRATION.md](STAGE4C_NATIVE_INTEGRATION.md), with no implementation.
+
+
+## Stage 4C.3C.1A synchronization implementation
+
+[Bounded receive barrier and frozen contexts](STAGE4C3C1A_UDP_LIFETIME_SYNC.md) are implemented, awaiting review. Session-scoped sockets remain bound; Adapter state serializes lifetime eligibility and leaf-queue transactions. Provisional limits are eight socket calls per endpoint/step, 256 per attempt and 1,000 ms; request churn cannot reset them. Exact barrier discards and close-flush results are recorded. No full Stage 4C.3C or transactional statistics acceptance is claimed: Stage 4C.3C.1B and its final matrix remain pending. No physical run or IPA was made.

@@ -23,6 +23,7 @@ struct Scripted final : PdpSocketSyscalls {
     std::vector<Sent> sent;
     std::vector<int> closed;
     int bind_error{}, send_error{}, send_block{}, close_error{}, recv_error{}, bind_error_after{-1};
+    std::size_t receive_calls{};
     Ipv4Address fail_to{};
     bool wrong_local{};
     PdpSocketCall open() noexcept override { return {next_fd++, 0}; }
@@ -43,6 +44,7 @@ struct Scripted final : PdpSocketSyscalls {
         return {static_cast<std::int64_t>(size), 0};
     }
     PdpSocketRead receive(int fd, std::uint8_t* data, std::size_t capacity) noexcept override {
+        ++receive_calls;
         if (recv_error) return {{-1, recv_error}, {}, false, false};
         auto& q = reads[fd];
         if (q.empty()) return {{-1, EAGAIN}, {}, false, false};
@@ -65,8 +67,9 @@ struct Scripted final : PdpSocketSyscalls {
 struct Rig {
     Scripted calls; PdpSocketIo io{calls}; std::unique_ptr<Session> session; ProConnectionId control{};
     std::unique_ptr<PdpBridge> bridge;
-    explicit Rig(bool hall, bool bridge_hall, PdpBridgeOptions options = {}) {
-        CHECK(Session::create(configuration(local, hall), io, session) == Status::ok);
+    explicit Rig(bool hall, bool bridge_hall, PdpBridgeOptions options = {}, std::size_t endpoint_records = 16) {
+        auto config = configuration(local, hall); config.pdp.endpoint_records = endpoint_records;
+        CHECK(Session::create(config, io, session) == Status::ok);
         control = join(*session, {psp_a, psp_b});
         options.experimental_hall = bridge_hall;
         bridge = std::make_unique<PdpBridge>(*session, io, options);
@@ -151,6 +154,68 @@ void inbound() {
     CHECK(r.bridge->receive_lobby(out) == Status::ok && out.bytes == r.native_of(message(true, 0x6404, 15, local.mac), psp_a.mac));
     CHECK(r.bridge->receive_lobby(out) == Status::too_large && r.bridge->receive_lobby(out) == Status::would_block);
 }
+void receive_consumption_and_full_staging_barrier() {
+    {
+        Rig r(false); CHECK(r.bridge->open() == Status::ok);
+        NativeLobbyDatagram out; out.bytes = {0xAA};
+        auto result = r.bridge->receive_lobby_result(out);
+        CHECK(result.status == Status::would_block && !result.consumed && out.bytes == TransportBytes{0xAA});
+        r.calls.inject(10000, psp_a.ipv4, 10000, minidata(true)); CHECK(r.bridge->pump() == Status::ok);
+        result = r.bridge->receive_lobby_result(out);
+        CHECK(result.status == Status::unsupported_schema && result.consumed && out.bytes == TransportBytes{0xAA});
+        CHECK(r.bridge->stats().lobby_rejected == 1);
+        CHECK(r.bridge->close() == Status::ok);
+        for (int i = 0; i < 4; ++i) {
+            result = r.bridge->receive_lobby_result(out);
+            CHECK(result.status == Status::invalid_state && !result.consumed && out.bytes == TransportBytes{0xAA});
+        }
+        CHECK(r.bridge->stats().lobby_rejected == 1);
+    }
+    PdpBridgeOptions options; options.transmit = false; options.receive_budget = 32;
+    Rig r(true, true, options, 32); CHECK(r.bridge->open() == Status::ok);
+    const auto packet = datagram(true, 2, 0x6003, kBroadcastMac, 2, {});
+    for (int i = 0; i < 32; ++i) r.calls.inject(10000, psp_a.ipv4, 10000, packet);
+    CHECK(r.bridge->pump() == Status::ok);
+    SessionSnapshot snapshot; CHECK(r.session->snapshot(snapshot) == Status::ok);
+    CHECK(snapshot.pdp.received == 32); // Real full-capacity transport staging, not a standalone epoch model.
+    PdpReceiveBarrier barrier; std::size_t remaining = 256;
+    CHECK(r.bridge->discard_receive_step(barrier, remaining) == Status::ok);
+    CHECK(barrier.staged_discarded == 32 && barrier.socket_discarded == 0 && barrier.socket_calls == 2 && remaining == 254);
+    CHECK(r.session->snapshot(snapshot) == Status::ok && snapshot.pdp.received == 0);
+    NativeLobbyDatagram out; const auto empty = r.bridge->receive_lobby_result(out);
+    CHECK(empty.status == Status::would_block && !empty.consumed && r.calls.sent.empty());
+}
+
+void native_receive_failure_handoff() {
+    for (bool uncertain : {false, true}) {
+        PdpBridgeOptions options; options.transmit = false;
+        Rig r(true, true, options); CHECK(r.bridge->open() == Status::ok);
+        r.calls.recv_error = EIO;
+        CHECK(r.bridge->pump_receive_only() == Status::transport_failure);
+        CHECK(r.calls.receive_calls == 1 && r.calls.closed.empty() && r.io.stats().live == 2);
+        CHECK(r.session->health().backend_joined); // Detection has NOT invalidated Session/PDP.
+        CHECK(r.bridge->pump_receive_only() == Status::transport_failure && r.calls.receive_calls == 1);
+        NativeLobbyDatagram out; const auto result = r.bridge->receive_lobby_result(out);
+        CHECK(result.status == Status::invalid_state && !result.consumed && r.calls.closed.empty());
+        CHECK(r.bridge->stats().lobby_rejected == 0 && r.calls.sent.empty());
+        if (uncertain) r.calls.close_error = EIO;
+        CHECK(r.bridge->close() == (uncertain ? Status::transport_failure : Status::ok));
+        CHECK(r.calls.closed.size() == 2 && r.calls.closed[0] != r.calls.closed[1] && r.io.stats().live == 0);
+        CHECK(r.io.stats().uncertain_closes == (uncertain ? 2U : 0U));
+        CHECK(r.bridge->close() == (uncertain ? Status::transport_failure : Status::ok));
+        CHECK(r.calls.closed.size() == 2); // Pending failure is applied once, never a close retry.
+    }
+    // Legacy Stage 4B eager cleanup is unchanged, including when transmit is disabled.
+    PdpBridgeOptions options; options.transmit = false;
+    Rig legacy(true, true, options); CHECK(legacy.bridge->open() == Status::ok);
+    legacy.calls.recv_error = EIO;
+    CHECK(legacy.bridge->pump() == Status::invalid_state && !legacy.calls.closed.empty());
+    CHECK(legacy.bridge->close() == Status::ok && legacy.calls.closed.size() == 2);
+    Rig transmit;
+    CHECK(transmit.bridge->open() == Status::ok);
+    CHECK(transmit.bridge->pump_receive_only() == Status::unsupported_profile && transmit.calls.receive_calls == 0);
+}
+
 void outbound() {
     Rig r; CHECK(r.bridge->open() == Status::ok);
     const int lobby = r.calls.fd_for(10000);
@@ -343,7 +408,7 @@ void deadline_and_generation() {
     CHECK(r.bridge->close() == Status::ok && r.io.stats().live == 0 && r.io.stats().uncertain_closes == 0);
 }
 void suite() {
-    ownership_and_gate(); bind_failures(); inbound(); outbound(); bounds_and_lifecycle();
+    ownership_and_gate(); bind_failures(); inbound(); receive_consumption_and_full_staging_barrier(); native_receive_failure_handoff(); outbound(); bounds_and_lifecycle();
     input_validation_and_routing(); receive_only_transport_gate(); bounded_completions(); closure_and_failures(); deadline_and_generation();
 }
 } // namespace

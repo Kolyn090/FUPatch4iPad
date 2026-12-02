@@ -147,6 +147,7 @@ void PdpBridge::degrade(Status reason) noexcept {
 }
 bool PdpBridge::healthy() noexcept {
     if (state_ != PdpBridgeState::open) return false;
+    if (receive_failure_) { degrade(Status::transport_failure); return false; }
     const auto h = session_.health();
     if (!h.backend_joined || h.requires_control_closure) { degrade(Status::invalid_state); return false; }
     if (h.generation != lobby_.generation) { degrade(Status::stale_generation); return false; }
@@ -178,6 +179,12 @@ Status PdpBridge::open() noexcept {
 Status PdpBridge::close() noexcept {
     if (state_ == PdpBridgeState::closed) return Status::ok;
     if (state_ == PdpBridgeState::closure_uncertain) return Status::transport_failure; // Never retried.
+    if (receive_failure_) {
+        // The native owner has revoked delivery before calling close. Preserve the original
+        // endpoint/errno failure report, now safely allowing Session to invalidate and close it.
+        const auto failure = *receive_failure_; receive_failure_.reset();
+        (void)session_.pdp_failed(failure.handle, failure.error);
+    }
     for (std::size_t i = 0; i < pending_.size(); ++i) if (pending_[i]) {
         session_.pdp_cancel(pending_[i]->operation);
         finalize(i, Status::cancelled);
@@ -256,13 +263,16 @@ void PdpBridge::flush_sends() noexcept {
         finalize(i, w.disposition == TransportWriteDisposition::progress ? Status::ok : Status::transport_failure, w.error, bookkeeping);
     }
 }
-void PdpBridge::read_endpoint(TransportHandle handle, std::uint16_t port) noexcept {
+Status PdpBridge::read_endpoint(TransportHandle handle, std::uint16_t port, bool defer_failure) noexcept {
     for (std::size_t n = 0; n < options_.receive_budget; ++n) {
         PdpSocketRead r;
-        if (io_.receive(port, buffer_, r) != Status::ok) return;
+        const auto received = io_.receive(port, buffer_, r);
+        if (received != Status::ok) return received;
         if (r.call.value < 0) {
-            if (would_block(r.call.error) || r.call.error == EINTR) return;
-            session_.pdp_failed(handle, r.call.error); return; // Real socket failure closes the endpoint.
+            if (would_block(r.call.error) || r.call.error == EINTR) return Status::ok;
+            if (defer_failure) receive_failure_ = ReceiveFailure{handle, r.call.error};
+            else (void)session_.pdp_failed(handle, r.call.error); // Legacy eager endpoint cleanup.
+            return Status::transport_failure;
         }
         ++stats_.received;
         const auto size = static_cast<std::size_t>(r.call.value);
@@ -278,24 +288,74 @@ void PdpBridge::read_endpoint(TransportHandle handle, std::uint16_t port) noexce
             if (session_.pdp_receive(handle, kMaxPdpDatagram, dropped, true).status == Status::ok) ++stats_.gameplay_dropped;
         }
     }
+    return Status::ok;
 }
 Status PdpBridge::pump() noexcept {
     if (!healthy()) return Status::invalid_state;
     flush_sends();
-    read_endpoint(lobby_, 10000);
-    read_endpoint(gameplay_, 20001);
+    (void)read_endpoint(lobby_, 10000);
+    (void)read_endpoint(gameplay_, 20001);
+    return healthy() ? Status::ok : Status::invalid_state;
+}
+Status PdpBridge::pump_receive_only() noexcept {
+    if (options_.transmit) return Status::unsupported_profile;
+    if (receive_failure_) return Status::transport_failure;
+    if (!healthy()) return Status::invalid_state;
+    // No Session/pdp_failed call on a terminal recv error here: publish detection to the owner
+    // before resource invalidation. It revokes Adapter eligibility before invoking close().
+    auto s = read_endpoint(lobby_, 10000, true);
+    if (s != Status::ok) return s;
+    s = read_endpoint(gameplay_, 20001, true);
+    if (s != Status::ok) return s;
     return healthy() ? Status::ok : Status::invalid_state;
 }
 Status PdpBridge::receive_lobby(NativeLobbyDatagram& out) noexcept {
-    if (!healthy()) return Status::invalid_state;
+    return receive_lobby_result(out).status;
+}
+SessionLobbyReceiveResult PdpBridge::receive_lobby_result(NativeLobbyDatagram& out) noexcept {
+    if (!healthy()) return {Status::invalid_state, false};
     PdpDatagram d;
     const auto r = session_.receive_lobby(lobby_, d);
-    if (r.status != Status::ok) { if (r.consumed) ++stats_.lobby_rejected; return r.status; }
+    if (r.status != Status::ok) { if (r.consumed) ++stats_.lobby_rejected; return r; }
     NativeLobbyDatagram native;
     native.generation = d.generation; native.source = d.source; native.source_port = d.source_port;
     native.destination_port = d.destination_port; native.bytes = std::move(d.bytes);
     if (!broadcast_mac(d.source)) encode_unicast(d.source, native.source_alias);
-    out = std::move(native); return Status::ok;
+    out = std::move(native); return {Status::ok, true};
+}
+Status PdpBridge::discard_receive_step(PdpReceiveBarrier& p, std::size_t& remaining) noexcept {
+    if (!healthy() || options_.transmit) return Status::invalid_state;
+    if (!p.staging_cleared) {
+        // The transport owns at most 32 staged records total. No physical reads or other
+        // producers run during this barrier. A 33rd probe proves the staging queue is empty.
+        for (const auto h : {lobby_, gameplay_}) {
+            bool empty = false;
+            for (std::size_t n = 0; n <= 32; ++n) {
+                PdpDatagram d;
+                const auto r = session_.pdp_receive(h, kMaxPdpDatagram, d, true);
+                if (r.status == Status::would_block) { empty = true; break; }
+                if (r.status != Status::ok) return r.status;
+                ++p.staged_discarded;
+            }
+            if (!empty) return Status::capacity_reached;
+        }
+        p.staging_cleared = true;
+    }
+    const std::array<std::uint16_t, 2> ports{{10000, 20001}};
+    for (std::size_t i = 0; i < ports.size(); ++i) {
+        for (std::size_t n = 0; !p.empty[i] && n < 8 && remaining != 0; ++n) {
+            PdpSocketRead r;
+            --remaining; ++p.socket_calls;
+            const auto s = io_.receive(ports[i], buffer_, r);
+            if (s != Status::ok) return s;
+            if (r.call.value >= 0) { ++p.socket_discarded; continue; } // Includes empty/malformed/truncated datagrams.
+            if (would_block(r.call.error)) { p.empty[i] = true; break; }
+            if (r.call.error == EINTR) continue; // Budget consumed; no emptiness proof.
+            session_.pdp_failed(i == 0 ? lobby_ : gameplay_, r.call.error);
+            return Status::transport_failure;
+        }
+    }
+    return p.empty[0] && p.empty[1] ? Status::ok : Status::would_block;
 }
 Status PdpBridge::drain_sends(std::vector<PdpBridgeSend>& out) noexcept {
     try { out.assign(completed_.begin(), completed_.begin() + static_cast<std::ptrdiff_t>(completed_count_)); }

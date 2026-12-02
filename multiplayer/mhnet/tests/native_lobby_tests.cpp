@@ -191,7 +191,7 @@ void tickets_require_matched_state() {
 void native_receive_semantics() {
     Matched m({kPeerA, kPeerB});
     InboundLobbyQueue q(8);
-    CHECK(q.udp_open(*m.a) == 1);
+    CHECK(m.a->udp_open() == 1);
     NativeReceiveStats st;
     std::uint8_t buffer[64]; char sender[20]; unsigned short port = 0;
     // Empty queue: 0 (WOULD_BLOCK), nothing written.
@@ -237,31 +237,97 @@ void native_receive_semantics() {
 
 void udp_epoch_close_reopen() {
     Matched m({kPeerA});
-    InboundLobbyQueue q(8);
-    CHECK(q.udp_open(*m.a) == 1);
-    PeerTicket ta{}; CHECK(m.a->resolve_peer(kPeerA, ta));
+    InboundLobbyQueue q(8); m.a->configure_receive(q);
+    CHECK(m.a->udp_open() == 1);
+    ReceiveContext c; CHECK(m.a->receive_request(c)); CHECK(m.a->acknowledge_receive(c));
+    const auto initial = c;
+    CHECK(m.a->udp_open() == 2);
+    ReceiveContext nested; CHECK(m.a->receive_request(nested));
+    CHECK(same_receive_token(c.token, nested.token) && m.a->receive_ready(c));
+    CHECK(m.a->udp_close() == 1 && m.a->receive_ready(c));
     auto d = bytes(40, 1);
-    CHECK(q.push_if_udp_open(*m.a, ta, kLobbyPort, false, d.data(), d.size()) ==
-          InboundLobbyQueue::Push::ok);
-    CHECK(q.udp_close(*m.a) == 0);
-    CHECK(q.stats().depth == 0);
-    CHECK(q.udp_open(*m.a) == 1);
-    CHECK(q.push_if_udp_open(*m.a, ta, kLobbyPort, false, d.data(), d.size()) ==
-          InboundLobbyQueue::Push::ok);
+    CHECK(m.a->admit_receive(c, c.peers[0], kLobbyPort, false, d.data(), d.size()) == InboundLobbyQueue::Push::ok);
+    const auto closed = m.a->close_udp_transaction();
+    CHECK(closed.references == 0 && closed.flushed == 1 && q.stats().depth == 0);
+    CHECK(m.a->udp_open() == 1);
+    CHECK(m.a->receive_request(c));
+    CHECK(c.token.epoch == initial.token.epoch + 2);
+    CHECK(!m.a->acknowledge_receive(initial));
+    CHECK(m.a->admit_receive(initial, initial.peers[0], kLobbyPort, false, d.data(), d.size()) == InboundLobbyQueue::Push::udp_closed_epoch);
+    CHECK(m.a->acknowledge_receive(c));
+    CHECK(m.a->admit_receive(c, c.peers[0], kLobbyPort, false, d.data(), d.size()) == InboundLobbyQueue::Push::ok);
     CHECK(q.stats().depth == 1);
+}
+
+void receive_context_identity_and_generation() {
+    Matched m({kPeerA, kPeerB}); InboundLobbyQueue q(8); m.a->configure_receive(q);
+    CHECK(m.a->udp_open() == 1);
+    ReceiveContext old; CHECK(m.a->receive_request(old) && m.a->acknowledge_receive(old));
+    auto d = bytes(40, 7);
+    CHECK(m.a->admit_receive(old, old.peers[0], kLobbyPort, false, d.data(), d.size()) == InboundPush::ok);
+    CHECK(m.a->deliver(result(ResultKind::roster, m.gen, {kPeerB})) == Status::ok);
+    CHECK(q.stats().depth == 0 && m.a->receive_flushed() == 1);
+    CHECK(!m.a->receive_ready(old));
+    CHECK(m.a->deliver(result(ResultKind::roster, m.gen, {kPeerA, kPeerB})) == Status::ok);
+    ReceiveContext current; CHECK(m.a->receive_request(current));
+    CHECK(current.peers[0].incarnation != old.peers[0].incarnation);
+    CHECK(!m.a->acknowledge_receive(old) && m.a->acknowledge_receive(current));
+    CHECK(m.a->admit_receive(current, old.peers[0], kLobbyPort, false, d.data(), d.size()) == InboundPush::udp_closed_epoch);
+    // Defensive stale-delivery checks exercise raw queue entries independently of admission.
+    CHECK(q.push(old.peers[0], kLobbyPort, false, d.data(), d.size(), current.token) == InboundPush::ok);
+    CHECK(q.push(current.peers[0], kLobbyPort, false, d.data(), d.size(), old.token) == InboundPush::ok);
+    NativeReceiveStats stats; std::uint8_t buffer[64]{}; char sender[16]{}; unsigned short port{};
+    CHECK(deliver_native_receive(q, *m.a, buffer, 64, sender, &port, stats) == 0 && stats.snapshot().stale == 2);
+    m.end(); m.start({kPeerA});
+    ReceiveContext next; CHECK(m.a->receive_request(next));
+    CHECK(next.token.generation != current.token.generation && next.token.epoch == current.token.epoch);
+    CHECK(!m.a->acknowledge_receive(current) && m.a->acknowledge_receive(next));
+    CHECK(m.a->admit_receive(current, current.peers[0], kLobbyPort, false, d.data(), d.size()) == InboundPush::udp_closed_epoch);
+    CHECK(m.a->admit_receive(next, next.peers[0], kLobbyPort, false, d.data(), d.size()) == InboundPush::ok);
+    m.a->disable_backend();
+    CHECK(!m.a->receive_ready(next) && q.stats().depth == 0);
+}
+
+void receive_close_transactions() {
+    // The two ordered schedules plus competing callers cover copy/close serialization. All
+    // checks execute after joining: the existing CHECK counter is deliberately single-threaded.
+    Matched m({kPeerA}); InboundLobbyQueue q(8); m.a->configure_receive(q);
+    auto d = bytes(8192, 9); NativeReceiveStats stats;
+    for (int schedule = 0; schedule < 3; ++schedule) {
+        CHECK(m.a->udp_open() == 1);
+        ReceiveContext c; CHECK(m.a->receive_request(c) && m.a->acknowledge_receive(c));
+        CHECK(m.a->admit_receive(c, c.peers[0], kLobbyPort, false, d.data(), d.size()) == InboundPush::ok);
+        std::uint8_t buffer[8192]; std::memset(buffer, 0xCC, sizeof buffer);
+        char sender[16]; std::memset(sender, 0xCC, sizeof sender); unsigned short port = 77;
+        int n = -1; UdpCloseResult closed;
+        auto receive = [&] { n = m.a->deliver_receive(q, buffer, sizeof buffer, sender, &port, stats); };
+        if (schedule == 0) { receive(); closed = m.a->close_udp_transaction(); }
+        if (schedule == 1) { closed = m.a->close_udp_transaction(); receive(); }
+        if (schedule == 2) {
+            std::atomic<int> ready{0}; std::atomic<bool> go{false};
+            std::thread receiver([&] { ++ready; while (!go.load()) std::this_thread::yield(); receive(); });
+            std::thread closer([&] { ++ready; while (!go.load()) std::this_thread::yield(); closed = m.a->close_udp_transaction(); });
+            while (ready.load() != 2) std::this_thread::yield(); go = true;
+            receiver.join(); closer.join();
+        }
+        CHECK(closed.references == 0 && q.stats().depth == 0);
+        CHECK((n == 8192 && closed.flushed == 0 && port == kLobbyPort && std::memcmp(buffer, d.data(), d.size()) == 0) ||
+              (n == 0 && closed.flushed == 1 && port == 77 && buffer[0] == 0xCC && static_cast<unsigned char>(sender[0]) == 0xCC));
+    }
+    const auto qstats = q.stats(); CHECK(qstats.pushed == qstats.popped + qstats.flushed);
 }
 
 void receive_stats_concurrency() {
     Matched m({kPeerA});
     InboundLobbyQueue q(8);
-    CHECK(q.udp_open(*m.a) == 1);
+    CHECK(m.a->udp_open() == 1);
     NativeReceiveStats st;
     std::atomic<bool> stop{false};
     std::vector<std::thread> writers;
     for (int i = 0; i < 4; ++i) writers.emplace_back([&] {
         std::uint8_t buffer[4]; char sender[16]; unsigned short port{};
         for (int n = 0; n < 2000; ++n)
-            (void)q.deliver(*m.a, buffer, 4, sender, &port, st);
+            (void)m.a->deliver_receive(q, buffer, 4, sender, &port, st);
     });
     while (!stop.load()) {
         const auto s = st.snapshot();
@@ -308,7 +374,7 @@ void concurrent_producers_consumer_and_close() {
     // Inbound: concurrent producer with eviction vs consumer through deliver_native_receive.
     Matched m({kPeerA});
     InboundLobbyQueue q(8);
-    CHECK(q.udp_open(*m.a) == 1);
+    CHECK(m.a->udp_open() == 1);
     PeerTicket ta; CHECK(m.a->resolve_peer(kPeerA, ta));
     std::atomic<bool> done{false};
     std::atomic<unsigned long long> delivered{0};
@@ -336,6 +402,8 @@ void suite() {
     tickets_require_matched_state();
     native_receive_semantics();
     udp_epoch_close_reopen();
+    receive_context_identity_and_generation();
+    receive_close_transactions();
     receive_stats_concurrency();
     concurrent_producers_consumer_and_close();
 }

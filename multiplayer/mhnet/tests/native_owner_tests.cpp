@@ -10,6 +10,7 @@
 #include <atomic>
 #include <cerrno>
 #include <chrono>
+#include <condition_variable>
 #include <cstring>
 #include <deque>
 #include <functional>
@@ -56,11 +57,16 @@ public:
 class ScriptedUdp final : public PdpSocketSyscalls {
 public:
     int next_fd{200}, bind_error{}, bind_error_after{-1}, close_error{}, recv_error{};
+    std::uint16_t recv_error_port{};
     std::map<int, TransportEndpoint> bound;
     std::map<int, std::deque<PdpSocketRead>> reads;
     std::map<int, std::deque<TransportBytes>> payloads;
     std::vector<TransportEndpoint> sent_remote;
     std::vector<int> closed;
+    std::vector<int> receive_calls;
+    std::function<void(int, PdpSocketRead&)> after_read;
+    std::function<void(int)> on_close;
+    bool flood{};
     PdpSocketCall open() noexcept override { return {next_fd++, 0}; }
     PdpSocketCall configure(int) noexcept override { return {0, 0}; }
     PdpSocketCall bind(int fd, TransportEndpoint endpoint) noexcept override {
@@ -77,17 +83,27 @@ public:
         sent_remote.push_back(remote); return {static_cast<std::int64_t>(size), 0};
     }
     PdpSocketRead receive(int fd, std::uint8_t* data, std::size_t capacity) noexcept override {
-        if (recv_error) return {{-1, recv_error}, {}, false, false};
-        auto& q = reads[fd];
-        if (q.empty()) return {{-1, EAGAIN}, {}, false, false};
-        PdpSocketRead r = q.front(); q.pop_front();
-        auto& bytes = payloads[fd].front();
-        std::copy_n(bytes.begin(), std::min(bytes.size(), capacity), data);
-        payloads[fd].pop_front();
+        receive_calls.push_back(fd);
+        PdpSocketRead r;
+        if (recv_error && (recv_error_port == 0 || bound.at(fd).port == recv_error_port))
+            r = {{-1, recv_error}, {}, false, false};
+        else if (flood) r = {{0, 0}, {}, false, false};
+        else {
+            auto& q = reads[fd];
+            if (q.empty()) r = {{-1, EAGAIN}, {}, false, false};
+            else {
+                r = q.front(); q.pop_front();
+                auto& bytes = payloads[fd].front();
+                std::copy_n(bytes.begin(), std::min(bytes.size(), capacity), data);
+                payloads[fd].pop_front();
+            }
+        }
+        if (after_read) after_read(fd, r); // No Adapter/queue/fixture lock held.
         return r;
     }
     PdpSocketCall close(int fd) noexcept override {
         closed.push_back(fd);
+        if (on_close) on_close(fd);
         return close_error ? PdpSocketCall{-1, close_error} : PdpSocketCall{0, 0};
     }
     int fd_for(std::uint16_t port) const {
@@ -891,6 +907,7 @@ void lobby_receive_only() {
     CHECK(udp.fd_for(10000) >= 0 && udp.fd_for(20001) >= 0);
     CHECK(r.owner->stats().udp_opens == 1 && r.owner->stats().udp_open_failures == 0);
     CHECK(r.adapter->udp_open() == 1);
+    r.until([&] { return r.owner->view().udp_receive_ready; });
 
     const auto psp = psp_lobby_poll();
     udp.inject(10000, remote(2).ipv4, 10000, psp);
@@ -913,6 +930,303 @@ void lobby_receive_only() {
     CHECK(r.owner->stats().udp_forced_closes == 0);
     CHECK(r.owner->stats().udp_uncertain_closes == 0);
     CHECK(r.owner->stats().lobby_in_flushed >= 0);
+}
+
+// Real owner -> bridge -> Session/PDP -> codec -> native queue regressions. No sockets.
+void receive_barrier_buffers_and_churn() {
+    ScriptedUdp udp; OwnerOptions opts; opts.lobby_rx_per_step = 1;
+    LobbyRig r(LobbyUdpMode::receive_only, true, opts, &udp); r.join();
+    const auto packet = psp_lobby_poll();
+    udp.inject(10000, remote(2).ipv4, 10000, packet); // Buffered while native refs == 0.
+    CHECK(r.adapter->udp_open() == 1);
+    r.until([&] { return r.owner->view().udp_receive_ready; });
+    CHECK(r.owner->stats().barrier_socket_discarded == 1 && r.in.stats().depth == 0);
+    CHECK(r.owner->stats().barrier_socket_calls == 3); // Packet + two genuine empty observations.
+    for (int i = 0; i < 3; ++i) udp.inject(10000, remote(2).ipv4, 10000, packet);
+    int reads = 0;
+    udp.after_read = [&](int, PdpSocketRead& result) {
+        if (result.call.value >= 0 && ++reads == 3) {
+            CHECK(r.adapter->udp_close() == 0); CHECK(r.adapter->udp_open() == 1);
+        }
+    };
+    r.owner->step(); udp.after_read = {};
+    CHECK(r.owner->stats().lobby_rx_enqueued == 0 && r.owner->stats().lobby_rx_udp_closed == 1);
+    CHECK(!r.owner->view().udp_receive_ready && r.in.stats().depth == 0);
+    r.until([&] { return r.owner->view().udp_receive_ready; });
+    CHECK(r.owner->stats().barrier_staged_discarded == 2); // Actual leftover PDP records.
+    // Several unseen transitions do not allow old readiness or kernel bytes to cross.
+    CHECK(r.adapter->udp_close() == 0);
+    udp.inject(10000, remote(2).ipv4, 10000, packet);
+    for (int i = 0; i < 3; ++i) {
+        CHECK(r.adapter->udp_open() == 1); CHECK(r.adapter->udp_close() == 0);
+    }
+    CHECK(r.adapter->udp_open() == 1);
+    r.until([&] { return r.owner->view().udp_receive_ready; });
+    CHECK(r.owner->stats().barrier_socket_discarded == 2);
+    udp.inject(10000, remote(2).ipv4, 10000, packet); r.owner->step();
+    CHECK(r.owner->stats().lobby_rx_enqueued == 1 && r.in.stats().depth == 1);
+    CHECK(r.adapter->udp_open() == 2); CHECK(r.adapter->udp_close() == 1);
+    CHECK(r.owner->view().udp_receive_ready && r.in.stats().depth == 1);
+    CHECK(udp.sent_remote.empty());
+    cancel_wrapper(*r.adapter); r.idle();
+}
+
+void receive_barrier_ack_and_limits() {
+    // Race at the final EAGAIN: the old proof must not acknowledge the newer request.
+    {
+        ScriptedUdp udp; LobbyRig r(LobbyUdpMode::receive_only, true, {}, &udp); r.join();
+        CHECK(r.adapter->udp_open() == 1);
+        bool changed = false;
+        udp.after_read = [&](int fd, PdpSocketRead& result) {
+            if (!changed && fd == udp.fd_for(20001) && result.call.value == -1) {
+                changed = true; CHECK(r.adapter->udp_close() == 0); CHECK(r.adapter->udp_open() == 1);
+            }
+        };
+        r.owner->step(); CHECK(changed && !r.owner->view().udp_receive_ready);
+        CHECK(r.owner->stats().barrier_activated == 0);
+        udp.after_read = {}; r.until([&] { return r.owner->view().udp_receive_ready; });
+        CHECK(r.owner->stats().barrier_attempts == 1 && r.owner->stats().barrier_restarts == 1);
+        CHECK(r.owner->stats().barrier_socket_calls == 4);
+    }
+    // Continuous datagrams and request churn cannot extend the work budget.
+    {
+        ScriptedUdp udp; LobbyRig r(LobbyUdpMode::receive_only, true, {}, &udp); r.join();
+        CHECK(r.adapter->udp_open() == 1); udp.flood = true;
+        for (int i = 0; i < 16; ++i) {
+            const auto before = udp.receive_calls.size(); r.owner->step();
+            CHECK(udp.receive_calls.size() - before == 16);
+            CHECK(!r.owner->view().udp_receive_ready);
+            if (i != 15) { CHECK(r.adapter->udp_close() == 0); CHECK(r.adapter->udp_open() == 1); }
+        }
+        CHECK(r.owner->stats().barrier_socket_calls == 256);
+        CHECK(r.owner->stats().barrier_socket_discarded == 256);
+        CHECK(r.owner->stats().barrier_failures == 1 && r.owner->stats().barrier_attempts == 1);
+        CHECK(r.pro.live() == 0 && r.owner->view().phase == OwnerPhase::idle && udp.closed.size() == 2);
+        CHECK(udp.sent_remote.empty());
+    }
+    // EINTR never proves emptiness; deadline does not reset on a newer epoch.
+    {
+        ScriptedUdp udp; LobbyRig r(LobbyUdpMode::receive_only, true, {}, &udp); r.join();
+        CHECK(r.adapter->udp_open() == 1); udp.recv_error = EINTR; r.owner->step();
+        CHECK(!r.owner->view().udp_receive_ready && r.owner->stats().barrier_socket_calls == 16);
+        r.clock.now += 999; CHECK(r.adapter->udp_close() == 0); CHECK(r.adapter->udp_open() == 1);
+        r.owner->step(); CHECK(r.owner->stats().barrier_attempts == 1);
+        r.clock.now += 1; r.owner->step();
+        CHECK(r.owner->stats().barrier_failures == 1 && r.pro.live() == 0);
+    }
+    // Check deadline again AFTER syscall execution, before acknowledging a successful proof.
+    {
+        ScriptedUdp udp; LobbyRig r(LobbyUdpMode::receive_only, true, {}, &udp); r.join();
+        CHECK(r.adapter->udp_open() == 1);
+        udp.after_read = [&](int, PdpSocketRead&) { r.clock.now += 1000; };
+        r.owner->step(); CHECK(r.owner->stats().barrier_failures == 1);
+        CHECK(r.owner->stats().barrier_activated == 0 && r.pro.live() == 0);
+    }
+}
+
+void receive_barrier_control_and_shutdown() {
+    // Heartbeats and cancellation progress while raw receive continually fails to empty.
+    ScriptedUdp udp; LobbyRig r(LobbyUdpMode::receive_only, true, {}, &udp); r.join();
+    r.clock.now += 2001; CHECK(r.adapter->udp_open() == 1); udp.flood = true;
+    r.owner->step(); r.owner->step();
+    CHECK(r.pro.last().pings >= 1 && !r.owner->view().udp_receive_ready);
+    cancel_wrapper(*r.adapter); r.owner->step();
+    const auto calls = udp.receive_calls.size();
+    r.clock.now += 500; r.owner->step(); r.idle();
+    CHECK(udp.receive_calls.size() == calls && r.pro.live() == 0);
+    CHECK(r.owner->stats().udp_graceful_closes == 1 && udp.sent_remote.empty());
+    // Permanent stop also progresses immediately, without completing the barrier.
+    ScriptedUdp more; LobbyRig next(LobbyUdpMode::receive_only, true, {}, &more); next.join();
+    CHECK(next.adapter->udp_open() == 1); more.flood = true; next.owner->step();
+    next.owner->shutdown(); CHECK(next.pro.live() == 0 && more.closed.size() == 2);
+    CHECK(next.owner->view().phase == OwnerPhase::shut_down && more.sent_remote.empty());
+}
+
+void receive_barrier_errors_and_retirement() {
+    // A hard receive error cannot act as an empty observation; cleanup remains sticky if close is uncertain.
+    for (bool uncertain : {false, true}) {
+        ScriptedUdp udp; LobbyRig r(LobbyUdpMode::receive_only, true, {}, &udp); r.join();
+        CHECK(r.adapter->udp_open() == 1); udp.recv_error = EIO; if (uncertain) udp.close_error = EIO;
+        r.owner->step(); r.owner->step();
+        CHECK(r.owner->stats().barrier_failures == 1 && r.owner->stats().barrier_activated == 0);
+        CHECK(!r.owner->view().udp_receive_ready && udp.closed.size() == 2 && r.pro.live() == 0);
+        CHECK(r.owner->view().phase == (uncertain ? OwnerPhase::blocked : OwnerPhase::idle));
+        CHECK(udp.sent_remote.empty());
+    }
+    ScriptedUdp udp; LobbyRig r(LobbyUdpMode::receive_only, true, {}, &udp); r.join();
+    CHECK(r.adapter->udp_open() == 1); r.until([&] { return r.owner->view().udp_receive_ready; });
+    const auto p = psp_lobby_poll(); udp.inject(10000, remote(2).ipv4, 10000, p); r.owner->step();
+    CHECK(r.in.stats().depth == 1);
+    ReceiveContext prior; CHECK(r.adapter->receive_request(prior));
+    ProBytes removed{3}; const auto ip = remote(2).ipv4; removed.insert(removed.end(), ip.begin(), ip.end());
+    r.pro.push(removed); r.owner->step();
+    CHECK(r.in.stats().depth == 0 && !r.adapter->receive_ready(prior));
+    // Existing retiring-MAC rejection must still terminate rather than mint a fresh peer ticket.
+    r.pro.push(connect_wire(remote(2))); r.owner->step(); r.owner->step();
+    CHECK(r.pro.live() == 0 && r.owner->view().phase == OwnerPhase::idle && !r.adapter->matching_flg());
+    CHECK(udp.sent_remote.empty());
+}
+
+void receive_barrier_server_loss_and_generation() {
+    // Server loss while activation is pending still settles the actual Session and sockets.
+    {
+        ScriptedUdp udp; LobbyRig r(LobbyUdpMode::receive_only, true, {}, &udp); r.join();
+        CHECK(r.adapter->udp_open() == 1); udp.flood = true; r.owner->step();
+        r.pro.hangup(); r.owner->step(); r.owner->step();
+        CHECK(r.pro.live() == 0 && udp.closed.size() == 2 && !r.adapter->matching_flg());
+        CHECK(!r.owner->view().udp_receive_ready && udp.sent_remote.empty());
+    }
+    // Retained native references do not carry receive readiness into a new Session generation.
+    ScriptedUdp udp; LobbyRig r(LobbyUdpMode::receive_only, true, {}, &udp); r.join();
+    CHECK(r.adapter->udp_open() == 1); r.until([&] { return r.owner->view().udp_receive_ready; });
+    ReceiveContext old; CHECK(r.adapter->receive_request(old));
+    const auto p = psp_lobby_poll(); udp.inject(10000, remote(2).ipv4, 10000, p); r.owner->step();
+    CHECK(r.in.stats().depth == 1);
+    cancel_wrapper(*r.adapter); r.idle(); CHECK(r.in.stats().depth == 0 && udp.closed.size() == 2);
+    r.join(); r.until([&] { return r.owner->view().udp_receive_ready; });
+    ReceiveContext fresh; CHECK(r.adapter->receive_request(fresh));
+    CHECK(fresh.token.generation != old.token.generation && fresh.token.epoch == old.token.epoch);
+    CHECK(!r.adapter->acknowledge_receive(old));
+    udp.inject(10000, remote(2).ipv4, 10000, p); r.owner->step();
+    CHECK(r.in.stats().depth == 1 && r.owner->stats().lobby_rx_enqueued == 2);
+    CHECK(udp.sent_remote.empty());
+    cancel_wrapper(*r.adapter); r.idle(); CHECK(udp.closed.size() == 4 && r.adapter->outstanding() == 0);
+}
+
+void receive_post_activation_transport_failure() {
+    for (std::uint16_t port : {std::uint16_t{10000}, std::uint16_t{20001}}) {
+        for (bool uncertain : {false, true}) {
+            ScriptedUdp udp; LobbyRig r(LobbyUdpMode::receive_only, true, {}, &udp); r.join();
+            CHECK(r.adapter->udp_open() == 1);
+            r.until([&] { return r.owner->view().udp_receive_ready; });
+            ReceiveContext active; CHECK(r.adapter->receive_request(active));
+            const auto packet = psp_lobby_poll(); udp.inject(10000, remote(2).ipv4, 10000, packet); r.owner->step();
+            CHECK(r.in.stats().depth == 1 && r.owner->stats().lobby_rx_enqueued == 1);
+            // Ordinary empty/would-block and interrupted polls are healthy, not terminal.
+            for (int error : {EAGAIN, EWOULDBLOCK, EINTR}) {
+                udp.recv_error = error; udp.recv_error_port = port; r.owner->step();
+                CHECK(r.owner->view().udp_receive_ready && r.adapter->matching_flg() && r.pro.live() == 1);
+                CHECK(r.in.stats().depth == 1 && r.owner->stats().lobby_rx_rejected == 0);
+            }
+            const int failed_fd = udp.fd_for(port);
+            bool revoked_before_cleanup = false, udp_before_tcp = false, failed_boundary_checked = false;
+            std::mutex receive_mutex; std::condition_variable receive_cv;
+            bool receive_start = false, receive_done = false; std::atomic<bool> receive_timeout{false};
+            int copied = -1; unsigned short received_port = 77;
+            std::uint8_t received_bytes[40]; std::memset(received_bytes, 0xA5, sizeof received_bytes);
+            char received_sender[16]; std::memset(received_sender, 0xA5, sizeof received_sender);
+            std::thread native_receiver([&] {
+                std::unique_lock<std::mutex> lock(receive_mutex);
+                if (!receive_cv.wait_for(lock, std::chrono::seconds(2), [&] { return receive_start; })) {
+                    receive_timeout = true; return;
+                }
+                lock.unlock();
+                NativeReceiveStats stats;
+                copied = deliver_native_receive(r.in, *r.adapter, received_bytes, 40, received_sender, &received_port, stats);
+                lock.lock(); receive_done = true; receive_cv.notify_one();
+            });
+            udp.on_close = [&](int fd) {
+                // EVERY descriptor, including the FAILED one, must observe revocation before
+                // physical cleanup. No Adapter/queue lock is held by this scripted boundary.
+                CHECK(!r.adapter->receive_ready(active) && r.in.stats().depth == 0);
+                NativeReceiveStats stats; std::uint8_t out[40]{}; char sender[16]{}; unsigned short source_port = 77;
+                CHECK(deliver_native_receive(r.in, *r.adapter, out, 40, sender, &source_port, stats) == 0);
+                CHECK(source_port == 77); revoked_before_cleanup = true;
+                if (fd == failed_fd) {
+                    CHECK(!failed_boundary_checked); failed_boundary_checked = true;
+                    std::unique_lock<std::mutex> lock(receive_mutex);
+                    receive_start = true; receive_cv.notify_one();
+                    CHECK(receive_cv.wait_for(lock, std::chrono::seconds(2), [&] { return receive_done; }));
+                }
+            };
+            r.pro.hook = [&](FakePro::Event e) {
+                if (e == FakePro::Event::close) {
+                    CHECK(udp.closed.size() == 2 && udp.closed[0] != udp.closed[1]); udp_before_tcp = true;
+                }
+            };
+            udp.recv_error = EIO; if (uncertain) udp.close_error = EIO;
+            const auto before = r.owner->stats(); const auto reads_before_failure = udp.receive_calls.size(); r.owner->step();
+            native_receiver.join();
+            CHECK(failed_boundary_checked && !receive_timeout.load() && copied == 0);
+            CHECK(received_port == 77 && std::all_of(std::begin(received_bytes), std::end(received_bytes), [](std::uint8_t v) { return v == 0xA5; }));
+            CHECK(std::all_of(std::begin(received_sender), std::end(received_sender), [](char v) { return static_cast<unsigned char>(v) == 0xA5; }));
+            CHECK(udp.receive_calls.size() - reads_before_failure == (port == 10000 ? 1U : 2U));
+            CHECK(revoked_before_cleanup && udp_before_tcp && !r.owner->view().udp_receive_ready);
+            CHECK(!r.adapter->receive_ready(active) && !r.adapter->matching_flg() && !r.adapter->match_online());
+            CHECK(r.adapter->update() == kUpdateForcedDisconnect && r.adapter->update() == kUpdateOffline);
+            CHECK(r.in.stats().depth == 0 && r.owner->stats().lobby_in_flushed == before.lobby_in_flushed + 1);
+            CHECK(r.pro.live() == 0 && udp.closed.size() == 2 && udp.fd_for(10000) < 0 && udp.fd_for(20001) < 0);
+            CHECK(r.owner->view().phase == (uncertain ? OwnerPhase::blocked : OwnerPhase::idle));
+            CHECK(r.owner->stats().closed_sent == (uncertain ? 0U : 1U));
+            CHECK(r.owner->stats().lost_sent == (uncertain ? 1U : 0U));
+            CHECK(r.adapter->outstanding() == (uncertain ? 1U : 0U));
+            const auto terminal = r.owner->stats(); const auto reads = udp.receive_calls.size();
+            for (int i = 0; i < 4; ++i) r.owner->step();
+            const auto after = r.owner->stats();
+            CHECK(after.lobby_rx_bridge == before.lobby_rx_bridge && after.lobby_rx_rejected == before.lobby_rx_rejected);
+            CHECK(after.closed_sent == terminal.closed_sent && after.lost_sent == terminal.lost_sent);
+            CHECK(udp.receive_calls.size() == reads && udp.closed.size() == 2 && r.pro.count(FakePro::Event::close) == 1);
+            CHECK(after.lobby_rx_bridge == after.lobby_rx_enqueued + after.lobby_rx_no_peer +
+                  after.lobby_rx_udp_closed + after.lobby_rx_queue_full + after.lobby_rx_rejected);
+            if (uncertain) {
+                udp.close_error = 0; enter(*r.adapter);
+                for (int i = 0; i < 4; ++i) r.owner->step();
+                CHECK(r.pro.opened() == 1 && r.owner->view().phase == OwnerPhase::blocked && udp.closed.size() == 2);
+            }
+            CHECK(udp.sent_remote.empty());
+            udp.on_close = {}; r.pro.hook = {}; // Borrowed fixture callbacks must not outlive locals.
+        }
+    }
+}
+
+void receive_barrier_endpoint_boundaries() {
+    // An empty lobby descriptor must not donate its unused budget to a busy gameplay descriptor.
+    {
+        ScriptedUdp udp; LobbyRig r(LobbyUdpMode::receive_only, true, {}, &udp); r.join();
+        CHECK(r.adapter->udp_open() == 1); udp.flood = true;
+        const int lobby = udp.fd_for(10000), game = udp.fd_for(20001);
+        udp.after_read = [&](int fd, PdpSocketRead& result) { if (fd == lobby) result.call = {-1, EAGAIN}; };
+        r.owner->step();
+        CHECK(std::count(udp.receive_calls.begin(), udp.receive_calls.end(), lobby) == 1);
+        CHECK(std::count(udp.receive_calls.begin(), udp.receive_calls.end(), game) == 8);
+        r.owner->step();
+        CHECK(std::count(udp.receive_calls.begin(), udp.receive_calls.end(), lobby) == 1);
+        CHECK(std::count(udp.receive_calls.begin(), udp.receive_calls.end(), game) == 16);
+        CHECK(!r.owner->view().udp_receive_ready);
+        udp.flood = false; udp.after_read = {}; r.until([&] { return r.owner->view().udp_receive_ready; });
+    }
+    // Invalidation BETWEEN endpoint observations, with another packet queued after the first proof.
+    {
+        ScriptedUdp udp; LobbyRig r(LobbyUdpMode::receive_only, true, {}, &udp); r.join();
+        CHECK(r.adapter->udp_open() == 1); const int lobby = udp.fd_for(10000); bool changed = false;
+        const auto packet = psp_lobby_poll();
+        udp.after_read = [&](int fd, PdpSocketRead& result) {
+            if (!changed && fd == lobby && result.call.value == -1) {
+                changed = true; CHECK(r.adapter->udp_close() == 0); CHECK(r.adapter->udp_open() == 1);
+                udp.inject(10000, remote(2).ipv4, 10000, packet);
+            }
+        };
+        r.owner->step(); CHECK(changed && !r.owner->view().udp_receive_ready && r.owner->stats().barrier_activated == 0);
+        CHECK(udp.receive_calls.size() == 2);
+        udp.after_read = {}; r.until([&] { return r.owner->view().udp_receive_ready; });
+        CHECK(r.owner->stats().barrier_socket_calls == 5 && r.owner->stats().barrier_socket_discarded == 1);
+        CHECK(r.owner->stats().lobby_rx_enqueued == 0);
+    }
+    // Both descriptors finally report empty, but the second EAGAIN uses call EXACTLY 256.
+    {
+        ScriptedUdp udp; LobbyRig r(LobbyUdpMode::receive_only, true, {}, &udp); r.join();
+        CHECK(r.adapter->udp_open() == 1); udp.flood = true;
+        udp.after_read = [&](int, PdpSocketRead& result) {
+            const auto calls = udp.receive_calls.size();
+            if (calls == 248 || calls == 256) result.call = {-1, EAGAIN};
+        };
+        for (int i = 0; i < 16; ++i) r.owner->step();
+        CHECK(udp.receive_calls.size() == 256 && r.owner->stats().barrier_socket_calls == 256);
+        CHECK(r.owner->stats().barrier_socket_discarded == 254);
+        CHECK(r.owner->stats().barrier_activated == 0 && r.owner->stats().barrier_failures == 1);
+        CHECK(!r.owner->view().udp_receive_ready && r.pro.live() == 0 && udp.closed.size() == 2);
+        CHECK(udp.sent_remote.empty());
+    }
 }
 
 void lobby_receive_only_bind_failure() {
@@ -1098,6 +1412,13 @@ void suite() {
     lobby_dry_run_translation();
     lobby_routing_preflight();
     lobby_receive_only();
+    receive_barrier_buffers_and_churn();
+    receive_barrier_ack_and_limits();
+    receive_barrier_control_and_shutdown();
+    receive_barrier_errors_and_retirement();
+    receive_barrier_server_loss_and_generation();
+    receive_post_activation_transport_failure();
+    receive_barrier_endpoint_boundaries();
     lobby_receive_only_bind_failure();
     lobby_receive_only_uncertain_close();
     lobby_disabled_preserves_4c2();

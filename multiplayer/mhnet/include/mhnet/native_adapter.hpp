@@ -5,7 +5,8 @@
 // UDP or gameplay transport here.
 //
 // Locking: state_mutex_ protects all adapter state. No callback (configuration source, clock)
-// and no I/O ever runs while holding it. init_mutex_ only serializes the single configuration
+// and no I/O ever runs while holding it. Receive transactions may take one queue leaf lock
+// (state -> queue); queues never call Adapter. init_mutex_ only serializes the single configuration
 // load at the first authenticatePlayer.
 //
 // Owner contract (4C.2.2), see STAGE4C2_1_NATIVE_ADAPTER.md §7:
@@ -102,6 +103,23 @@ struct PeerTicket {
 };
 struct LedgerEntry { std::uint64_t generation{}; SlotState state{SlotState::free}; RoomSelection room{}; };
 
+class InboundLobbyQueue;
+struct NativeReceiveStats;
+enum class InboundPush : std::uint8_t;
+// Native lifetime identity, deliberately distinct from the core membership generation.
+struct ReceiveToken {
+    std::uint64_t generation{}, epoch{}, revision{};
+};
+inline bool same_receive_token(ReceiveToken a, ReceiveToken b) noexcept {
+    return a.generation == b.generation && a.epoch == b.epoch && a.revision == b.revision;
+}
+struct ReceiveContext {
+    ReceiveToken token{};
+    std::array<PeerTicket, kMaxPeers - 1> peers{};
+    std::size_t count{};
+};
+struct UdpCloseResult { int references{}; std::size_t flushed{}; };
+
 class Adapter {
 public:
     // One active attempt plus up to three attempts awaiting confirmed retirement. A hall entry
@@ -142,6 +160,18 @@ public:
     int udp_open();
     int udp_close();
     std::uint32_t udp_open_count() const;   // Stage 4C.3C: native delivery eligibility gate.
+    // 4C.3C.1A: configured once before the owner starts. Borrowed queue outlives Adapter use.
+    void configure_receive(InboundLobbyQueue& queue);
+    UdpCloseResult close_udp_transaction();
+    bool receive_request(ReceiveContext& out) const;
+    bool acknowledge_receive(const ReceiveContext& context);
+    bool receive_ready(const ReceiveContext& context) const;
+    InboundPush admit_receive(const ReceiveContext& context, const PeerTicket& source,
+                             std::uint16_t port, bool critical, const std::uint8_t* bytes, std::size_t size);
+    int deliver_receive(InboundLobbyQueue& queue, void* buffer, int max_length,
+                        char* sender, unsigned short* port, NativeReceiveStats& stats);
+    std::size_t flush_receive();
+    std::uint64_t receive_flushed() const;
     int send_udp(std::size_t length);    // 4C.2.1: accepted and dropped (no UDP transport).
     int receive_udp() const;             // 4C.2.1: nothing to deliver (0 -> WOULD_BLOCK).
     // Unsupported gameplay TCP (never touch out-parameters).
@@ -199,6 +229,11 @@ private:
     bool publish_locked(const BackendResult& r);
     void check_deadline_locked(std::uint64_t now);
     void session_lost_locked();
+    bool ticket_valid_locked(const PeerTicket& ticket) const;
+    bool receive_eligible_locked() const;
+    ReceiveToken receive_token_locked() const;
+    void invalidate_receive_locked();
+    void advance_udp_epoch_locked();
 
     ConfigSource& config_source_; Clock& clock_;
     // Single-flight initialization.
@@ -215,6 +250,9 @@ private:
     std::uint32_t group_{};
     MatchingInfo roster_{};
     int udp_refs_{};
+    InboundLobbyQueue* receive_queue_{};
+    std::uint64_t udp_epoch_{}, receive_revision_{}, receive_flushed_{};
+    bool receive_acknowledged_{}, receive_exhausted_{};
     std::uint64_t forced_generation_{};   // One-shot -10000 owed to exactly this generation.
     std::uint64_t cancelled_generation_{}; // Retired by the cancel wrapper (proc 29).
     // Attempt.

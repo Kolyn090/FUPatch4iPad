@@ -49,6 +49,10 @@ Status BackendOwner::create(Adapter& adapter, Clock& clock, const OwnerEnvironme
     std::size_t unretired = 0;
     if (adapter.attach_backend(unretired) != Status::ok) return Status::invalid_state;
     owner->attached_ = true; owner->inherited_ = unretired;
+    if (environment.lobby_mode == LobbyUdpMode::receive_only) {
+        if (!environment.lobby_inbound) return Status::invalid_argument;
+        adapter.configure_receive(*environment.lobby_inbound);
+    }
     out = std::move(owner); return Status::ok;
 }
 
@@ -116,39 +120,107 @@ void BackendOwner::drive(std::uint64_t t) noexcept {
     if (active_ && active_->lobby_dry_run && active_->joined && !active_->leave_issued) process_lobby();
     // Stage 4C.3C: pump the receive-only bridge every step while it is open, including through
     // the departure grace (the game's own 0x6205 flows out through the dry-run path meanwhile).
-    if (active_ && active_->lobby_receive && active_->udp_opened && !active_->leave_issued) pump_receive();
+    if (active_ && active_->lobby_receive && active_->udp_opened && !active_->leave_issued) pump_receive(t);
     settle();
 }
 
 // Stage 4C.3C: bounded inbound production. Every receive_lobby outcome is classified exactly
 // once (owner identity: lobby_rx_bridge == enqueued + no_peer + udp_closed + queue_full +
-// rejected). The source identity is captured as an adapter PeerTicket at enqueue; delivery
-// revalidates it (deliver_native_receive), so a departed or re-admitted peer can never be
-// relabelled. Entries are dropped at enqueue while the game's UDP refcount is zero.
-void BackendOwner::pump_receive() noexcept {
-    if (!lobby_bridge_ || !lobby_inbound_) return;
-    (void)lobby_bridge_->pump();                                // Rejections surface in receive_lobby.
+// rejected). Source identity comes from the context frozen BEFORE physical receive; admission
+// and delivery revalidate its original incarnation and full native lifetime token.
+void BackendOwner::pump_receive(std::uint64_t t) noexcept {
+    if (!lobby_bridge_ || !lobby_inbound_ || active_->leave_requested) return;
+    // Cancellation/control progress always ran first. This attempt's time/work limits survive
+    // request churn, even if a close is briefly observed between two opens.
+    if (barrier_active_ && (t - barrier_started_ >= 1000 || barrier_remaining_ == 0)) {
+        ++stats_.barrier_failures; stats_.lobby_in_flushed += adapter_.flush_receive(); force_close(); return;
+    }
+    ReceiveContext requested;
+    if (!adapter_.receive_request(requested)) return;
+    const auto h = socket_->health();
+    if (!h.backend_joined || h.requires_control_closure) return;
+    if (!receive_context_present_ || !same_receive_token(receive_context_.token, requested.token)) {
+        if (barrier_active_) ++stats_.barrier_restarts;
+        receive_context_ = requested; receive_context_present_ = true; barrier_ = {};
+    }
+    if (!adapter_.receive_ready(receive_context_)) {
+        if (!barrier_active_) {
+            barrier_active_ = true; barrier_started_ = t; barrier_remaining_ = 256; ++stats_.barrier_attempts;
+        }
+        // Control publication has priority; do not spend receive work while it is backlogged.
+        if (h.events != 0 || h.pending_control_events != 0) return;
+        const auto before = barrier_;
+        const auto s = lobby_bridge_->discard_receive_step(barrier_, barrier_remaining_);
+        stats_.barrier_socket_calls += barrier_.socket_calls - before.socket_calls;
+        stats_.barrier_socket_discarded += barrier_.socket_discarded - before.socket_discarded;
+        stats_.barrier_staged_discarded += barrier_.staged_discarded - before.staged_discarded;
+        const auto after = socket_->health();
+        if (now() - barrier_started_ >= 1000 || barrier_remaining_ == 0) {
+            ++stats_.barrier_failures; stats_.lobby_in_flushed += adapter_.flush_receive(); force_close(); return;
+        }
+        if (s == Status::ok && after.events == 0 && after.pending_control_events == 0 &&
+            after.backend_joined && !after.requires_control_closure &&
+            adapter_.acknowledge_receive(receive_context_)) {
+            barrier_active_ = false; ++stats_.barrier_activated;
+            return; // Ordinary reads start on a later bounded step, with this frozen context.
+        }
+        if ((s != Status::ok && s != Status::would_block && !pressure(s)) || barrier_remaining_ == 0) {
+            ++stats_.barrier_failures; stats_.lobby_in_flushed += adapter_.flush_receive(); force_close();
+        }
+        return;
+    }
+    // Capture BEFORE physical reads. No re-resolution against a newer Adapter roster later.
+    if (h.events != 0 || h.pending_control_events != 0) return;
+    const ReceiveContext context = receive_context_;
+    const auto core_generation = h.generation;
+    const auto pumped = lobby_bridge_->pump_receive_only();
+    // Terminal recv errors are detected/latching only: no endpoint invalidation or cleanup
+    // has run. Revoke native delivery at the Adapter transaction before closing either socket.
+    // Ordinary EAGAIN/EWOULDBLOCK/EINTR still return ok; unconsumed failures are not datagrams.
+    if (pumped != Status::ok) {
+        if (lobby_bridge_->is_open() &&
+            (pumped == Status::would_block || pumped == Status::pending || pressure(pumped))) return;
+        fail_receive_transport(); return;
+    }
     for (std::size_t n = 0; n < options_.lobby_rx_per_step; ++n) {
         NativeLobbyDatagram d{};
-        const Status s = lobby_bridge_->receive_lobby(d);
-        if (s == Status::would_block) return;
-        ++stats_.lobby_rx_bridge;
-        if (s != Status::ok) {
-            ++stats_.lobby_rx_rejected;
-            continue;
+        const auto received = lobby_bridge_->receive_lobby_result(d);
+        const auto s = received.status;
+        if (!received.consumed) {
+            // Empty/backpressured API calls own no datagram. A consumed codec failure
+            // (even allocation failure) below does own one and must still be counted.
+            if (lobby_bridge_->is_open() &&
+                (s == Status::would_block || s == Status::pending || pressure(s))) return;
+            fail_receive_transport(); return;
         }
-        PeerTicket ticket{};
-        if (!adapter_.resolve_peer(d.source, ticket)) { ++stats_.lobby_rx_no_peer; continue; }
-        const bool critical = native_lobby_critical(d.bytes.data(), d.bytes.size());
-        const auto pushed = lobby_inbound_->push_if_udp_open(adapter_, ticket, d.source_port, critical,
-                                                              d.bytes.data(), d.bytes.size());
+        ++stats_.lobby_rx_bridge;
+        if (s != Status::ok) { ++stats_.lobby_rx_rejected; continue; }
+        const auto health = socket_->health();
+        if (d.generation != core_generation || health.generation != core_generation || health.events ||
+            health.pending_control_events || !health.backend_joined || health.requires_control_closure) {
+            ++stats_.lobby_rx_udp_closed; continue;
+        }
+        const PeerTicket* ticket = nullptr;
+        for (std::size_t i = 0; i < context.count; ++i)
+            if (context.peers[i].mac == d.source) ticket = &context.peers[i];
+        if (!ticket) { ++stats_.lobby_rx_no_peer; continue; }
+        const auto pushed = adapter_.admit_receive(context, *ticket, d.source_port,
+            native_lobby_critical(d.bytes.data(), d.bytes.size()), d.bytes.data(), d.bytes.size());
         if (pushed == InboundLobbyQueue::Push::too_large) { ++stats_.lobby_rx_rejected; continue; }
         if (pushed == InboundLobbyQueue::Push::dropped_full_critical) { ++stats_.lobby_rx_queue_full; continue; }
         if (pushed == InboundLobbyQueue::Push::udp_closed_epoch || pushed == InboundLobbyQueue::Push::closed) {
             ++stats_.lobby_rx_udp_closed; continue;
         }
-        ++stats_.lobby_rx_enqueued;                                     // Includes evict-oldest-normal admissions.
+        ++stats_.lobby_rx_enqueued;
     }
+}
+
+void BackendOwner::fail_receive_transport() noexcept {
+    // Revoke/copy exclusion and exact flush precede remaining socket cleanup. The existing
+    // forced path closes UDP before control and retains any uncertain retirement obligation.
+    stats_.lobby_in_flushed += adapter_.flush_receive();
+    receive_context_present_ = barrier_active_ = false;
+    force_close();
 }
 
 // Closes the receive-only bridge. Returns false when the UDP closure is uncertain; the caller
@@ -165,10 +237,10 @@ bool BackendOwner::close_udp_bridge(bool graceful) noexcept {
     const Status s = lobby_bridge_->close();
     if (s == Status::ok) {
         if (graceful) ++stats_.udp_graceful_closes; else ++stats_.udp_forced_closes;
-        if (lobby_inbound_) stats_.lobby_in_flushed += lobby_inbound_->flush();
+        if (lobby_inbound_) stats_.lobby_in_flushed += adapter_.flush_receive();
         return true;
     }
-    if (lobby_inbound_) stats_.lobby_in_flushed += lobby_inbound_->flush();
+    if (lobby_inbound_) stats_.lobby_in_flushed += adapter_.flush_receive();
     ++stats_.udp_uncertain_closes;               // Never retried, never reopened.
     return false;
 }
@@ -202,7 +274,9 @@ void BackendOwner::process_lobby() noexcept {
 
 void BackendOwner::flush_lobby() noexcept {
     if (lobby_outbound_) stats_.lobby_flushed += lobby_outbound_->flush();
-    if (lobby_inbound_) stats_.lobby_in_flushed += lobby_inbound_->flush();
+    if (lobby_inbound_) stats_.lobby_in_flushed += lobby_mode_ == LobbyUdpMode::receive_only
+        ? adapter_.flush_receive() : lobby_inbound_->flush();
+    receive_context_present_ = barrier_active_ = false; barrier_ = {};
 }
 
 void BackendOwner::drain_events() noexcept {
@@ -515,6 +589,8 @@ OwnerView BackendOwner::view() const noexcept {
     v.leave_requested = active_ && active_->leave_requested; v.joined = active_ && active_->joined;
     if (socket_) { v.socket_present = true; v.socket = socket_->view(); v.health = socket_->health(); v.udp_data_plane = socket_->has_data_plane(); }
     v.lobby_dry_run = active_ && active_->lobby_dry_run;
+    v.udp_receive_ready = receive_context_present_ && adapter_.receive_ready(receive_context_);
+    v.udp_receive_token = receive_context_.token;
     v.udp_bridge_open = active_ && active_->lobby_receive && active_->udp_opened;
     return v;
 }

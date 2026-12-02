@@ -1,5 +1,18 @@
 # FUPatch4iPad / MHPatch — Project Handoff
 
+## Stage 4C.3C.1A accepted checkpoint
+
+[Final independent acceptance](../multiplayer/docs/STAGE4C3C1A_UDP_LIFETIME_SYNC.md#final-independent-acceptance): synchronization accepted, M1 fully resolved and no
+remaining 1A blockers. The upstream UDP epoch gap, nested-open behavior, lock hierarchy and
+exact flush accounting are resolved. Failure linearizes at synchronized Adapter readiness
+revocation/inbound flush before failed-endpoint invalidation or cleanup. Independent checks:
+owner failure ordering/fresh-session recovery **198**; bridge handoff/consumption/saved faults
+**249**; native-host concurrent failure regressions **119** (reported by the independent review).
+Transactional snapshots, closed-receive cardinality and L1 diagnostic freshness remain deferred
+to 1B. Real-loopback EPERM remains an outstanding offline verification limitation. Full Stage
+4C.3C acceptance and physical receive-only validation remain pending. Prior pending-review
+notices are historical and superseded by this checkpoint.
+
 **Last reviewed:** November 28, 2026
 **Active branch:** `experimental/ppsspp-multiplayer` (iPad work merged to `origin/main` via PRs #1/#2; local `main` may lag `origin/main`)
 **Current checkpoint:** iPad patch production-validated (Phase 15-A). Multiplayer work: Stage 4B.5 (experimental hall codec, committed `7734a6f`), Stage 4B.6 (owned real PDP bridge, committed `ae9836d`) Stage 4B.6.1 (bounded active hall diagnostic, committed `fc90fc1`), and **Stage 4B.6.2 (live run, documented, uncommitted)**: actual MHFU in PPSSPP **accepted a translated synthetic 0x6201 and replied with an accepted 0x6202**, corroborated by the PPSSPP log. PPSSPP keeping MHNet in its peer list after departure is unresolved (INFERRED: an installed-build behaviour triggered by MHNet's departure ordering). Stage 4B.6.2 is committed (`a7908a6`). Stage 4B.6.3A (visibility mode, committed `0cbcafa`). **Stage 4B.6.3B (documented, uncommitted): a synthetic MHNet hunter was rendered in actual PSP MHFU in PPSSPP** in two live runs. It was listed in the hall roster with entry and leave notices, removed on departure, and the PPSSPP peer list came back clean. Movement, long-duration sync, native iOS, cross-platform sessions and quests are untested. Stage 4B.6.3B is committed (`9e89187`). Stage 4B.6.4A (movement mode, committed `98c3ef2`). **Stage 4B.6.4B (documented, uncommitted): the synthetic hunter walked and stopped in actual MHFU in PPSSPP.** This closes the PSP-side synthetic diagnostic phase. **Next: Stage 4C native iOS integration**: a read-only [assessment and staged plan](../multiplayer/docs/STAGE4C_NATIVE_INTEGRATION.md) exists, and implementation needs separate authorization. **Stage 4C.0 (committed `6836603`):** native design with the [GameCenterSupport surface](../multiplayer/analysis/ios/GAMECENTERSUPPORT_SURFACE.md). **Stage 4C.1A (committed `faf727f`):** opt-in patcher `--inject-dylib` and `macho-check` ([details](../multiplayer/docs/STAGE4C1A_DYLIB_INJECTION.md)); default patching unchanged. **Stage 4C.1B (implemented):** [logging-only probe dylib](../multiplayer/docs/STAGE4C1B_INSTRUMENTATION.md); test IPA generated (multiplayer/local/stage4c1b/MHFU_probe_ipad.ipa, not installed).
@@ -96,3 +109,12 @@ Not established: outbound PDP, real PTP, translation delivery, native integratio
 | RE exports | `multiplayer/local/stage3{a,b,c,d}/`, `multiplayer/local/stage4b43/` |
 | Capture logs | `~/Desktop/mhnet-pdp-capture.txt`, `~/Desktop/ppsspp-pdp-debug.txt`; corpus in `multiplayer/local/stage4b43/corpus/` |
 | Executables | Native common baseline SHA-256 `25ff0f7e…`; iPad production `6d7bab90…`; PSP `multiplayer/local/psp/EBOOT.*` (ULUS10391) |
+
+
+## Stage 4C.3C.1A synchronization implementation
+
+[Bounded receive barrier and frozen contexts](../multiplayer/docs/STAGE4C3C1A_UDP_LIFETIME_SYNC.md) are implemented, awaiting review. Session-scoped sockets remain bound; Adapter state serializes lifetime eligibility and leaf-queue transactions. Provisional limits are eight socket calls per endpoint/step, 256 per attempt and 1,000 ms; request churn cannot reset them. Exact barrier discards and close-flush results are recorded. No full Stage 4C.3C or transactional statistics acceptance is claimed: Stage 4C.3C.1B and its final matrix remain pending. No physical run or IPA was made.
+
+**1A focused follow-up:** synchronization was accepted in principle; the post-activation transport-failure correction is implemented and awaiting independent re-review. Terminal pump failures now revoke/flush and settle; unconsumed API failures are not datagrams. L1 diagnostic change-signature, statistics snapshots and closed-receive cardinality remain deferred to 1B. See [M1 and L1 record](../multiplayer/docs/STAGE4C3C1A_UDP_LIFETIME_SYNC.md#post-activation-transport-failure-m1).
+
+**M1 ordering follow-up:** the native-only pump now separates terminal recv detection from cleanup. Adapter readiness revocation/queue flush is the failure linearization point, before failed-endpoint invalidation or close. Concurrent receiving-thread regressions check the failed descriptor itself for both ports and uncertain cleanup. Legacy Stage 4B pump behavior is unchanged. Awaiting focused re-review; see [precise ordering](../multiplayer/docs/STAGE4C3C1A_UDP_LIFETIME_SYNC.md#m1-failure-ordering-correction). L1 and the specified 1B items remain deferred.

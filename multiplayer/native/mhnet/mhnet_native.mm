@@ -438,7 +438,7 @@ struct Monitor {
     long long refused_blocked = -1, refused_busy = -1, refused_create = -1, refused_start = -1;
     unsigned long long start_records = 0;
     long long graceful = -1, forced = -1, closes = -1, uncertain_closes = -1, terminal = -1, lost = -1, unknown = -1;
-    unsigned long long lobby_send_sig = ~0ull, lobby_owner_sig = ~0ull, lobby_receive_sig = ~0ull;
+    unsigned long long lobby_send_sig = ~0ull, lobby_owner_sig = ~0ull, lobby_receive_sig = ~0ull, barrier_sig = ~0ull;
 };
 std::mutex g_monitor_mutex;
 Monitor g_monitor;
@@ -549,6 +549,16 @@ void monitor() noexcept {
     }
     // Stage 4C.3C receive-only (values only; change-only). Owner reception and native delivery.
     if (lobby_receive_mode(r)) {
+        const auto bsig = s.barrier_socket_calls + s.barrier_attempts + s.barrier_activated + s.barrier_failures;
+        if (bsig != m.barrier_sig && mhnet_probe::allow(cMonitorStats)) {
+            const Field f[] = {{"attempts", static_cast<long long>(s.barrier_attempts)},
+                {"activated", static_cast<long long>(s.barrier_activated)}, {"failed", static_cast<long long>(s.barrier_failures)},
+                {"restarts", static_cast<long long>(s.barrier_restarts)}, {"calls", static_cast<long long>(s.barrier_socket_calls)},
+                {"socket_discarded", static_cast<long long>(s.barrier_socket_discarded)},
+                {"staged_discarded", static_cast<long long>(s.barrier_staged_discarded)},
+                {"lifetime_flushed", static_cast<long long>(a.receive_flushed())}, {"ready", v.udp_receive_ready ? 1 : 0}};
+            mhnet_probe::post("lobby.barrier", f, 9); m.barrier_sig = bsig;
+        }
         const NativeReceiveSnapshot rx = r->lobby_rx.snapshot();
         const unsigned long long closed_flushed = r->lobby_rx_closed_flushed.load();
         const unsigned long long rsig = rx.delivered + rx.truncated + rx.empty + rx.stale + rx.ref_zero_discard + closed_flushed +
@@ -772,8 +782,9 @@ int h_UdpOpen(id self, SEL cmd) {
     COUNT(cUdpOpen);
     Adapter* a = mhnet_mode();
     if (!a) return o_UdpOpen(self, cmd);
-    if (Runtime* r = runtime(); r && r->lobby_in && r->lobby_mode.load() == static_cast<int>(LobbyUdpMode::receive_only))
-        return r->lobby_in->udp_open(*a);
+    if (Runtime* r = runtime(); r && r->lobby_in && r->lobby_mode.load() == static_cast<int>(LobbyUdpMode::receive_only)) {
+        const int result = a->udp_open(); wake_owner(); return result;
+    }
     return a->udp_open();
 }
 
@@ -787,10 +798,9 @@ void h_UdpClose(id self, SEL cmd, int handle) {
     // once (mirroring the original's flush) so nothing queued before the close can deliver
     // after a reopen; the owner drops entries at enqueue while the count is zero.
     if (Runtime* r = runtime(); r && r->lobby_in && r->lobby_mode.load() == static_cast<int>(LobbyUdpMode::receive_only)) {
-        const auto before = r->lobby_in->stats();
-        (void)r->lobby_in->udp_close(*a);
-        const auto after = r->lobby_in->stats();
-        if (before.depth > after.depth) r->lobby_rx_closed_flushed.fetch_add(before.depth - after.depth);
+        const auto closed = a->close_udp_transaction();
+        r->lobby_rx_closed_flushed.fetch_add(closed.flushed);
+        wake_owner();
         return;
     }
     (void)a->udp_close();
@@ -894,11 +904,11 @@ int h_receiveUDP(id self, SEL cmd, void* buffer, int max_length, char* sender, u
     // Stage 4C.3C: native delivery through the verified §9.6 contract — exact min(size,
     // maxLength) truncation, 16-byte sender alias, logical port, no envelope. Delivery is
     // eligible only while the game's UDP refcount is nonzero (§9.6 `_handleUDP` mirroring):
-    // while closed, one queued entry is consumed and discarded per call, never delivered.
+    // final close flushes synchronously; an unacknowledged context never copies caller data.
     if (Runtime* r = runtime(); lobby_receive_mode(r)) {
-        // Queue lock synchronizes refcount, close/open epoch, pop and copy. A close waits for
+        // Adapter -> queue synchronizes eligibility, epoch, pop and copy. A close waits for
         // in-progress delivery and flushes entries that were not already delivered.
-        return r->lobby_in->deliver(*a, buffer, max_length, sender, port, r->lobby_rx);
+        return a->deliver_receive(*r->lobby_in, buffer, max_length, sender, port, r->lobby_rx);
     }
     return a->receive_udp();   // MHNet dry_run/disabled: 0, nothing written.
 }

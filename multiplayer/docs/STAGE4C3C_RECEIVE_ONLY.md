@@ -3,6 +3,8 @@
 **Status:** implemented and checkpointed as WIP; **not accepted**. Independent review identified six outstanding findings listed below. This record describes the implementation state, not stage acceptance.
 Base: `c5baa5f`. No physical device run, IPA build, codec relaxation, bidirectional UDP activation or mutual visibility is claimed.
 
+**Follow-up:** [Stage 4C.3C.1A synchronization](STAGE4C3C1A_UDP_LIFETIME_SYNC.md) implements the bounded receive barrier, Adapter-owned lifetime gate and leaf queues. It awaits review; accounting and full stage acceptance remain pending. The sections below preserve the original recovery-checkpoint implementation and assessment; the linked 1A record describes the current follow-up.
+
 ## Architecture
 
 Receive-only mode creates `PdpSocketIo` and passes it to `ControlSocket::create` as the session data I/O. After the PRO join succeeds, `BackendOwner` opens `PdpBridge` with `PdpBridgeOptions::transmit=false`. The adapter's joined result is published only after the lobby and gameplay PDP endpoints bind.
@@ -79,7 +81,7 @@ The native-host test also checks malformed, oversized, stranger-source and gamep
 
 ## Outstanding independent acceptance findings
 
-The independent review did not accept the implementation. These findings remain unresolved and must be addressed and re-reviewed before Stage 4C.3C acceptance:
+The independent review did not accept the implementation. These findings were unresolved at the recovery checkpoint. The linked 1A follow-up addresses synchronization and the required exact flush result; independent re-review and 1B accounting acceptance remain required before Stage 4C.3C acceptance:
 
 1. **Upstream UDP epoch gap:** `InboundLobbyQueue::udp_epoch_` is not captured when the physical datagram is received or carried through Session/PDP receive staging. A datagram buffered upstream before close can reach queue admission after reopen. See `multiplayer/mhnet/src/native_owner.cpp` (`BackendOwner::pump_receive`) and `multiplayer/mhnet/src/native_lobby.cpp` (`push_if_udp_open`).
 2. **Non-transactional receive-stat snapshot:** `NativeReceiveStats::snapshot()` independently loads relaxed atomics; counters updated as one logical outcome can be observed at different points. Atomicity prevents data races but does not make the multi-counter snapshot coherent. See `multiplayer/mhnet/src/native_lobby.cpp` (`NativeReceiveStats::snapshot`).
@@ -96,3 +98,5 @@ The independent review did not accept the implementation. These findings remain 
 - Unsupported lobby schemas remain rejected.
 - Gameplay UDP 20001 remains consumed/dropped and PTP remains disabled.
 - Physical server-loss, bind and socket-close behavior still requires device acceptance.
+
+The [post-activation M1 correction](STAGE4C3C1A_UDP_LIFETIME_SYNC.md#post-activation-transport-failure-m1) handles terminal bridge failures and preserves consumed-result accounting. It awaits focused re-review; L1 and the specified 1B corrections remain deferred.
