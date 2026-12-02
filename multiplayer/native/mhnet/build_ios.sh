@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Builds the Stage 4C.2.3 native MHNet integration as a thin arm64 iOS-device dylib: the
-# GameCenterSupport hook layer, the probe's bounded logger and the MHNet core (no PdpBridge
-# socket code). Usage: build_ios.sh [output-dir]   (default: multiplayer/local/stage4c2_3, gitignored)
+# Builds the Stage 4C.3C native MHNet integration as a thin arm64 iOS-device dylib: the
+# GameCenterSupport hook layer, the probe's bounded logger, the MHNet core and the PDP data
+# plane (receive-only: PdpSocketIo/PdpBridge are linked, transmission is disabled at the bridge).
+# Usage: build_ios.sh [output-dir]   (default: multiplayer/local/stage4c2_3, gitignored)
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 repo="$(cd "$here/../../.." && pwd)"
@@ -10,7 +11,7 @@ out="${1:-$repo/multiplayer/local/stage4c2_3}"
 mkdir -p "$out"
 name=libmhnet_native.dylib
 core=()
-for f in "$mhnet"/src/*.cpp; do [[ "$(basename "$f")" == pdp_socket.cpp ]] || core+=("$f"); done
+for f in "$mhnet"/src/*.cpp; do core+=("$f"); done
 xcrun -sdk iphoneos clang++ \
   -target arm64-apple-ios12.0 \
   -std=c++17 -O2 -Wall -Wextra -Werror \

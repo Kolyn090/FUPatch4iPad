@@ -18,6 +18,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <functional>
 #include <map>
 #include <mutex>
@@ -197,6 +198,72 @@ public:
         seen(); std::lock_guard<std::mutex> l(m); auto* c = find(fd); if (!c || !c->open) return {-1, EBADF};
         if (close_error) return {-1, close_error};
         c->open = false; return {0,0};
+    }
+};
+
+class FakeUdp final : public PdpSocketSyscalls {
+public:
+    mutable std::mutex m;
+    int next_fd{200}, bind_error{}, bind_error_after{-1}, close_error{}, recv_error{}, send_error{};
+    std::map<int, TransportEndpoint> bound;
+    std::map<int, std::deque<PdpSocketRead>> reads;
+    std::map<int, std::deque<std::vector<std::uint8_t>>> payloads;
+    std::vector<std::vector<std::uint8_t>> sent;
+    std::vector<int> closed;
+    std::thread::id main_thread{std::this_thread::get_id()};
+    std::atomic<int> socket_calls_off_worker{0};
+    void seen() { if (std::this_thread::get_id() == main_thread) ++socket_calls_off_worker; }
+    PdpSocketCall open() noexcept override {
+        seen(); std::lock_guard<std::mutex> l(m); return {next_fd++, 0};
+    }
+    PdpSocketCall configure(int) noexcept override { return {0, 0}; }
+    PdpSocketCall bind(int fd, TransportEndpoint endpoint) noexcept override {
+        seen(); std::lock_guard<std::mutex> l(m);
+        if (bind_error) return {-1, bind_error};
+        if (bind_error_after == 0) return {-1, EADDRINUSE};
+        if (bind_error_after > 0) --bind_error_after;
+        bound[fd] = endpoint; return {0, 0};
+    }
+    PdpSocketCall local(int fd, TransportEndpoint& endpoint) noexcept override {
+        std::lock_guard<std::mutex> l(m); auto it = bound.find(fd); if (it == bound.end()) return {-1, EBADF};
+        endpoint = it->second; return {0, 0};
+    }
+    PdpSocketCall send(int, TransportEndpoint, const std::uint8_t* data, std::size_t size) noexcept override {
+        seen(); std::lock_guard<std::mutex> l(m);
+        if (send_error) return {-1, send_error};
+        sent.emplace_back(data, data + size); return {static_cast<std::int64_t>(size), 0};
+    }
+    PdpSocketRead receive(int fd, std::uint8_t* data, std::size_t capacity) noexcept override {
+        seen(); std::lock_guard<std::mutex> l(m);
+        if (recv_error) return {{-1, recv_error}, {}, false, false};
+        auto& q = reads[fd];
+        if (q.empty()) return {{-1, EAGAIN}, {}, false, false};
+        PdpSocketRead r = q.front(); q.pop_front();
+        auto& bytes = payloads[fd].front();
+        std::copy_n(bytes.begin(), std::min(bytes.size(), capacity), data);
+        payloads[fd].pop_front();
+        return r;
+    }
+    PdpSocketCall close(int fd) noexcept override {
+        seen(); std::lock_guard<std::mutex> l(m); closed.push_back(fd);
+        return close_error ? PdpSocketCall{-1, close_error} : PdpSocketCall{0, 0};
+    }
+    int fd_for_locked(std::uint16_t port) const {
+        for (const auto& entry : bound) if (entry.second.port == port &&
+            std::find(closed.begin(), closed.end(), entry.first) == closed.end()) return entry.first;
+        return -1;
+    }
+    int fd_for(std::uint16_t port) const {
+        std::lock_guard<std::mutex> l(m);
+        return fd_for_locked(port);
+    }
+    void inject(std::uint16_t port, Ipv4Address source, std::uint16_t source_port,
+                const std::vector<std::uint8_t>& bytes, bool truncated = false) {
+        std::lock_guard<std::mutex> l(m);
+        const int fd = fd_for_locked(port);
+        CHECK(fd >= 0);
+        reads[fd].push_back({{static_cast<std::int64_t>(bytes.size()), 0}, {source, source_port}, true, truncated});
+        payloads[fd].push_back(bytes);
     }
 };
 
@@ -709,6 +776,15 @@ static std::vector<std::uint8_t> lobby_record(std::uint16_t key, std::uint8_t fa
     d[30] = 0xe7; d[31] = 0xaa; d[32] = 0xff; d[33] = 0xff;
     return d;
 }
+static std::vector<std::uint8_t> psp_lobby_record(std::uint16_t key) {
+    std::vector<std::uint8_t> d(24, 0);
+    d[0] = 0x11; d[1] = 0x22; d[2] = 0x33; d[3] = 0x44;
+    d[4] = 2; d[5] = 0x10; d[6] = static_cast<std::uint8_t>(key >> 8); d[7] = static_cast<std::uint8_t>(key);
+    d[12] = 0x01; d[13] = 0x23;
+    d[14] = 0xff; d[15] = 0xff; d[16] = 0xff; d[17] = 0xff; d[18] = 0xff; d[19] = 0xff;
+    d[20] = 2; d[22] = 0xff; d[23] = 0xff;
+    return d;
+}
 // Multi-record native lobby datagram (Stage 4C.3B.1): BE32 sequence + `count` 30-byte records,
 // every record addressed to `alias16`.
 static std::vector<std::uint8_t> lobby_records(std::uint16_t key, std::uint8_t family, const char* alias16, int count) {
@@ -733,11 +809,14 @@ static std::string broadcast_alias() {
     NativePeerAlias a{}; CHECK(encode_broadcast(kBroadcastMac, a) == Status::ok); return std::string(a.begin(), a.end());
 }
 static void reset_lobby(FakePro& pro, const std::string& config, const std::string& capture_dir = {}, std::uint64_t limit = 0,
-                        std::function<void()> tap_hook = nullptr) {
+                        std::function<void()> tap_hook = nullptr,
+                        LobbyUdpMode lobby_mode = LobbyUdpMode::disabled,
+                        PdpSocketSyscalls* udp_calls = nullptr) {
     MHNetNativeTestEnvironment e;
     e.config_path = config; e.calls = &pro; e.interfaces = &g_ifs;
     e.thread.busy_interval_ms = 1; e.thread.idle_interval_ms = 5;
     e.capture_directory = capture_dir; e.capture_limit_bytes = limit; e.lobby_tap_hook = std::move(tap_hook);
+    e.lobby_mode = lobby_mode; e.udp_calls = udp_calls;
     CHECK(mhnet_native_test_reset_runtime(e));
     clear_calls();
 }
@@ -749,12 +828,92 @@ static std::string only_capture(const std::string& dir) {
     if (DIR* d = opendir(dir.c_str())) { while (dirent* e = readdir(d)) if (std::strncmp(e->d_name, "mhnet-lobby-", 12) == 0) found = dir + "/" + e->d_name; closedir(d); }
     return found;
 }
+static void test_lobby_receive(GameCenterSupport* g) {
+    FakePro pro; pro.members = {remote()};
+    FakeUdp udp;
+    reset_lobby(pro, write_config("lobby-receive.json", config_with("\"lobby_udp\": \"receive_only\"").c_str()),
+                {}, 0, nullptr, LobbyUdpMode::receive_only, &udp);
+    g_return_int = 99;
+    [g authenticatePlayer];
+    enter(g);
+    CHECK(poll_first(g, kFlagSuccess) == kFlagSuccess);
+    OwnerThread* o = mhnet_native_test_owner();
+    CHECK(o);
+    CHECK(wait_for([&] { return o->view().udp_data_plane && o->view().udp_bridge_open; }));
+    CHECK(udp.fd_for(10000) >= 0 && udp.fd_for(20001) >= 0);
+    CHECK([g UdpOpen] == 1);
+
+    const auto psp = psp_lobby_record(0x6003);
+    udp.inject(10000, remote().ipv4, 10000, psp);
+    CHECK(wait_for([&] { return o->stats().lobby_rx_enqueued == 1; }));
+    char buf[64]; char sender[20]; unsigned short port = 0;
+    std::memset(buf, 0x5A, sizeof buf); std::memset(sender, 0x5A, sizeof sender);
+    CHECK([g receiveUDP:buf maxLength:64 sender:sender recvPort:&port] == 34);
+    CHECK(port == 10000);
+    NativePeerAlias alias{}; CHECK(encode_unicast(remote().mac, alias) == Status::ok);
+    CHECK(std::memcmp(sender, alias.data(), 16) == 0);
+    CHECK(buf[0] == 0x11 && buf[3] == 0x44 && buf[4] == 2 && buf[7] == 3);
+
+    udp.inject(10000, remote().ipv4, 10000, psp);
+    CHECK(wait_for([&] { return o->stats().lobby_rx_enqueued == 2; }));
+    std::memset(buf, 0x5A, sizeof buf);
+    CHECK([g receiveUDP:buf maxLength:10 sender:sender recvPort:&port] == 10);
+    CHECK(buf[10] == 0x5A && port == 10000);
+    CHECK(mhnet_native_test_lobby().rx_truncated == 1);
+
+    char empty_sender[16]; std::memset(empty_sender, 0x5A, 16);
+    CHECK([g receiveUDP:buf maxLength:64 sender:empty_sender recvPort:&port] == 0);
+    CHECK(mhnet_native_test_lobby().rx_empty >= 1);
+    CHECK([g receiveUDP:nil maxLength:64 sender:empty_sender recvPort:&port] == 0);
+    CHECK([g receiveUDP:buf maxLength:64 sender:nil recvPort:&port] == 0);
+    CHECK([g receiveUDP:buf maxLength:0 sender:empty_sender recvPort:&port] == 0);
+
+    [g UdpClose:0];
+    udp.inject(10000, remote().ipv4, 10000, psp);
+    CHECK(wait_for([&] { return o->stats().lobby_rx_udp_closed == 1; }));
+    CHECK([g UdpOpen] == 1);
+    CHECK([g receiveUDP:buf maxLength:64 sender:sender recvPort:&port] == 0);
+    CHECK(mhnet_native_test_lobby().owner_rx_udp_closed == 1);
+
+    const std::vector<std::uint8_t> malformed{0x11, 0x22};
+    udp.inject(10000, remote().ipv4, 10000, malformed);
+    const std::vector<std::uint8_t> too_large(8193, 1);
+    udp.inject(10000, remote().ipv4, 10000, too_large);
+    udp.inject(10000, {192,168,1,99}, 10000, psp);
+    udp.inject(20001, remote().ipv4, 20001, psp);
+    CHECK(wait_for([&] { return o->stats().lobby_rx_rejected +
+                               o->stats().lobby_rx_no_peer +
+                               o->stats().lobby_rx_bridge > 0; }));
+
+    cancel_wrapper(g, false);
+    CHECK(wait_for([&] { return pro.live() == 0 && mhnet_native_test_adapter()->outstanding() == 0; }));
+    CHECK(udp.closed.size() >= 2);
+    CHECK(udp.sent.empty());
+    [g matchEnd];
+    mhnet_native_shutdown();
+}
+
+static void test_lobby_receive_bind_failure(GameCenterSupport* g) {
+    FakePro pro; pro.members = {remote()};
+    FakeUdp udp; udp.bind_error_after = 1;
+    reset_lobby(pro, write_config("lobby-receive-bind.json", config_with("\"lobby_udp\": \"receive_only\"").c_str()),
+                {}, 0, nullptr, LobbyUdpMode::receive_only, &udp);
+    [g authenticatePlayer];
+    enter(g);
+    CHECK(wait_for([&] { return mhnet_native_test_owner() &&
+                               mhnet_native_test_owner()->stats().udp_open_failures >= 1; }));
+    CHECK([g isFirstMatchMaking] == kFlagFailure);
+    CHECK(!mhnet_native_test_owner()->view().udp_bridge_open);
+    CHECK(udp.sent.empty());
+    mhnet_native_shutdown();
+}
 static void test_lobby_modes(GameCenterSupport* g) {
     const auto rec = lobby_record(0x6003, 2, "024d48000002\0\0\0\0");
-    // Absent field (4C.2 config), disabled, and the valid-but-unauthorized modes: effective
-    // disabled, no queue, 4C.2 send/receive results (0, dropped; receive 0, nothing written).
+    // Absent field (4C.2 config), disabled, and the valid-but-unauthorized bidirectional mode:
+    // effective disabled, no queue, 4C.2 send/receive results. Receive-only is exercised by
+    // the dedicated test_lobby_receive suite below.
     for (const std::string& cfg : {std::string(kValidConfig), config_with("\"lobby_udp\": \"disabled\""),
-                                   config_with("\"lobby_udp\": \"receive_only\""), config_with("\"lobby_udp\": \"bidirectional\""),
+                                   config_with("\"lobby_udp\": \"bidirectional\""),
                                    config_with("\"lobby_capture\": true")}) {
         FakePro pro; pro.members = {remote()};
         const std::string cap = g_dir + "/cap-off"; mkdir(cap.c_str(), 0700);
@@ -876,8 +1035,8 @@ static void test_lobby_dry_run(GameCenterSupport* g, const std::string& log_path
     mhnet_native_test_monitor();
     mhnet_probe::flush();
     const std::string log = read_file(log_path);
-    for (const char* needle : {"lobby_udp requested=1 effective=1 capture=0 \"dry_run\"", "lobby_udp requested=2 effective=0",
-                               "lobby_udp requested=3 effective=0", "lobby.out", "\"translated\"", "\"rejected\"", "lobby.send accepted=", "data_plane=0"})
+    for (const char* needle : {"lobby_udp requested=1 effective=1 capture=0 \"dry_run\"", "lobby_udp requested=3 effective=0",
+                               "lobby.out", "\"translated\"", "\"rejected\"", "lobby.send accepted=", "data_plane=0"})
         if (log.find(needle) == std::string::npos) { std::fprintf(stderr, "log lacks %s\n", needle); ++g_failures; }
     for (const char* secret : {"192.168.", "024d48", "02:4d:48"})
         if (log.find(secret) != std::string::npos) { std::fprintf(stderr, "log leaks %s\n", secret); ++g_failures; }
@@ -1167,7 +1326,7 @@ static void test_startup_diagnostics() {
     // (a) The retention limit is already reached: eight existing log files.
     for (int i = 0; i < 8; ++i) write_config(("startup/MHNetDiagnostics/mhnet-native-old" + std::to_string(i) + ".log").c_str(), "x");
     // A valid dry-run configuration plus the lnprobe marker, both to be refused.
-    write_config("startup/MHNetConfig/mhnet.json", config_with("\"lobby_udp\": \"dry_run\", \"lobby_capture\": true").c_str());
+    write_config("startup/MHNetConfig/mhnet.json", config_with("\"lobby_udp\": \"receive_only\", \"lobby_capture\": true").c_str());
     write_config("startup/MHNetConfig/lnprobe", "");
     const IMP update_before = imp_of(object_getClass(g), "update");
     const MHNetNativeStatus s0 = mhnet_native_initialize(base.c_str());
@@ -1319,6 +1478,8 @@ int main() {
         test_shutdown_lifecycle(g);
         test_startup_diagnostics(g, mhnet_probe::log_path());
         test_local_network_probe(g, mhnet_probe::log_path());
+        test_lobby_receive(g);
+        test_lobby_receive_bind_failure(g);
         test_lobby_modes(g);
         test_lobby_dry_run(g, mhnet_probe::log_path());
         test_lobby_capture(g);

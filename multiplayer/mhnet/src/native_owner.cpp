@@ -34,11 +34,11 @@ const char* start_operation_name(StartOperation o) noexcept {
 BackendOwner::BackendOwner(Adapter& adapter, Clock& clock, const OwnerEnvironment& e, const OwnerOptions& o) noexcept
     : adapter_(adapter), clock_(clock), calls_(e.calls ? *e.calls : posix_control_socket_syscalls()),
       interfaces_(e.interfaces), lobby_outbound_(e.lobby_outbound), lobby_inbound_(e.lobby_inbound),
-      lobby_tap_(e.lobby_tap), options_(o) {}
+      lobby_tap_(e.lobby_tap), lobby_mode_(e.lobby_mode), udp_calls_(e.udp_calls), options_(o) {}
 
 Status BackendOwner::create(Adapter& adapter, Clock& clock, const OwnerEnvironment& environment,
                             const OwnerOptions& o, std::unique_ptr<BackendOwner>& out) noexcept {
-    if (!o.lobby_per_step || o.lobby_per_step > 64 || !o.leave_timeout_ms || o.leave_timeout_ms > 60000 || o.departure_grace_ms > 5000 || !o.commands_per_step || o.commands_per_step > 16 || !o.event_batches_per_step ||
+    if (!o.lobby_per_step || o.lobby_per_step > 64 || !o.lobby_rx_per_step || o.lobby_rx_per_step > 64 || !o.leave_timeout_ms || o.leave_timeout_ms > 60000 || o.departure_grace_ms > 5000 || !o.commands_per_step || o.commands_per_step > 16 || !o.event_batches_per_step ||
         o.event_batches_per_step > 8 || !o.connect_timeout_ms || !o.work_per_step || o.work_per_step > 32) return Status::invalid_argument;
     if (ProControl(o.control).configuration_status() != Status::ok) return Status::invalid_argument;
     std::unique_ptr<BackendOwner> owner;
@@ -114,11 +114,68 @@ void BackendOwner::drive(std::uint64_t t) noexcept {
     if (active_) drain_events();
     if (active_) issue_operations(t);
     if (active_ && active_->lobby_dry_run && active_->joined && !active_->leave_issued) process_lobby();
+    // Stage 4C.3C: pump the receive-only bridge every step while it is open, including through
+    // the departure grace (the game's own 0x6205 flows out through the dry-run path meanwhile).
+    if (active_ && active_->lobby_receive && active_->udp_opened && !active_->leave_issued) pump_receive();
     settle();
 }
 
+// Stage 4C.3C: bounded inbound production. Every receive_lobby outcome is classified exactly
+// once (owner identity: lobby_rx_bridge == enqueued + no_peer + udp_closed + queue_full +
+// rejected). The source identity is captured as an adapter PeerTicket at enqueue; delivery
+// revalidates it (deliver_native_receive), so a departed or re-admitted peer can never be
+// relabelled. Entries are dropped at enqueue while the game's UDP refcount is zero.
+void BackendOwner::pump_receive() noexcept {
+    if (!lobby_bridge_ || !lobby_inbound_) return;
+    (void)lobby_bridge_->pump();                                // Rejections surface in receive_lobby.
+    for (std::size_t n = 0; n < options_.lobby_rx_per_step; ++n) {
+        NativeLobbyDatagram d{};
+        const Status s = lobby_bridge_->receive_lobby(d);
+        if (s == Status::would_block) return;
+        ++stats_.lobby_rx_bridge;
+        if (s != Status::ok) {
+            ++stats_.lobby_rx_rejected;
+            continue;
+        }
+        PeerTicket ticket{};
+        if (!adapter_.resolve_peer(d.source, ticket)) { ++stats_.lobby_rx_no_peer; continue; }
+        const bool critical = native_lobby_critical(d.bytes.data(), d.bytes.size());
+        const auto pushed = lobby_inbound_->push_if_udp_open(adapter_, ticket, d.source_port, critical,
+                                                              d.bytes.data(), d.bytes.size());
+        if (pushed == InboundLobbyQueue::Push::too_large) { ++stats_.lobby_rx_rejected; continue; }
+        if (pushed == InboundLobbyQueue::Push::dropped_full_critical) { ++stats_.lobby_rx_queue_full; continue; }
+        if (pushed == InboundLobbyQueue::Push::udp_closed_epoch || pushed == InboundLobbyQueue::Push::closed) {
+            ++stats_.lobby_rx_udp_closed; continue;
+        }
+        ++stats_.lobby_rx_enqueued;                                     // Includes evict-oldest-normal admissions.
+    }
+}
+
+// Closes the receive-only bridge. Returns false when the UDP closure is uncertain; the caller
+// must then block the owner exactly like an uncertain control close. Graceful (departure): the
+// bridge stayed open through the 500 ms grace and closes before PRO DISCONNECT. Forced (failure,
+// deadline, shutdown, server loss): immediate. Never runs on a game thread.
+bool BackendOwner::close_udp_bridge(bool graceful) noexcept {
+    if (!lobby_bridge_) return true;
+    if (lobby_bridge_->state() == PdpBridgeState::closed) return true;
+    if (lobby_bridge_->state() == PdpBridgeState::closure_uncertain) {
+        ++stats_.udp_uncertain_closes;
+        return false;
+    }
+    const Status s = lobby_bridge_->close();
+    if (s == Status::ok) {
+        if (graceful) ++stats_.udp_graceful_closes; else ++stats_.udp_forced_closes;
+        if (lobby_inbound_) stats_.lobby_in_flushed += lobby_inbound_->flush();
+        return true;
+    }
+    if (lobby_inbound_) stats_.lobby_in_flushed += lobby_inbound_->flush();
+    ++stats_.udp_uncertain_closes;               // Never retried, never reopened.
+    return false;
+}
+
 // Stage 4C.3B dry run: translate queued native lobby datagrams with this session's registry and
-// codec gate. Never opens a PDP owner or socket and never sends.
+// codec gate. Never opens a PDP owner or socket and never sends. In receive-only mode the same
+// path keeps running (outbound stays translated-and-counted, never transmitted — §9.8).
 void BackendOwner::process_lobby() noexcept {
     if (!lobby_outbound_) return;
     static thread_local OutboundLobbyEntry entry;          // 8 KiB: off the owner's stack.
@@ -145,7 +202,7 @@ void BackendOwner::process_lobby() noexcept {
 
 void BackendOwner::flush_lobby() noexcept {
     if (lobby_outbound_) stats_.lobby_flushed += lobby_outbound_->flush();
-    if (lobby_inbound_) lobby_inbound_->flush();
+    if (lobby_inbound_) stats_.lobby_in_flushed += lobby_inbound_->flush();
 }
 
 void BackendOwner::drain_events() noexcept {
@@ -160,6 +217,23 @@ void BackendOwner::drain_events() noexcept {
                 else if (r->original.kind == ProOperationKind::join && r->status == Status::ok && r->joined_roster) {
                     a.joined = true;
                     if (a.leave_requested) ++stats_.late_results_suppressed;    // Late success after cancel.
+                    else if (a.lobby_receive && !a.udp_opened) {
+                        // Stage 4C.3C (review refinement 1): the joined result — the game-visible
+                        // matchmaking success — is NOT published until the receive-only binds
+                        // succeed. PdpBridge::open binds the exact local endpoints (10000 and
+                        // 20001) in this joined generation. On failure the session is force-closed
+                        // before anything was published: the settled close delivers the terminal
+                        // result for the still-pending attempt (first flag -1), the PRO join is
+                        // torn down, and no transient successful hall entry can exist.
+                        const Status bo = lobby_bridge_ ? lobby_bridge_->open() : Status::invalid_state;
+                        if (bo != Status::ok) {
+                            ++stats_.udp_open_failures;
+                            force_close();
+                            return;
+                        }
+                        a.udp_opened = true; ++stats_.udp_opens;
+                        deliver(ResultKind::joined, a.generation, &*r->joined_roster);
+                    }
                     else deliver(ResultKind::joined, a.generation, &*r->joined_roster);
                 }
                 // Failed login/join: the Session blocks control; ControlSocket closes on its next step.
@@ -186,6 +260,17 @@ void BackendOwner::issue_operations(std::uint64_t t) noexcept {
                 // Departure grace (§7 of the 4C.2.1 contract): control, time and membership keep
                 // running so the departure is observed before PRO DISCONNECT. Nothing is published.
                 if (t - a.leave_started < options_.departure_grace_ms) return;
+                // Stage 4C.3C (§9.5 ordering): the UDP bridge closes at the END of the grace and
+                // BEFORE PRO DISCONNECT, so the game's own departure is still observed. An
+                // uncertain UDP close blocks the owner like an uncertain control close: the leave
+                // is not issued and no new session can start.
+                if (a.lobby_receive && a.udp_opened) {
+                if (!close_udp_bridge(true)) {
+                    uncertain_ = a.generation;
+                    force_close();
+                    return;
+                }
+                }
                 ProOperationToken token{}; const auto s = socket_->leave(token);
                 if (s == Status::ok) { a.leave_issued = true; ++stats_.graceful_leaves; }
                 else if (s != Status::would_block && !pressure(s)) { force_close(); return; }   // Retry receipt/pressure later.
@@ -210,6 +295,19 @@ void BackendOwner::issue_operations(std::uint64_t t) noexcept {
 }
 
 void BackendOwner::force_close() noexcept {
+    // Stage 4C.3C (§9.5 forced ordering): UDP first, immediately and without grace, then the
+    // control socket. An uncertain UDP close blocks the owner like an uncertain control close;
+    // the control close still proceeds so no control resource leaks, and the uncertain marker
+    // forbids every later session regardless of the control outcome.
+    if (lobby_bridge_ && active_ && active_->lobby_receive) {
+        if (active_->udp_opened &&
+            (lobby_bridge_->state() == PdpBridgeState::open ||
+             lobby_bridge_->state() == PdpBridgeState::degraded)) {
+            if (!close_udp_bridge(false)) uncertain_ = active_->generation;
+        } else if (lobby_bridge_->state() == PdpBridgeState::closure_uncertain) {
+            uncertain_ = active_->generation;
+        }
+    }
     ++stats_.forced_closes; (void)socket_->shutdown();       // Invalidates the Session, single close.
 }
 
@@ -257,10 +355,33 @@ void BackendOwner::settle() noexcept {
         // independently confirm server-side membership removal, which PRO never acknowledges. A fresh ControlSocket is used
         // for the next generation, so nothing from this one can leak into it.
         const auto a = *active_; active_.reset();
+        // Stage 4C.3C: the bridge may still be open (paths that close the control socket without
+        // force_close, e.g. a server-side reset observed as closed). Close it now, before the
+        // socket is destroyed; an uncertain outcome blocks the owner for the process lifetime.
+        bool udp_uncertain = false;
+        if (lobby_bridge_ && a.lobby_receive && a.udp_opened) {
+            if (!close_udp_bridge(false)) {
+                uncertain_ = a.generation;
+                udp_uncertain = true;
+            }
+        }
+        flush_lobby();
+        lobby_bridge_.reset(); lobby_io_.reset();
         retire_socket(); socket_.reset();
-        deliver(a.joined || a.leave_requested ? ResultKind::closed : ResultKind::failed, a.generation);
+        if (udp_uncertain || uncertain_ == a.generation)
+            deliver(ResultKind::lost, a.generation);
+        else
+            deliver(a.joined || a.leave_requested ? ResultKind::closed : ResultKind::failed, a.generation);
     } else if (phase == ControlSocketPhase::closure_uncertain) {
         const auto g = active_->generation; active_.reset();
+        if (lobby_bridge_) {
+            if (lobby_bridge_->state() == PdpBridgeState::closure_uncertain)
+                uncertain_ = g;
+            else if (!close_udp_bridge(false))
+                uncertain_ = g;
+        }
+        flush_lobby();
+        lobby_bridge_.reset(); lobby_io_.reset();
         retire_socket(); ++stats_.uncertain_closes; uncertain_ = g;   // Socket retained, never reset.
         deliver(ResultKind::lost, g);
     }
@@ -277,8 +398,10 @@ void BackendOwner::start_pending(std::uint64_t) noexcept {
         if (!same_room(p.room, c.hall.room)) { ++stats_.protocol_errors; deliver(ResultKind::failed, p.generation); return; }
         sc.local = PeerConfig{c.mac, c.lan.local, c.nickname}; sc.server = c.lan.server;
         sc.room = c.hall.room; sc.lan = c.lan; sc.control = options_.control;
-        // Stage 4C.3B: the hall codec gate is needed to translate real hall traffic in the dry run.
-        sc.experimental_hall = c.lobby_udp == LobbyUdpMode::dry_run && lobby_outbound_ != nullptr;
+        // Stage 4C.3B: the hall codec gate is needed to translate real hall traffic in the dry
+        // run. Stage 4C.3C: receive-only shares it (both directions translate through it).
+        sc.experimental_hall = (c.lobby_udp == LobbyUdpMode::dry_run || c.lobby_udp == LobbyUdpMode::receive_only) &&
+                               (lobby_outbound_ != nullptr || lobby_mode_ == LobbyUdpMode::receive_only);
     } catch (const std::bad_alloc&) {
         ++stats_.create_failures; note_start_failure(p.generation, StartOperation::configuration, Status::resource_exhausted, 0);
         deliver(ResultKind::failed, p.generation); return;
@@ -287,8 +410,20 @@ void BackendOwner::start_pending(std::uint64_t) noexcept {
     so.source = TransportEndpoint{c.lan.local, 0}; so.interfaces = interfaces_;
     so.connect_timeout_ms = options_.connect_timeout_ms; so.work_per_step = options_.work_per_step;
     std::unique_ptr<ControlSocket> created;
-    const Status made = ControlSocket::create(sc, so, created, calls_);
+    // Stage 4C.3C: in receive-only mode the owner owns the PDP data plane and passes it to the
+    // ControlSocket as the explicit data io (replacing the fail-closed ClosedDataIo). The io
+    // and bridge live for this generation only and are retired with the session.
+    if (lobby_mode_ == LobbyUdpMode::receive_only) {
+        try {
+            lobby_io_.reset(new PdpSocketIo(udp_calls_ ? *udp_calls_ : posix_pdp_socket_syscalls()));
+        } catch (const std::bad_alloc&) {
+            ++stats_.create_failures; note_start_failure(p.generation, StartOperation::configuration, Status::resource_exhausted, 0);
+            deliver(ResultKind::failed, p.generation); return;
+        }
+    }
+    const Status made = lobby_io_ ? ControlSocket::create(sc, so, created, calls_, *lobby_io_) : ControlSocket::create(sc, so, created, calls_);
     if (made != Status::ok) {
+        lobby_io_.reset();
         ++stats_.create_failures; note_start_failure(p.generation, StartOperation::create, made, 0);
         deliver(ResultKind::failed, p.generation); return;
     }
@@ -301,17 +436,36 @@ void BackendOwner::start_pending(std::uint64_t) noexcept {
         ++stats_.joins_withdrawn_at_start; deliver(ResultKind::failed, p.generation); return;   // No descriptor exists yet.
     }
     socket_ = std::move(created);
+    // Stage 4C.3C: construct the receive-only bridge over the session's data plane. Transmit is
+    // disabled at the transport level (PdpBridgeOptions::transmit == false), so physical UDP
+    // sending is impossible regardless of future call sites. The bridge opens only after the
+    // PRO join succeeds (see drain_events), before the joined result is published.
+    if (lobby_mode_ == LobbyUdpMode::receive_only && lobby_io_) {
+        try {
+            PdpBridgeOptions bo;
+            bo.experimental_hall = sc.experimental_hall;   // Must equal the Session configuration.
+            bo.transmit = false;                           // Enforced receive-only (review refinement 2).
+            lobby_bridge_.reset(new PdpBridge(*socket_->data_plane_session(), *lobby_io_, bo));
+        } catch (const std::bad_alloc&) {
+            ++stats_.create_failures; note_start_failure(p.generation, StartOperation::configuration, Status::resource_exhausted, 0);
+            socket_.reset(); lobby_io_.reset();
+            deliver(ResultKind::failed, p.generation); return;
+        }
+    }
     const auto s = socket_->start(now());                      // Fresh monotonic time for the connect deadline.
     if (s == Status::pending || s == Status::ok) {
-        active_ = Active{p.generation}; active_->lobby_dry_run = sc.experimental_hall; ++stats_.joins_started; return;
+        active_ = Active{p.generation}; active_->lobby_dry_run = sc.experimental_hall;
+        active_->lobby_receive = lobby_mode_ == LobbyUdpMode::receive_only; ++stats_.joins_started; return;
     }
     ++stats_.start_failures;
     { const StartFailure f = classify_start_failure(p.generation, s); note_start_failure(f.generation, f.operation, f.status, f.error); }
     if (socket_->view().phase == ControlSocketPhase::closure_uncertain) {
         retire_socket(); ++stats_.uncertain_closes; uncertain_ = p.generation;
+        lobby_bridge_.reset(); lobby_io_.reset();
         deliver(ResultKind::lost, p.generation); return;
     }
     retire_socket(); socket_.reset();                          // Descriptor (if any) confirmed closed.
+    lobby_bridge_.reset(); lobby_io_.reset();
     deliver(ResultKind::failed, p.generation);
 }
 
@@ -361,6 +515,7 @@ OwnerView BackendOwner::view() const noexcept {
     v.leave_requested = active_ && active_->leave_requested; v.joined = active_ && active_->joined;
     if (socket_) { v.socket_present = true; v.socket = socket_->view(); v.health = socket_->health(); v.udp_data_plane = socket_->has_data_plane(); }
     v.lobby_dry_run = active_ && active_->lobby_dry_run;
+    v.udp_bridge_open = active_ && active_->lobby_receive && active_->udp_opened;
     return v;
 }
 

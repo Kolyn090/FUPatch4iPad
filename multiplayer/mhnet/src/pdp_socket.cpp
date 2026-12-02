@@ -192,6 +192,11 @@ Status PdpBridge::close() noexcept {
 }
 Status PdpBridge::submit_lobby(const MacAddress& destination, LobbyInput input, PdpBridgeSubmit& out) noexcept {
     if (!healthy()) return Status::invalid_state;
+    // Stage 4C.3C (review refinement 2): enforced receive-only transport. The gate sits before
+    // every preflight, reservation and socket operation, so a receive-only bridge cannot
+    // transmit even by accidental or future submission. unsupported_profile mirrors the
+    // existing "capability not enabled" status used for the TCP/data-plane opt-outs.
+    if (!options_.transmit) return Status::unsupported_profile;
     if (input.size != 0 && input.data == nullptr) return Status::invalid_argument;
     if (input.size > kMaxPdpDatagram) return Status::too_large;
     // Routing preflight uses the codec's own validated parser (same allowlist/gate as translation).

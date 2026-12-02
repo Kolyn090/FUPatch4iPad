@@ -51,7 +51,7 @@ if(APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
     # Stage 4C.2.2 real PRO backend owner (ControlSocket in LAN mode + one worker thread).
     find_package(Threads REQUIRED)
     add_library(mhnet_native_owner STATIC src/native_owner.cpp)
-    target_link_libraries(mhnet_native_owner PUBLIC mhnet_control_socket Threads::Threads)
+    target_link_libraries(mhnet_native_owner PUBLIC mhnet_control_socket mhnet_pdp_socket Threads::Threads)
     set_target_properties(mhnet_native_owner PROPERTIES CXX_EXTENSIONS OFF)
     mhnet_warnings(mhnet_native_owner)
     add_executable(mhnet_pro_probe tools/pro_probe_main.cpp)

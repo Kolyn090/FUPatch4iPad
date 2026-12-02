@@ -11,7 +11,9 @@
 #include <cerrno>
 #include <chrono>
 #include <cstring>
+#include <deque>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -50,6 +52,55 @@ public:
     std::function<void(std::size_t)> hook;           // Runs inside the listing (call number from 1).
     Interfaces() { value.entries[0] = {{127,0,0,1}, true, true, true}; value.entries[1] = {kLocal, true, true, false}; value.count = 2; }
     Status list(LocalInterfaceList& out) noexcept override { ++calls; if (hook) hook(calls); out = value; return Status::ok; }
+};
+class ScriptedUdp final : public PdpSocketSyscalls {
+public:
+    int next_fd{200}, bind_error{}, bind_error_after{-1}, close_error{}, recv_error{};
+    std::map<int, TransportEndpoint> bound;
+    std::map<int, std::deque<PdpSocketRead>> reads;
+    std::map<int, std::deque<TransportBytes>> payloads;
+    std::vector<TransportEndpoint> sent_remote;
+    std::vector<int> closed;
+    PdpSocketCall open() noexcept override { return {next_fd++, 0}; }
+    PdpSocketCall configure(int) noexcept override { return {0, 0}; }
+    PdpSocketCall bind(int fd, TransportEndpoint endpoint) noexcept override {
+        if (bind_error) return {-1, bind_error};
+        if (bind_error_after == 0) return {-1, EADDRINUSE};
+        if (bind_error_after > 0) --bind_error_after;
+        bound[fd] = endpoint; return {0, 0};
+    }
+    PdpSocketCall local(int fd, TransportEndpoint& endpoint) noexcept override {
+        auto it = bound.find(fd); if (it == bound.end()) return {-1, EBADF};
+        endpoint = it->second; return {0, 0};
+    }
+    PdpSocketCall send(int, TransportEndpoint remote, const std::uint8_t*, std::size_t size) noexcept override {
+        sent_remote.push_back(remote); return {static_cast<std::int64_t>(size), 0};
+    }
+    PdpSocketRead receive(int fd, std::uint8_t* data, std::size_t capacity) noexcept override {
+        if (recv_error) return {{-1, recv_error}, {}, false, false};
+        auto& q = reads[fd];
+        if (q.empty()) return {{-1, EAGAIN}, {}, false, false};
+        PdpSocketRead r = q.front(); q.pop_front();
+        auto& bytes = payloads[fd].front();
+        std::copy_n(bytes.begin(), std::min(bytes.size(), capacity), data);
+        payloads[fd].pop_front();
+        return r;
+    }
+    PdpSocketCall close(int fd) noexcept override {
+        closed.push_back(fd);
+        return close_error ? PdpSocketCall{-1, close_error} : PdpSocketCall{0, 0};
+    }
+    int fd_for(std::uint16_t port) const {
+        for (const auto& entry : bound) if (entry.second.port == port &&
+            std::find(closed.begin(), closed.end(), entry.first) == closed.end()) return entry.first;
+        return -1;
+    }
+    void inject(std::uint16_t port, Ipv4Address source, std::uint16_t source_port,
+                const TransportBytes& bytes, bool truncated = false) {
+        const int fd = fd_for(port); CHECK(fd >= 0);
+        reads[fd].push_back({{static_cast<std::int64_t>(bytes.size()), 0}, {source, source_port}, true, truncated});
+        payloads[fd].push_back(bytes);
+    }
 };
 // Remote k: MAC 02:4d:48:00:00:k at the allowlisted 192.168.1.(28+k) (k = 2..4).
 PeerConfig remote(std::uint8_t k) { return {{2,0x4d,0x48,0,0,k}, {192,168,1,static_cast<std::uint8_t>(28 + k)}, "Peer"}; }
@@ -667,6 +718,15 @@ std::vector<std::uint8_t> native_lobby_records(std::uint16_t key, std::uint8_t f
     }
     return d;
 }
+std::vector<std::uint8_t> psp_lobby_poll() {
+    std::vector<std::uint8_t> d(24, 0);
+    d[0] = 0x12; d[1] = 0x34; d[2] = 0x56; d[3] = 0x78;
+    d[4] = 2; d[5] = 0x10; d[6] = 0x60; d[7] = 0x03;
+    d[12] = 0x01; d[13] = 0x23;
+    d[14] = 0xff; d[15] = 0xff; d[16] = 0xff; d[17] = 0xff; d[18] = 0xff; d[19] = 0xff;
+    d[20] = 2; d[22] = 0xff; d[23] = 0xff;
+    return d;
+}
 struct TapRecord { Status status; std::uint16_t key; std::size_t records, native_size, psp_size; bool broadcast; std::vector<std::uint8_t> psp; };
 class RecordingTap final : public LobbyTap {
 public:
@@ -680,10 +740,13 @@ struct LobbyRig {
     FakeClock clock; FakeConfig cfg; FakePro pro; Interfaces ifs;
     OutboundLobbyQueue out{8}; InboundLobbyQueue in{8}; RecordingTap tap;
     std::unique_ptr<Adapter> adapter; std::unique_ptr<BackendOwner> owner;
-    explicit LobbyRig(LobbyUdpMode mode, bool with_queues = true, OwnerOptions o = {}) {
+    explicit LobbyRig(LobbyUdpMode mode, bool with_queues = true, OwnerOptions o = {},
+                      PdpSocketSyscalls* udp_calls = nullptr) {
         cfg.value.lobby_udp = mode;
         adapter = std::make_unique<Adapter>(cfg, clock); adapter->authenticate_player(); CHECK(adapter->mode() == BackendMode::mhnet);
         OwnerEnvironment e{&pro, &ifs};
+        e.lobby_mode = mode;
+        e.udp_calls = udp_calls;
         if (with_queues) { e.lobby_outbound = &out; e.lobby_inbound = &in; e.lobby_tap = &tap; }
         CHECK(BackendOwner::create(*adapter, clock, e, o, owner) == Status::ok);
     }
@@ -820,10 +883,75 @@ void lobby_routing_preflight() {
     cancel_wrapper(*r.adapter); r.idle();
 }
 
+void lobby_receive_only() {
+    ScriptedUdp udp;
+    LobbyRig r(LobbyUdpMode::receive_only, true, {}, &udp);
+    r.join({remote(2)});
+    CHECK(r.owner->view().udp_data_plane && r.owner->view().udp_bridge_open);
+    CHECK(udp.fd_for(10000) >= 0 && udp.fd_for(20001) >= 0);
+    CHECK(r.owner->stats().udp_opens == 1 && r.owner->stats().udp_open_failures == 0);
+    CHECK(r.adapter->udp_open() == 1);
+
+    const auto psp = psp_lobby_poll();
+    udp.inject(10000, remote(2).ipv4, 10000, psp);
+    r.owner->step();
+    CHECK(r.owner->stats().lobby_rx_bridge == 1);
+    CHECK(r.owner->stats().lobby_rx_enqueued == 1);
+    CHECK(r.in.stats().depth == 1);
+
+    NativeReceiveStats receive{};
+    std::uint8_t buffer[64]; char sender[16]; unsigned short port{};
+    PeerTicket stale{};
+    CHECK(r.adapter->resolve_peer(remote(2).mac, stale));
+    CHECK(deliver_native_receive(r.in, *r.adapter, buffer, 64, sender, &port, receive) == 34);
+    CHECK(port == 10000 && receive.snapshot().delivered == 1);
+    CHECK(udp.sent_remote.empty());
+
+    cancel_wrapper(*r.adapter);
+    r.until([&] { return r.owner->view().phase == OwnerPhase::idle; }, 640, 25);
+    CHECK(r.owner->stats().udp_graceful_closes == 1);
+    CHECK(r.owner->stats().udp_forced_closes == 0);
+    CHECK(r.owner->stats().udp_uncertain_closes == 0);
+    CHECK(r.owner->stats().lobby_in_flushed >= 0);
+}
+
+void lobby_receive_only_bind_failure() {
+    ScriptedUdp udp; udp.bind_error_after = 1;
+    LobbyRig r(LobbyUdpMode::receive_only, true, {}, &udp);
+    enter(*r.adapter);
+    r.until([&] { return r.owner->stats().udp_open_failures >= 1 ||
+                       r.adapter->is_first_match_making() == kFlagFailure; });
+    CHECK(r.owner->stats().udp_open_failures == 1);
+    CHECK(r.owner->stats().udp_opens == 0);
+    CHECK(r.adapter->is_first_match_making() == kFlagFailure);
+    CHECK(!r.owner->view().udp_bridge_open);
+    CHECK(udp.sent_remote.empty());
+}
+
+void lobby_receive_only_uncertain_close() {
+    ScriptedUdp udp; udp.close_error = EIO;
+    LobbyRig r(LobbyUdpMode::receive_only, true, {}, &udp);
+    r.join({remote(2)});
+    cancel_wrapper(*r.adapter);
+    for (int i = 0; i < 640 && r.owner->view().phase != OwnerPhase::blocked; ++i) {
+        r.clock.now += 25;
+        r.owner->step();
+    }
+    CHECK(r.owner->stats().udp_uncertain_closes >= 1);
+    CHECK(r.owner->stats().lost_sent == 1);
+    CHECK(r.owner->stats().closed_sent == 0);
+    CHECK(r.owner->view().uncertain_generation != 0);
+    enter(*r.adapter);
+    r.owner->step(); r.owner->step(); r.owner->step();
+    CHECK(r.pro.opened() == 1);
+    udp.close_error = 0;
+    CHECK(r.owner->view().phase == OwnerPhase::blocked);
+}
+
 void lobby_disabled_preserves_4c2() {
     // Configuration without the field (disabled): no dry run even with queues wired; anything
     // queued is flushed, never translated; the join behaves as in 4C.2.
-    for (auto mode : {LobbyUdpMode::disabled, LobbyUdpMode::receive_only, LobbyUdpMode::bidirectional}) {
+    for (auto mode : {LobbyUdpMode::disabled, LobbyUdpMode::bidirectional}) {
         LobbyRig r(mode);
         r.join({remote(2)});
         CHECK(!r.owner->view().lobby_dry_run && !r.owner->view().udp_data_plane);
@@ -969,6 +1097,9 @@ void suite() {
     owner_shutdown();
     lobby_dry_run_translation();
     lobby_routing_preflight();
+    lobby_receive_only();
+    lobby_receive_only_bind_failure();
+    lobby_receive_only_uncertain_close();
     lobby_disabled_preserves_4c2();
     lobby_per_step_bound();
     thread_lifecycle();

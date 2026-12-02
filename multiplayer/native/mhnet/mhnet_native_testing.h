@@ -25,6 +25,10 @@ struct MHNetNativeTestEnvironment {
     std::string capture_directory;                 // Stage 4C.3B raw capture directory ("" = none).
     std::uint64_t capture_limit_bytes{};           // 0: default (4 MiB).
     std::function<void()> lobby_tap_hook;          // Runs on the owner thread before each lobby tap record.
+    // Stage 4C.3C: the EFFECTIVE lobby mode for the reset runtime (the configuration file still
+    // decides in production) and the UDP syscall seam (nullptr: POSIX).
+    mhnet::native::LobbyUdpMode lobby_mode{mhnet::native::LobbyUdpMode::disabled};
+    mhnet::PdpSocketSyscalls* udp_calls{};
 };
 // Stage 4C.3B lobby dry-run state. Capture counters are written by the owner thread: read them
 // only after the owner is idle (tests step or stop it first).
@@ -35,6 +39,12 @@ struct MHNetNativeLobbyTestView {
     unsigned long long accepted{}, unmatched{}, malformed{}, unsupported_type{}, unsupported_port{};
     unsigned long long bad_destination{}, full{}, closed{}, too_large{};
     unsigned long long capture_records{}, capture_bytes{}, capture_dropped{};
+    // Stage 4C.3C receive-only delivery statistics (hook-owned; safe to read when idle).
+    unsigned long long rx_delivered{}, rx_truncated{}, rx_empty{}, rx_stale{}, rx_ref_zero{}, rx_closed_flushed{};
+    unsigned long long owner_rx_bridge{}, owner_rx_enqueued{}, owner_rx_rejected{}, owner_rx_no_peer{},
+                      owner_rx_udp_closed{}, owner_rx_queue_full{}, owner_in_flushed{};
+    unsigned long long udp_opens{}, udp_open_failures{}, udp_graceful_closes{}, udp_forced_closes{}, udp_uncertain_closes{};
+    bool udp_bridge_open{};
 };
 MHNetNativeLobbyTestView mhnet_native_test_lobby();
 // Stage 4C.3B.1 (review L2/L5): capture storage fault injection for host tests. The injected

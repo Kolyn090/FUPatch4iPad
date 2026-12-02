@@ -12,6 +12,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <atomic>
 #include <mutex>
 #include <vector>
 
@@ -66,19 +67,34 @@ struct InboundLobbyStats {
     std::size_t depth{}, high_water{};
 };
 
+struct NativeReceiveSnapshot {
+    std::uint64_t delivered{}, truncated{}, empty{}, invalid_arguments{}, stale{}, ref_zero_discard{};
+};
+struct NativeReceiveStats {
+    std::atomic<std::uint64_t> delivered{}, truncated{}, empty{}, invalid_arguments{}, stale{}, ref_zero_discard{};
+    NativeReceiveSnapshot snapshot() const noexcept;
+};
+
+
 // Overflow policy: when full, the oldest *non-critical* entry is evicted (the original GameKit
 // queue dropped the oldest of 64 entries). If every queued entry is critical, the incoming
 // datagram is dropped instead (counted), so a queued announcement or departure is never evicted
 // by later traffic.
 class InboundLobbyQueue {
 public:
-    enum class Push : std::uint8_t { ok, evicted_oldest_normal, dropped_full_critical, too_large, closed };
+    enum class Push : std::uint8_t { ok, evicted_oldest_normal, dropped_full_critical, too_large, closed, udp_closed_epoch };
     explicit InboundLobbyQueue(std::size_t capacity = 64);
     InboundLobbyQueue(const InboundLobbyQueue&) = delete; InboundLobbyQueue& operator=(const InboundLobbyQueue&) = delete;
     Push push(const PeerTicket& source, std::uint16_t port, bool critical, const std::uint8_t* data, std::size_t size) noexcept;
     bool pop(InboundLobbyEntry& out) noexcept;
     std::size_t flush() noexcept;
     void close() noexcept;
+    int udp_open(Adapter& adapter) noexcept;
+    int udp_close(Adapter& adapter) noexcept;
+    Push push_if_udp_open(Adapter& adapter, const PeerTicket& source, std::uint16_t port, bool critical,
+                          const std::uint8_t* data, std::size_t size) noexcept;
+    int deliver(Adapter& adapter, void* buffer, int max_length,
+                char* sender16, unsigned short* port, NativeReceiveStats& stats) noexcept;
     std::size_t capacity() const noexcept { return slots_.size(); }
     InboundLobbyStats stats() const noexcept;
 private:
@@ -86,6 +102,7 @@ private:
     std::vector<InboundLobbyEntry> slots_;      // Ring of `count_` entries from `head_`.
     std::size_t head_{}, count_{};
     bool closed_{};
+    std::uint64_t udp_epoch_{};
     InboundLobbyStats stats_{};
 };
 
@@ -98,13 +115,20 @@ private:
 // Defensive (the original would write through them): a null buffer, sender or port, or
 // maxLength <= 0, returns 0 without consuming an entry. Entries whose ticket the Adapter no
 // longer accepts (other generation, departed or re-admitted peer) are discarded first.
-struct NativeReceiveStats {
-    std::uint64_t delivered{}, truncated{}, empty{}, invalid_arguments{}, stale{};
-};
+// Stage 4C.3C accounting: ref_zero_discard counts entries consumed while the game's UDP
+// refcount is zero (never delivered); delivered includes truncated entries — truncation is a
+// delivery attribute reported separately, never a second disposition.
 int deliver_native_receive(InboundLobbyQueue& queue, Adapter& adapter, void* buffer, int max_length,
                            char* sender16, unsigned short* port, NativeReceiveStats& stats) noexcept;
 
 // Returns the key of the first record of a native lobby datagram (BE32 prefix + 30-byte header),
 // or 0 when too short. Diagnostics only.
 std::uint16_t native_lobby_key(const std::uint8_t* data, std::size_t size) noexcept;
+
+// Stage 4C.3C (review refinement: critical-packet protection): scans an already-translated
+// native lobby datagram (BE32 prefix + records of 30-byte header + body) and reports whether
+// any record carries a participant-family or departure key (0x6201, 0x6202, 0x6005, 0x6205).
+// A queue-policy scan over codec-validated bytes, not new codec validation: a malformed walk
+// conservatively returns false. Used by the inbound producer to set the §9.3 critical flag.
+bool native_lobby_critical(const std::uint8_t* data, std::size_t size) noexcept;
 } // namespace mhnet::native

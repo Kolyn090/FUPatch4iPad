@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Builds and runs the Stage 4C.2.3 native integration host (macOS) tests against the real MHNet
-# core with a scripted PRO server. Usage: run_host_tests.sh [asan|tsan] (default asan).
+# Builds and runs the native integration host (macOS) tests against the real MHNet core (all
+# sources, including the PDP data plane, which receive-only tests drive with a scripted UDP
+# seam) and a scripted PRO server. Usage: run_host_tests.sh [asan|tsan] (default asan).
 # Output goes to a temp dir. Host tests do not establish iOS runtime compatibility.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -14,7 +15,7 @@ case "$mode" in
   *) echo "usage: $0 [asan|tsan]" >&2; exit 2 ;;
 esac
 core=()
-for f in "$mhnet"/src/*.cpp; do [[ "$(basename "$f")" == pdp_socket.cpp ]] || core+=("$f"); done
+for f in "$mhnet"/src/*.cpp; do core+=("$f"); done
 xcrun clang++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fno-objc-arc "${san[@]}" \
   -DMHNET_NATIVE_TESTING -DMHNET_NATIVE_NO_CONSTRUCTOR -I"$mhnet/include" -framework Foundation -framework Network \
   -o "$out/native_host_test" "${core[@]}" "$here/../probe/probe_log.cpp" "$here/local_network_probe.cpp" "$here/local_network_probe_apple.mm" "$here/mhnet_native.mm" "$here/test/native_host_test.mm"

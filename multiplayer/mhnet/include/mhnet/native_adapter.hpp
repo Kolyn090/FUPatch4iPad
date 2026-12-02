@@ -141,6 +141,7 @@ public:
     bool matching_flg() const;
     int udp_open();
     int udp_close();
+    std::uint32_t udp_open_count() const;   // Stage 4C.3C: native delivery eligibility gate.
     int send_udp(std::size_t length);    // 4C.2.1: accepted and dropped (no UDP transport).
     int receive_udp() const;             // 4C.2.1: nothing to deliver (0 -> WOULD_BLOCK).
     // Unsupported gameplay TCP (never touch out-parameters).

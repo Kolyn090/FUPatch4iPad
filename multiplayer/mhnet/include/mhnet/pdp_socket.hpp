@@ -63,6 +63,11 @@ struct PdpBridgeOptions {
     std::size_t pending_sends{32};     // 1..32 accepted physical send operations awaiting transmission.
     std::size_t completions{64};       // pending_sends..64 retained terminal results (pending + undrained).
     std::size_t receive_budget{8};     // 1..64 datagrams read per endpoint per pump.
+    // Stage 4C.3C (review refinement 2): enforced receive-only transport. When false,
+    // submit_lobby refuses (unsupported_profile) before any preflight or socket operation, so
+    // physical UDP transmission is impossible at the transport layer, not merely unused.
+    // The receive-only owner sets this to false; transmission stages set it true.
+    bool transmit{true};
 };
 // Exactly one terminal result per accepted physical send operation. status ok means local UDP
 // send completion only, never remote receipt. bookkeeping reports a later Session report failure

@@ -55,7 +55,7 @@ using namespace mhnet::native;
 
 namespace {
 
-constexpr const char* kVersion = "4C.3B-2";
+constexpr const char* kVersion = "4C.3C-1";
 constexpr const char* kExpectedBundleId = "local.fupatch.mhfu.mhnet";   // Compared only; never logged.
 
 // Diagnostic channels (rate limiting and call summaries); at most mhnet_probe::kChannels.
@@ -256,13 +256,16 @@ struct Runtime {
         return (slash == std::string::npos ? std::string(".") : config_path.substr(0, slash)) + "/lnprobe";
     }
     void init_probe(mhnet_native::ProbeOptions options = {});
-    // Stage 4C.3B lobby UDP. `lobby_mode` is the *effective* mode (this build: disabled or dry_run);
-    // queues and tap exist only in dry_run, created once while the configuration is accepted.
+    // Stage 4C.3C lobby receive. `lobby_mode` is the *effective* mode (this build: disabled,
+    // dry_run or receive_only); queues and tap exist in dry_run and receive_only, created once
+    // while the configuration is accepted. `lobby_rx` holds the native delivery statistics.
     std::atomic<int> lobby_mode{static_cast<int>(LobbyUdpMode::disabled)};
     std::unique_ptr<OutboundLobbyQueue> lobby_out;
     std::unique_ptr<InboundLobbyQueue> lobby_in;
     NativeLobbyTap lobby_tap;
     LobbyHookStats lobby_hooks;
+    NativeReceiveStats lobby_rx;                  // Written by the delivery hook (game threads).
+    std::atomic<unsigned long long> lobby_rx_closed_flushed{0};   // UdpClose-to-zero queue discards.
     std::string capture_directory;
     std::uint64_t capture_limit_bytes{4u << 20};
     // Stage 4C.3B.3: startup diagnostic capability, decided once by mhnet_native_initialize.
@@ -331,21 +334,24 @@ ConfigStatus Bootstrap::load(NativeConfig& out) {
     // Stage 4C.3B: this build implements dry_run only. receive_only and bidirectional are valid
     // configuration values but are not authorized here: they run as disabled (no UDP at all).
     {
-        LobbyUdpMode effective = out.lobby_udp == LobbyUdpMode::dry_run ? LobbyUdpMode::dry_run : LobbyUdpMode::disabled;
+        // Stage 4C.3C: this build implements dry_run and receive_only. bidirectional is a valid
+        // configuration value but is not authorized here: it runs as disabled (no UDP at all).
+        LobbyUdpMode effective = (out.lobby_udp == LobbyUdpMode::dry_run || out.lobby_udp == LobbyUdpMode::receive_only)
+                                     ? out.lobby_udp : LobbyUdpMode::disabled;
         // Stage 4C.3B.3: experimental modes exist to produce evidence, so they require the
         // diagnostic log. Without it the request is downgraded through the existing disabled
         // path (the same one used for unimplemented modes); the control plane runs unchanged.
-        if (effective == LobbyUdpMode::dry_run && !runtime->diagnostics_available) {
+        if (effective != LobbyUdpMode::disabled && !runtime->diagnostics_available) {
             effective = LobbyUdpMode::disabled;
             os_log(OS_LOG_DEFAULT, "MHNet lobby experiment refused: diagnostics unavailable");
         }
-        if (effective == LobbyUdpMode::dry_run) {
+        if (effective != LobbyUdpMode::disabled) {
             try {
                 runtime->lobby_out.reset(new OutboundLobbyQueue(32));
                 runtime->lobby_in.reset(new InboundLobbyQueue(64));
             } catch (...) { runtime->lobby_out.reset(); runtime->lobby_in.reset(); effective = LobbyUdpMode::disabled; }
         }
-        if (effective == LobbyUdpMode::dry_run) {
+        if (effective != LobbyUdpMode::disabled) {
             runtime->lobby_tap.clock = runtime->clock;
             runtime->lobby_tap.capture.enabled = out.lobby_capture;
             runtime->lobby_tap.capture.directory = runtime->capture_directory;
@@ -353,10 +359,16 @@ ConfigStatus Bootstrap::load(NativeConfig& out) {
             runtime->environment.lobby_outbound = runtime->lobby_out.get();
             runtime->environment.lobby_inbound = runtime->lobby_in.get();
             runtime->environment.lobby_tap = &runtime->lobby_tap;
+            // Stage 4C.3C: the owner learns the EFFECTIVE mode (receive_only creates the data
+            // plane and the transmit-disabled bridge). udp_calls stays null: production uses
+            // the POSIX PDP sockets; host tests inject the seam through the test environment.
+            runtime->environment.lobby_mode = effective;
+        } else {
+            runtime->environment.lobby_mode = LobbyUdpMode::disabled;
         }
         runtime->lobby_mode.store(static_cast<int>(effective));
         const Field f[] = {{"requested", static_cast<long long>(out.lobby_udp)}, {"effective", static_cast<long long>(effective)},
-                           {"capture", effective == LobbyUdpMode::dry_run && out.lobby_capture ? 1 : 0}};
+                           {"capture", effective != LobbyUdpMode::disabled && out.lobby_capture ? 1 : 0}};
         mhnet_probe::post("lobby_udp", f, 3, lobby_udp_mode_name(effective));
     }
     std::unique_ptr<OwnerThread> thread;
@@ -415,6 +427,10 @@ void post_value(const char* name, const char* key, long long value) { const Fiel
 // Change-only monitor of adapter and owner state. Runs on hook threads (try-lock: a concurrent
 // caller skips), reads only snapshots: the adapter's getters (each its short lock) and the owner
 // thread's published view. A rate-limited record is retried on the next call.
+// Stage 4C.3C helper forward declarations (defined with the lobby hooks, below).
+bool lobby_receive_mode(Runtime* r) noexcept;
+bool lobby_outbound_active(Runtime* r) noexcept;
+
 struct Monitor {
     long long attempt = -1, gen = -1, roster = -1, matching = -1, outstanding = -1;
     long long phase = -1, active = -1, pending = -1, uncertain = -1, joined = -1, rejected = -1, blocked = -1;
@@ -422,7 +438,7 @@ struct Monitor {
     long long refused_blocked = -1, refused_busy = -1, refused_create = -1, refused_start = -1;
     unsigned long long start_records = 0;
     long long graceful = -1, forced = -1, closes = -1, uncertain_closes = -1, terminal = -1, lost = -1, unknown = -1;
-    unsigned long long lobby_send_sig = ~0ull, lobby_owner_sig = ~0ull;
+    unsigned long long lobby_send_sig = ~0ull, lobby_owner_sig = ~0ull, lobby_receive_sig = ~0ull;
 };
 std::mutex g_monitor_mutex;
 Monitor g_monitor;
@@ -529,6 +545,25 @@ void monitor() noexcept {
                                {"data_plane", v.udp_data_plane ? 1 : 0}};
             mhnet_probe::post("lobby.owner", f, 8);
             m.lobby_owner_sig = osig;
+        }
+    }
+    // Stage 4C.3C receive-only (values only; change-only). Owner reception and native delivery.
+    if (lobby_receive_mode(r)) {
+        const NativeReceiveSnapshot rx = r->lobby_rx.snapshot();
+        const unsigned long long closed_flushed = r->lobby_rx_closed_flushed.load();
+        const unsigned long long rsig = rx.delivered + rx.truncated + rx.empty + rx.stale + rx.ref_zero_discard + closed_flushed +
+                                        s.lobby_rx_bridge + s.lobby_rx_enqueued + s.lobby_rx_rejected;
+        if (rsig != m.lobby_receive_sig && mhnet_probe::allow(cMonitorStats)) {
+            const Field f[] = {{"delivered", static_cast<long long>(rx.delivered)}, {"truncated", static_cast<long long>(rx.truncated)},
+                               {"empty", static_cast<long long>(rx.empty)}, {"stale", static_cast<long long>(rx.stale)},
+                               {"ref_zero", static_cast<long long>(rx.ref_zero_discard)},
+                               {"closed_flushed", static_cast<long long>(closed_flushed)},
+                               {"rx_bridge", static_cast<long long>(s.lobby_rx_bridge)},
+                               {"rx_enqueued", static_cast<long long>(s.lobby_rx_enqueued)},
+                               {"rx_rejected", static_cast<long long>(s.lobby_rx_rejected)},
+                               {"bridge_open", v.udp_bridge_open ? 1 : 0}};
+            mhnet_probe::post("lobby.receive", f, 10);
+            m.lobby_receive_sig = rsig;
         }
     }
 }
@@ -736,13 +771,29 @@ int (*o_UdpOpen)(id, SEL);                                              // i16@0
 int h_UdpOpen(id self, SEL cmd) {
     COUNT(cUdpOpen);
     Adapter* a = mhnet_mode();
-    return a ? a->udp_open() : o_UdpOpen(self, cmd);
+    if (!a) return o_UdpOpen(self, cmd);
+    if (Runtime* r = runtime(); r && r->lobby_in && r->lobby_mode.load() == static_cast<int>(LobbyUdpMode::receive_only))
+        return r->lobby_in->udp_open(*a);
+    return a->udp_open();
 }
 
 void (*o_UdpClose)(id, SEL, int);                                       // v20@0:8i16
 void h_UdpClose(id self, SEL cmd, int handle) {
     COUNT(cUdpClose);
-    if (Adapter* a = mhnet_mode()) (void)a->udp_close(); else o_UdpClose(self, cmd, handle);
+    Adapter* a = mhnet_mode();
+    if (!a) { o_UdpClose(self, cmd, handle); return; }
+    // Stage 4C.3C (review refinement 4): the native refcount contract. When the count reaches
+    // zero the game's UDP state is logically closed: pending inbound entries are discarded at
+    // once (mirroring the original's flush) so nothing queued before the close can deliver
+    // after a reopen; the owner drops entries at enqueue while the count is zero.
+    if (Runtime* r = runtime(); r && r->lobby_in && r->lobby_mode.load() == static_cast<int>(LobbyUdpMode::receive_only)) {
+        const auto before = r->lobby_in->stats();
+        (void)r->lobby_in->udp_close(*a);
+        const auto after = r->lobby_in->stats();
+        if (before.depth > after.depth) r->lobby_rx_closed_flushed.fetch_add(before.depth - after.depth);
+        return;
+    }
+    (void)a->udp_close();
 }
 
 std::size_t data_length(id data) {
@@ -792,8 +843,16 @@ int lobby_send(Runtime* r, Adapter* a, id data, id player) {
     return 1;
 }
 
-bool lobby_dry_run(Runtime* r) noexcept {
-    return r && r->lobby_out && r->lobby_mode.load() == static_cast<int>(LobbyUdpMode::dry_run);
+// Stage 4C.3C: effective receive-only mode with an inbound queue.
+bool lobby_receive_mode(Runtime* r) noexcept {
+    return r && r->lobby_in && r->lobby_mode.load() == static_cast<int>(LobbyUdpMode::receive_only);
+}
+
+// Dry-run outbound processing runs in both experimental modes: translated and counted, never
+// sent (§9.8: the native game's outbound traffic continues through the dry-run path).
+bool lobby_outbound_active(Runtime* r) noexcept {
+    return r && r->lobby_out && (r->lobby_mode.load() == static_cast<int>(LobbyUdpMode::dry_run) ||
+                                 r->lobby_mode.load() == static_cast<int>(LobbyUdpMode::receive_only));
 }
 
 int (*o_sendUDP)(id, SEL, id, id);                                      // i32@0:8@16@24
@@ -801,7 +860,7 @@ int h_sendUDP(id self, SEL cmd, id data, id player) {
     COUNT(cSend);
     Adapter* a = mhnet_mode();
     if (!a) return o_sendUDP(self, cmd, data, player);
-    if (Runtime* r = runtime(); lobby_dry_run(r)) return lobby_send(r, a, data, player ? player : [NSNull null]);
+    if (Runtime* r = runtime(); lobby_outbound_active(r)) return lobby_send(r, a, data, player ? player : [NSNull null]);
     const std::size_t length = data_length(data);                      // Objective-C call outside any adapter lock.
     const int r = a->send_udp(length);                                  // Accepted and dropped: UDP inactive.
     if (mhnet_probe::allow(cSend)) post_value("udp.dropped", "len", static_cast<long long>(length));
@@ -813,7 +872,7 @@ int h_sendUDPALL(id self, SEL cmd, id data) {
     COUNT(cSend);
     Adapter* a = mhnet_mode();
     if (!a) return o_sendUDPALL(self, cmd, data);
-    if (Runtime* r = runtime(); lobby_dry_run(r)) return lobby_send(r, a, data, nil);
+    if (Runtime* r = runtime(); lobby_outbound_active(r)) return lobby_send(r, a, data, nil);
     const std::size_t length = data_length(data);
     const int r = a->send_udp(length);
     if (mhnet_probe::allow(cSend)) post_value("udp.dropped", "len", static_cast<long long>(length));
@@ -831,7 +890,17 @@ int (*o_receiveUDP)(id, SEL, void*, int, char*, unsigned short*);        // i44@
 int h_receiveUDP(id self, SEL cmd, void* buffer, int max_length, char* sender, unsigned short* port) {
     COUNT(cReceive);
     Adapter* a = mhnet_mode();
-    return a ? a->receive_udp() : o_receiveUDP(self, cmd, buffer, max_length, sender, port);   // MHNet: 0, nothing written.
+    if (!a) return o_receiveUDP(self, cmd, buffer, max_length, sender, port);
+    // Stage 4C.3C: native delivery through the verified §9.6 contract — exact min(size,
+    // maxLength) truncation, 16-byte sender alias, logical port, no envelope. Delivery is
+    // eligible only while the game's UDP refcount is nonzero (§9.6 `_handleUDP` mirroring):
+    // while closed, one queued entry is consumed and discarded per call, never delivered.
+    if (Runtime* r = runtime(); lobby_receive_mode(r)) {
+        // Queue lock synchronizes refcount, close/open epoch, pop and copy. A close waits for
+        // in-progress delivery and flushes entries that were not already delivered.
+        return r->lobby_in->deliver(*a, buffer, max_length, sender, port, r->lobby_rx);
+    }
+    return a->receive_udp();   // MHNet dry_run/disabled: 0, nothing written.
 }
 
 void (*o_matchEnd)(id, SEL);                                            // v16@0:8
@@ -1174,6 +1243,17 @@ bool mhnet_native_test_reset_runtime(const MHNetNativeTestEnvironment& e) {
     // live logger state at (re)initialization time.
     r->diagnostics_available = mhnet_probe::is_open();
     r->diagnostics_status = r->diagnostics_available ? static_cast<int>(mhnet_probe::OpenStatus::ok) : -1;
+    // Stage 4C.3C: the effective lobby mode and the UDP syscall seam for this test runtime.
+    r->environment.lobby_mode = e.lobby_mode;
+    r->environment.udp_calls = e.udp_calls;
+    r->lobby_mode.store(static_cast<int>(e.lobby_mode));
+    if (e.lobby_mode == LobbyUdpMode::dry_run || e.lobby_mode == LobbyUdpMode::receive_only) {
+        r->lobby_out.reset(new OutboundLobbyQueue(32));
+        r->lobby_in.reset(new InboundLobbyQueue(64));
+        r->environment.lobby_outbound = r->lobby_out.get();
+        r->environment.lobby_inbound = r->lobby_in.get();
+        r->environment.lobby_tap = &r->lobby_tap;
+    }
     { mhnet_native::ProbeOptions o; if (e.probe_timeout_ms) o.timeout_ms = e.probe_timeout_ms; r->init_probe(o); }
     g_runtime.store(r, std::memory_order_release);
     { std::lock_guard<std::mutex> l(g_monitor_mutex); g_monitor = Monitor{}; }
@@ -1202,6 +1282,22 @@ MHNetNativeLobbyTestView mhnet_native_test_lobby() {
     v.too_large = h.too_large;
     v.capture_records = r->lobby_tap.capture.records; v.capture_bytes = r->lobby_tap.capture.written;
     v.capture_dropped = r->lobby_tap.capture.dropped;
+    // Stage 4C.3C receive-only counters. The Runtime pointer is stable (never destroyed), so
+    // reading them without a lock is safe for an idle owner; tests step or stop it first.
+    const NativeReceiveSnapshot rx = r->lobby_rx.snapshot();
+    v.rx_delivered = rx.delivered; v.rx_truncated = rx.truncated; v.rx_empty = rx.empty; v.rx_stale = rx.stale;
+    v.rx_ref_zero = rx.ref_zero_discard; v.rx_closed_flushed = r->lobby_rx_closed_flushed.load();
+    if (OwnerThread* o = r->owner.load()) {
+        const OwnerStats& s = o->stats();
+        v.owner_rx_bridge = s.lobby_rx_bridge; v.owner_rx_enqueued = s.lobby_rx_enqueued;
+        v.owner_rx_rejected = s.lobby_rx_rejected; v.owner_rx_no_peer = s.lobby_rx_no_peer;
+        v.owner_rx_udp_closed = s.lobby_rx_udp_closed; v.owner_rx_queue_full = s.lobby_rx_queue_full;
+        v.owner_in_flushed = s.lobby_in_flushed;
+        v.udp_opens = s.udp_opens; v.udp_open_failures = s.udp_open_failures;
+        v.udp_graceful_closes = s.udp_graceful_closes; v.udp_forced_closes = s.udp_forced_closes;
+        v.udp_uncertain_closes = s.udp_uncertain_closes;
+        v.udp_bridge_open = o->view().udp_bridge_open;
+    }
     return v;
 }
 void mhnet_native_test_inject_capture_write(std::function<ssize_t(int, const void*, std::size_t)> write) {

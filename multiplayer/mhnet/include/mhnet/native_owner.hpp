@@ -23,6 +23,7 @@
 //  * OwnerThread owns a BackendOwner and one worker thread with bounded start, wakeup and stop.
 #include "mhnet/control_socket.hpp"
 #include "mhnet/native_adapter.hpp"
+#include "mhnet/pdp_socket.hpp"
 #include "mhnet/native_lobby.hpp"
 #include <condition_variable>
 #include <cstddef>
@@ -70,6 +71,13 @@ struct OwnerEnvironment {
     OutboundLobbyQueue* lobby_outbound{};
     InboundLobbyQueue* lobby_inbound{};
     LobbyTap* lobby_tap{};
+    // Stage 4C.3C receive-only: the EFFECTIVE lobby mode (decided once by the runtime's
+    // configuration acceptance, after the diagnostics gate) and the UDP syscall seam for the
+    // data plane. `receive_only` makes the owner create PdpSocketIo, pass it as the
+    // ControlSocket data io, open the PdpBridge before publishing the joined result, and
+    // produce inbound entries; `udp_calls` nullptr selects the POSIX PDP sockets.
+    LobbyUdpMode lobby_mode{LobbyUdpMode::disabled};
+    PdpSocketSyscalls* udp_calls{};
 };
 struct OwnerOptions {
     std::uint64_t departure_grace_ms{500};   // Joined session: keep processing before DISCONNECT (0..5000).
@@ -80,6 +88,7 @@ struct OwnerOptions {
     std::size_t work_per_step{8};            // ControlSocket bounded actions per step (1..32).
     ProControlOptions control{};             // PRO login/join/write/heartbeat timeouts.
     std::size_t lobby_per_step{16};          // 1..64 outbound lobby datagrams processed per step.
+    std::size_t lobby_rx_per_step{8};       // Stage 4C.3C: 1..64 inbound datagrams produced per step.
 };
 // Stage 4C.2.4A diagnostics: the operation that made a join fail before it was started. The
 // errno is the one captured by that operation itself (ControlSocket trace entry), never a later
@@ -114,6 +123,15 @@ struct OwnerStats {
     // Stage 4C.3B lobby dry run (owner side).
     std::uint64_t lobby_dequeued{}, lobby_translated{}, lobby_rejected{}, lobby_stale_generation{};
     std::uint64_t lobby_stale_peer{}, lobby_not_joined{}, lobby_flushed{};
+    // Stage 4C.3C receive-only (owner side). Identity: lobby_rx_bridge == lobby_rx_enqueued +
+    // lobby_rx_no_peer + lobby_rx_udp_closed + lobby_rx_queue_full + lobby_rx_rejected, where
+    // lobby_rx_bridge counts every receive_lobby call that returned a datagram-level outcome
+    // (translated or consumed rejection). flush_lobby's inbound flushes count in
+    // lobby_in_flushed; the delivery hook counts its own closed-state flushes.
+    std::uint64_t lobby_rx_bridge{}, lobby_rx_enqueued{}, lobby_rx_no_peer{}, lobby_rx_udp_closed{};
+    std::uint64_t lobby_rx_queue_full{}, lobby_rx_rejected{}, lobby_in_flushed{};
+    std::uint64_t udp_opens{}, udp_open_failures{}, udp_graceful_closes{}, udp_forced_closes{};
+    std::uint64_t udp_uncertain_closes{};
     StartFailure last_start_failure{};       // The most recent one.
 };
 struct OwnerView {
@@ -125,7 +143,8 @@ struct OwnerView {
     std::uint64_t unknown_generation{};      // Last leave for a generation this owner never held.
     bool socket_present{}, leave_requested{}, joined{};
     bool lobby_dry_run{};                    // The active session translates outbound lobby datagrams.
-    bool udp_data_plane{};                   // A PDP data plane exists (always false in 4C.3B).
+    bool udp_data_plane{};                   // A PDP data plane exists (receive-only in 4C.3C).
+    bool udp_bridge_open{};                  // Stage 4C.3C: the receive bridge is bound in the active generation.
     ControlSocketView socket{};              // Current (or retained uncertain) ControlSocket.
     SessionHealth health{};
 };
@@ -153,6 +172,8 @@ private:
         bool login_issued{}, login_done{}, join_issued{}, joined{}, leave_requested{}, leave_issued{};
         std::uint64_t leave_started{};
         bool lobby_dry_run{};
+        bool lobby_receive{};                // Stage 4C.3C: this session owns the receive-only bridge.
+        bool udp_opened{};                   // The PdpBridge bound its endpoints in this generation.
     };
     BackendOwner(Adapter& adapter, Clock& clock, const OwnerEnvironment& environment, const OwnerOptions& options) noexcept;
     std::uint64_t now() noexcept;
@@ -174,10 +195,15 @@ private:
     Adapter& adapter_; Clock& clock_;
     ControlSocketSyscalls& calls_; LocalInterfaceSource* interfaces_;
     OutboundLobbyQueue* lobby_outbound_; InboundLobbyQueue* lobby_inbound_; LobbyTap* lobby_tap_;
+    LobbyUdpMode lobby_mode_; PdpSocketSyscalls* udp_calls_;
     void process_lobby() noexcept;
+    void pump_receive() noexcept;
+    bool close_udp_bridge(bool graceful) noexcept;
     void flush_lobby() noexcept;
     OwnerOptions options_;
     std::unique_ptr<ControlSocket> socket_;
+    std::unique_ptr<PdpSocketIo> lobby_io_;        // Stage 4C.3C data plane (owner-owned).
+    std::unique_ptr<PdpBridge> lobby_bridge_;     // Receive-only bridge; transmit disabled.
     std::optional<Pending> pending_;
     std::optional<Active> active_;
     std::uint64_t uncertain_{};             // Generation whose closure is uncertain (sticky).

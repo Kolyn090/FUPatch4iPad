@@ -112,6 +112,10 @@ bool Adapter::ticket_valid(const PeerTicket& t) const {
         if (backend_peers_[i].mac == t.mac) return backend_peers_[i].incarnation == t.incarnation;
     return false;
 }
+std::uint32_t Adapter::udp_open_count() const {
+    std::lock_guard<std::mutex> l(state_mutex_);
+    return udp_refs_ > 0 ? static_cast<std::uint32_t>(udp_refs_) : 0;
+}
 
 std::uint32_t Adapter::roster_count() const { std::lock_guard<std::mutex> l(state_mutex_); return roster_.count; }
 

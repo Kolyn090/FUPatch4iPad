@@ -268,6 +268,19 @@ void input_validation_and_routing() {
     for (int i = 0; i < 3; ++i) CHECK(r.bridge->receive_lobby(out) == Status::invalid_endpoint);
     CHECK(r.bridge->receive_lobby(out) == Status::would_block && r.bridge->stats().lobby_rejected == 3);
 }
+void receive_only_transport_gate() {
+    PdpBridgeOptions options;
+    options.transmit = false;
+    Rig r(true, true, options);
+    CHECK(r.bridge->open() == Status::ok);
+    PdpBridgeSubmit submitted;
+    const auto native = message(false, 0x6404, 15, psp_a.mac);
+    CHECK(r.bridge->submit_lobby(psp_a.mac, {native.data(), native.size()}, submitted) == Status::unsupported_profile);
+    CHECK(submitted.operations.empty());
+    CHECK(r.calls.sent.empty());
+    CHECK(r.bridge->stats().pending == 0);
+    CHECK(r.bridge->close() == Status::ok);
+}
 void bounded_completions() {
     PdpBridgeOptions o; o.pending_sends = 3; o.completions = 4;
     Rig r(true, true, o); CHECK(r.bridge->open() == Status::ok);
@@ -331,7 +344,7 @@ void deadline_and_generation() {
 }
 void suite() {
     ownership_and_gate(); bind_failures(); inbound(); outbound(); bounds_and_lifecycle();
-    input_validation_and_routing(); bounded_completions(); closure_and_failures(); deadline_and_generation();
+    input_validation_and_routing(); receive_only_transport_gate(); bounded_completions(); closure_and_failures(); deadline_and_generation();
 }
 } // namespace
 int main() { return test::run("mhnet.pdp_bridge (scripted syscalls; no OS sockets)", suite); }
