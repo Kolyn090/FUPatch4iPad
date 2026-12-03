@@ -132,6 +132,9 @@ public:
     SessionLobbyReceiveResult receive_lobby(TransportHandle owner, PdpDatagram& out, LobbyReceiveEvidence* evidence = nullptr) noexcept;
     Status send_lobby_frozen(TransportHandle, const MacAddress&, LobbyInput, const PdpFrozenRoute&,
                              std::vector<TransportOperation>&) noexcept;
+    bool diagnostic_identities(LobbyReceiveEvidence& e) const noexcept {
+        return registry_->copy_active_identities(registry_->generation(), e.macs, e.ipv4, e.peers);
+    }
     std::uint64_t routing_revision() const noexcept { return registry_->routing_revision(); }
     // Stage 4C.3B dry run: exactly send_lobby's checks and native->PSP translation (joined session,
     // active unicast destination or broadcast, codec with this session's registry and gate), but no

@@ -35,7 +35,7 @@ const char* start_operation_name(StartOperation o) noexcept {
 // ============================================================================ BackendOwner
 BackendOwner::BackendOwner(Adapter& adapter, Clock& clock, const OwnerEnvironment& e, const OwnerOptions& o) noexcept
     : adapter_(adapter), clock_(clock), calls_(e.calls ? *e.calls : posix_control_socket_syscalls()),
-      interfaces_(e.interfaces), fidelity_(e.fidelity), lobby_outbound_(e.lobby_outbound), lobby_inbound_(e.lobby_inbound),
+      interfaces_(e.interfaces), send_fidelity_(e.lobby_mode == LobbyUdpMode::bidirectional ? e.send_fidelity : nullptr), fidelity_(e.fidelity), lobby_outbound_(e.lobby_outbound), lobby_inbound_(e.lobby_inbound),
       lobby_tap_(e.lobby_tap), lobby_mode_(e.lobby_mode), udp_calls_(e.udp_calls), options_(o) {}
 
 Status BackendOwner::create(Adapter& adapter, Clock& clock, const OwnerEnvironment& environment,
@@ -81,6 +81,7 @@ bool BackendOwner::step() noexcept {
     ++stats_.steps;
     const auto t = now();
     if (fidelity_) adapter_.fidelity_tick(t);
+    if (send_fidelity_) send_fidelity_->tick(t);
     // 1. Commands: the adapter yields owed leaves before joins and applies its deadline first.
     for (std::size_t n = 0; n < options_.commands_per_step; ++n) {
         Command c; if (!adapter_.take_command(c)) break;
@@ -177,6 +178,7 @@ void BackendOwner::pump_receive(std::uint64_t t) noexcept {
         if (s == Status::ok && after.events == 0 && after.pending_control_events == 0 &&
             after.backend_joined && !after.requires_control_closure &&
             adapter_.acknowledge_receive(receive_context_, fidelity_ ? now() : 0)) {
+            if (send_fidelity_) send_fidelity_->activate(now());
             barrier_active_ = false; ++stats_.barrier_activated;
             return; // Ordinary reads start on a later bounded step, with this frozen context.
         }
@@ -586,6 +588,7 @@ void BackendOwner::start_pending(std::uint64_t) noexcept {
             bo.transmit = lobby_mode_ == LobbyUdpMode::bidirectional;
             bo.native_permits = bo.transmit;
             lobby_bridge_.reset(new PdpBridge(*socket_->data_plane_session(), *lobby_io_, bo));
+            if (send_fidelity_) lobby_bridge_->observe_sends(send_fidelity_);
         } catch (const std::bad_alloc&) {
             ++stats_.create_failures; note_start_failure(p.generation, StartOperation::configuration, Status::resource_exhausted, 0);
             socket_.reset(); lobby_io_.reset();

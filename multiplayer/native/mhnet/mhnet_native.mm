@@ -41,6 +41,7 @@
 #include "mhnet/native_owner.hpp"
 #include "mhnet/native_lobby.hpp"
 #include "mhnet/native_receive_fidelity.hpp"
+#include "mhnet/native_send_fidelity.hpp"
 #include <dispatch/dispatch.h>
 #include "../probe/probe_log.h"
 #ifdef MHNET_NATIVE_TESTING
@@ -261,6 +262,71 @@ private:
     }
 };
 
+class SendFidelityWriter {
+public:
+    SendFidelity capture;
+    explicit SendFidelityWriter(std::string directory) : directory_(std::move(directory)),
+        queue_(dispatch_queue_create("local.mhnet.send-fidelity", DISPATCH_QUEUE_SERIAL)) {
+        if (!queue_) capture.state.store(FidelityState::inconclusive);
+    }
+    void publish() noexcept {
+        if(capture.state.load(std::memory_order_acquire)==FidelityState::inconclusive && !inconclusive_reported_.exchange(true))
+            mhnet_probe::post("lobby.send_fidelity", "inconclusive; no replacement candidate");
+        auto expected = FidelityState::complete;
+        if (capture.state.compare_exchange_strong(expected, FidelityState::writing, std::memory_order_acq_rel))
+            dispatch_async_f(queue_, this, &SendFidelityWriter::run);
+    }
+#ifdef MHNET_NATIVE_TESTING
+    std::function<ssize_t(int, const void*, std::size_t)> test_write;
+    std::function<void()> before_write;
+#endif
+private:
+    std::atomic<bool> inconclusive_reported_{false};
+    std::string directory_;
+    dispatch_queue_t queue_;
+    static void run(void* object) { static_cast<SendFidelityWriter*>(object)->write(); }
+    void write() noexcept {
+#ifdef MHNET_NATIVE_TESTING
+        if (before_write) before_write();
+#endif
+        const bool ok = write_file();
+        capture.state.store(ok ? FidelityState::written : FidelityState::write_failed, std::memory_order_release);
+        mhnet_probe::post("lobby.send_fidelity", ok ? "complete; private binary evidence" : "write failed; evidence inconclusive");
+    }
+    bool write_file() noexcept {
+        // No C++ allocations on the writer or caller paths. Names and encoded bytes are bounded.
+        if (directory_.empty() || (::mkdir(directory_.c_str(),0700)!=0 && errno!=EEXIST)) return false;
+        unsigned count=0, scanned=0; DIR* dir=::opendir(directory_.c_str()); if (!dir) return false;
+        while (dirent* e=::readdir(dir)) {
+            if (++scanned>256) { ::closedir(dir); return false; }
+            if (std::strncmp(e->d_name,"mhnet-txfidelity-",17)==0 && ++count>=8) break;
+        }
+        ::closedir(dir); if (count>=8) return false;
+        std::array<std::uint8_t,kFidelityFileLimit> bytes{}; std::size_t size=0;
+        if (!encode_send_fidelity(capture.record,bytes.data(),bytes.size(),size)) return false;
+        char stamp[32], path[1024]; const std::time_t now=std::time(nullptr); std::tm tm{};
+        if (!gmtime_r(&now,&tm) || !std::strftime(stamp,sizeof stamp,"%Y%m%dT%H%M%SZ",&tm)) return false;
+        const int n=std::snprintf(path,sizeof path,"%s/mhnet-txfidelity-%s-%d.bin",directory_.c_str(),stamp,getpid());
+        if (n<0 || static_cast<std::size_t>(n)>=sizeof path) return false;
+        const int fd=::open(path,O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0600); if (fd<0) return false;
+        std::size_t done=0; bool ok=true; unsigned attempts=0;
+        while (done<size) {
+            if (++attempts>64) { ok=false; break; }
+#ifdef MHNET_NATIVE_TESTING
+            const ssize_t nwrite=test_write ? test_write(fd,bytes.data()+done,size-done) : ::write(fd,bytes.data()+done,size-done);
+#else
+            const ssize_t nwrite=::write(fd,bytes.data()+done,size-done);
+#endif
+            if (nwrite<0 && errno==EINTR) continue;
+            if (nwrite<=0 || static_cast<std::size_t>(nwrite)>size-done) { ok=false; break; }
+            done+=static_cast<std::size_t>(nwrite);
+        }
+        if (!ok) (void)::ftruncate(fd,0); // Even if truncation fails, an incomplete file is never success.
+        const int closed=::close(fd); // Exactly once; an ambiguous close is not retried.
+        return ok && closed==0;
+    }
+};
+
 // Game-thread send-hook counters (atomics; read by the monitor).
 struct LobbyHookStats {
     std::atomic<unsigned long long> accepted{0}, unmatched{0}, malformed{0}, unsupported_type{0}, unsupported_port{0};
@@ -331,8 +397,11 @@ struct Runtime {
     std::unique_ptr<InboundLobbyQueue> lobby_in;
     NativeLobbyTap lobby_tap;
     LobbyHookStats lobby_hooks;
+    std::unique_ptr<SendFidelityWriter> send_fidelity_writer;
     std::unique_ptr<FidelityWriter> fidelity_writer; // Process-lifetime, including pending async work.
 #ifdef MHNET_NATIVE_TESTING
+    std::function<ssize_t(int, const void*, std::size_t)> send_fidelity_test_write;
+    std::function<void()> send_fidelity_before_write;
     std::function<void(void*, int&, char*, unsigned short*)> fidelity_output_hook;
     std::function<ssize_t(int, const void*, std::size_t)> fidelity_test_write;
     std::function<void()> fidelity_before_write;
@@ -444,6 +513,18 @@ ConfigStatus Bootstrap::load(NativeConfig& out) {
             // plane and the transmit-disabled bridge). udp_calls stays null: production uses
             // the POSIX PDP sockets; host tests inject the seam through the test environment.
             runtime->environment.lobby_mode = effective;
+            if (effective == LobbyUdpMode::bidirectional && out.lobby_send_fidelity) {
+                try {
+                    runtime->send_fidelity_writer.reset(new SendFidelityWriter(runtime->capture_directory + "SendFidelity"));
+                    runtime->send_fidelity_writer->capture.clock = runtime->clock;
+                    mhnet_probe::post("lobby.send_fidelity", "enabled; one candidate; 30-second acquisition");
+#ifdef MHNET_NATIVE_TESTING
+                    runtime->send_fidelity_writer->test_write = runtime->send_fidelity_test_write;
+                    runtime->send_fidelity_writer->before_write = runtime->send_fidelity_before_write;
+#endif
+                    runtime->environment.send_fidelity = &runtime->send_fidelity_writer->capture;
+                } catch (...) { mhnet_probe::post("lobby.send_fidelity", "initialization failed; inconclusive"); }
+            }
             if (effective == LobbyUdpMode::receive_only && runtime->fidelity_writer)
                 runtime->environment.fidelity = &runtime->fidelity_writer->capture;
         } else {
@@ -543,6 +624,7 @@ std::mutex g_monitor_mutex;
 Monitor g_monitor;
 
 void monitor() noexcept {
+    if (Runtime* r=runtime(); r && r->send_fidelity_writer) r->send_fidelity_writer->publish();
     Runtime* r = runtime();
     if (!r || r->adapter.mode() != BackendMode::mhnet) return;
     std::unique_lock<std::mutex> lock(g_monitor_mutex, std::try_to_lock);
@@ -1379,6 +1461,9 @@ extern "C" const char* mhnet_native_selector_types(unsigned i) { return i < kSpe
 extern "C" const char* mhnet_native_version(void) { return kVersion; }
 
 #ifdef MHNET_NATIVE_TESTING
+SendFidelity* mhnet_native_test_send_fidelity() {
+    auto* r=runtime(); return r && r->send_fidelity_writer ? &r->send_fidelity_writer->capture : nullptr;
+}
 ReceiveFidelity* mhnet_native_test_fidelity() {
     auto* r = runtime(); return r && r->fidelity_writer ? &r->fidelity_writer->capture : nullptr;
 }
@@ -1400,6 +1485,7 @@ bool mhnet_native_test_reset_runtime(const MHNetNativeTestEnvironment& e) {
     r->capture_directory = e.capture_directory;
     r->lobby_tap.test_hook = e.lobby_tap_hook;
     r->fidelity_output_hook = e.fidelity_output_hook;
+    r->send_fidelity_test_write = e.send_fidelity_write; r->send_fidelity_before_write = e.send_fidelity_before_write;
     r->fidelity_test_write = e.fidelity_write; r->fidelity_before_write = e.fidelity_before_write;
     if (e.capture_limit_bytes) r->capture_limit_bytes = e.capture_limit_bytes;
     // Stage 4C.3B.3: mirror the production startup decision — diagnostics availability is the

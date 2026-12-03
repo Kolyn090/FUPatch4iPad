@@ -4,7 +4,7 @@ project(mhnet VERSION 0.1.0 LANGUAGES CXX)
 add_library(mhnet STATIC src/identity.cpp src/registry.cpp src/room.cpp src/lobby_codec.cpp
     src/pro_protocol.cpp src/pro_control.cpp src/transport_types.cpp src/pdp_transport.cpp
     src/ptp_transport.cpp src/gameplay_framer.cpp src/session.cpp src/lan_policy.cpp
-    src/native_config.cpp src/native_adapter.cpp src/native_lobby.cpp src/native_receive_fidelity.cpp)
+    src/native_config.cpp src/native_adapter.cpp src/native_lobby.cpp src/native_receive_fidelity.cpp src/native_send_fidelity.cpp)
 target_include_directories(mhnet PUBLIC include)
 target_compile_features(mhnet PUBLIC cxx_std_17)
 set_target_properties(mhnet PROPERTIES CXX_EXTENSIONS OFF)
@@ -21,6 +21,10 @@ mhnet_warnings(mhnet)
 add_executable(mhnet_receive_fidelity_check tools/receive_fidelity_check.cpp)
 target_link_libraries(mhnet_receive_fidelity_check PRIVATE mhnet)
 mhnet_warnings(mhnet_receive_fidelity_check)
+
+add_executable(mhnet_send_fidelity_check tools/send_fidelity_check.cpp)
+target_link_libraries(mhnet_send_fidelity_check PRIVATE mhnet)
+mhnet_warnings(mhnet_send_fidelity_check)
 
 include(CTest)
 if(BUILD_TESTING)

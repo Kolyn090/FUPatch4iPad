@@ -24,6 +24,8 @@ struct MHNetNativeTestEnvironment {
     bool foreground{true};                         // Initial app-active state.
     std::uint64_t probe_timeout_ms{};              // 0: default (5000).
     std::function<void(void*, int&, char*, unsigned short*)> fidelity_output_hook;
+    std::function<ssize_t(int, const void*, std::size_t)> send_fidelity_write;
+    std::function<void()> send_fidelity_before_write;
     std::function<ssize_t(int, const void*, std::size_t)> fidelity_write;
     std::function<void()> fidelity_before_write;
     std::string capture_directory;                 // Stage 4C.3B raw capture directory ("" = none).
@@ -80,3 +82,5 @@ bool mhnet_native_test_diagnostics_available();
 int mhnet_native_test_diagnostics_status();
 
 mhnet::native::ReceiveFidelity* mhnet_native_test_fidelity();
+
+mhnet::native::SendFidelity* mhnet_native_test_send_fidelity();

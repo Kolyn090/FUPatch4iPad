@@ -125,12 +125,41 @@ Status PdpSocketIo::send_permitted(native::SendPermit& p, TransportWriteResult& 
         p.resource_ != p.stamp_.resource || p.size_ == 0 || p.size_ > p.bytes_.size()) {
         ++stats_.send_refused; return Status::invalid_endpoint;
     }
+    // Record the exact arguments used below, without changing authorization or disposition.
+    auto* f=send_fidelity;
+    if(f && f->clock) f->tick(f->clock->now_ms());
+    const bool observing=f && f->state.load()==native::FidelityState::candidate &&
+        f->record.fields[native::OpId]==p.operation_.id;
+    if(observing) {
+        auto& r=f->record; auto& v=r.fields;
+        v[native::PermitGeneration]=p.stamp_.lifetime.generation; v[native::PermitEpoch]=p.stamp_.lifetime.epoch;
+        v[native::PermitRevision]=p.stamp_.lifetime.revision; v[native::PermitCore]=p.stamp_.core_generation;
+        v[native::PermitRouting]=p.stamp_.routing_revision; v[native::PermitResource]=p.stamp_.resource;
+        v[native::PeerGeneration]=p.peer_.generation; v[native::PeerIncarnation]=p.peer_.incarnation;
+        v[native::ActualOpGeneration]=p.operation_.handle.generation; v[native::ActualOpIncarnation]=p.operation_.handle.incarnation; v[native::ActualOpId]=p.operation_.id;
+        v[native::Committed]=p.committed_; v[native::Consumed]=p.consumed_;
+        v[native::ActualResource]=s->id; v[native::LocalPort]=s->local.port; v[native::RemotePort]=p.remote_.port;
+        r.local=s->local.ipv4; r.remote=p.remote_.ipv4; r.peer=p.peer_.mac;
+        v[native::ActualSize]=p.size_; std::copy_n(p.bytes_.data(),p.size_,r.actual.data());
+    }
+    // send_once stores the unnormalized syscall result before any transport bookkeeping.
     return send_once(*s, p.remote_, p.bytes_.data(), p.size_, out);
 }
 Status PdpSocketIo::send_once(Socket& s, TransportEndpoint remote, const std::uint8_t* bytes,
                               std::size_t size, TransportWriteResult& out) noexcept {
     ++stats_.send_attempts;
     const auto r = calls_.send(s.fd, remote, bytes, size);
+    if(send_fidelity && send_fidelity->state.load()==native::FidelityState::candidate &&
+       send_fidelity->record.fields[native::ActualSize]!=0) {
+        auto& f=*send_fidelity;
+        f.record.fields[native::ResultBits]=static_cast<std::uint64_t>(r.value);
+        f.record.fields[native::SavedErrno]=static_cast<std::uint64_t>(r.error);
+        const auto now=f.clock ? f.clock->now_ms() : 0; f.tick(now);
+        if(f.state.load()==native::FidelityState::candidate) {
+            f.record.fields[native::Observed]=now;
+            f.state.store(native::FidelityState::complete,std::memory_order_release);
+        }
+    }
     if (r.value < 0) {
         if (would_block(r.error)) ++stats_.send_would_block;
         else if (r.error == EINTR) ++stats_.send_interrupted;
@@ -219,6 +248,8 @@ Status PdpBridge::open() noexcept {
     lobby_ = lobby; gameplay_ = gameplay; uncertain_baseline_ = uncertain; state_ = PdpBridgeState::open; return Status::ok;
 }
 Status PdpBridge::close() noexcept {
+    if (send_fidelity_ && send_fidelity_->state.load()==native::FidelityState::candidate)
+        send_fidelity_->state.store(native::FidelityState::inconclusive);
     if (state_ == PdpBridgeState::closed) return Status::ok;
     if (state_ == PdpBridgeState::closure_uncertain) return Status::transport_failure; // Never retried.
     if (receive_failure_) {
@@ -296,6 +327,26 @@ Status PdpBridge::submit_native_lobby(const native::OutboundLobbyEntry& entry, P
         Pending p{submitted.operations[n], route.peers[n], {route.ipv4[n], 10000}, entry.enqueued_ms, stamp, true};
         for (std::size_t i = 0; i < options_.pending_sends; ++i) if (!pending_[i]) { pending_[i] = p; break; }
     }
+    if(send_fidelity_ && send_fidelity_->clock) {
+        auto& f=*send_fidelity_; const auto now=f.clock->now_ms(); f.tick(now);
+        if(f.state.load()==native::FidelityState::armed && !submitted.operations.empty()) {
+            LobbyReceiveEvidence identities;
+            if(session_.diagnostic_identities(identities)) {
+                auto& r=f.record; auto& v=r.fields;
+                v[native::Selected]=now; v[native::Queued]=entry.enqueued_ms; v[native::Sequence]=entry.sequence;
+                v[native::Generation]=stamp.lifetime.generation; v[native::Epoch]=stamp.lifetime.epoch; v[native::Revision]=stamp.lifetime.revision;
+                v[native::Core]=stamp.core_generation; v[native::Routing]=stamp.routing_revision; v[native::Resource]=stamp.resource;
+                v[native::Broadcast]=entry.destination.broadcast; r.outer=entry.destination.mac;
+                v[native::AdmissionPeerGeneration]=stamp.peers[0].generation; v[native::AdmissionPeerIncarnation]=stamp.peers[0].incarnation;
+                r.admitted_peer=route.peers[0]; r.admitted_remote=route.ipv4[0];
+                v[native::RosterCount]=identities.peers; r.macs=identities.macs; r.ips=identities.ipv4;
+                v[native::OriginalSize]=entry.size; std::copy_n(entry.bytes.data(),entry.size,r.original.data());
+                const auto op=submitted.operations.front(); v[native::OpGeneration]=op.handle.generation;
+                v[native::OpIncarnation]=op.handle.incarnation; v[native::OpId]=op.id;
+                f.state.store(native::FidelityState::candidate);
+            } else f.state.store(native::FidelityState::inconclusive);
+        }
+    }
     ++stats_.native_parents; stats_.native_destinations += submitted.operations.size();
     out = std::move(submitted); return Status::ok;
 }
@@ -332,6 +383,11 @@ Status PdpBridge::prepare_native_send(native::SendPermit& permit) noexcept {
         }
         permit.socket_owner_ = &io_; permit.stamp_ = p.stamp; permit.operation_ = p.operation; permit.remote_ = p.remote; permit.resource_ = send.resource;
         for (std::size_t i = 0; i < p.stamp.count; ++i) if (p.stamp.peers[i].mac == p.destination) permit.peer_ = p.stamp.peers[i];
+        if(send_fidelity_ && send_fidelity_->state.load()==native::FidelityState::candidate &&
+           send_fidelity_->record.fields[native::OpId]==p.operation.id) {
+            auto& r=send_fidelity_->record; r.fields[native::TranslatedSize]=send.bytes.size();
+            std::copy(send.bytes.begin(),send.bytes.end(),r.translated.begin());
+        }
         permit.size_ = send.bytes.size(); std::copy(send.bytes.begin(), send.bytes.end(), permit.bytes_.begin());
         permit.prepared_ = true; return Status::ok;
     }

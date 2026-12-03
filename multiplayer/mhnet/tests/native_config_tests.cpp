@@ -21,6 +21,10 @@ std::string with(const std::string& from, const std::string& to) {
 ConfigStatus parse(const std::string& text) { NativeConfig out; return parse_native_config(text, out); }
 
 void valid() {
+    NativeConfig send; CHECK(!send.lobby_send_fidelity);
+    CHECK(parse_native_config(with("\"schema\": 1", "\"schema\": 1, \"lobby_send_fidelity\": true"),send)==ConfigStatus::ok && send.lobby_send_fidelity);
+    CHECK(parse(with("\"schema\": 1", "\"schema\": 1, \"lobby_send_fidelity\": 1"))==ConfigStatus::wrong_type);
+    CHECK(parse(with("\"schema\": 1", "\"schema\": 1, \"lobby_send_fidelity\": true, \"lobby_send_fidelity\": false"))==ConfigStatus::duplicate_key);
     NativeConfig c; CHECK(parse_native_config(kValid, c) == ConfigStatus::ok);
     CHECK((c.lan.server.ipv4 == Ipv4Address{192,168,1,10}) && c.lan.server.port == 27312);
     CHECK((c.lan.local == Ipv4Address{192,168,1,20}) && c.lan.peer_count == 2);

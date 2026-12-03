@@ -1,4 +1,5 @@
 #pragma once
+#include "mhnet/native_send_fidelity.hpp"
 // Stage 4B.6 owned real PDP backend (POSIX only, outside the platform-neutral core).
 // PdpSocketIo implements the existing transport I/O seam with real nonblocking IPv4 UDP
 // sockets; PdpBridge drives the existing Session/PdpTransport data plane through them.
@@ -51,6 +52,7 @@ public:
     void close(SimResource resource) noexcept override;
     // Bridge access; never exposes descriptors outside the bridge/io pair.
     Status send(SimResource resource, TransportEndpoint remote, const TransportBytes& bytes, TransportWriteResult& out) noexcept;
+    native::SendFidelity* send_fidelity{}; // Borrowed owner-only diagnostic, never authorizes a send.
     Status send_permitted(native::SendPermit&, TransportWriteResult&) noexcept;
     SimResource resource(std::uint16_t port) const noexcept;
     Status receive(std::uint16_t local_port, TransportBytes& buffer, PdpSocketRead& out) noexcept;
@@ -130,6 +132,7 @@ public:
     bool is_open() const noexcept { return state_ == PdpBridgeState::open; }
     // Native -> PSP: lobby datagram in native format; destination is a peer MAC or broadcast.
     Status submit_lobby(const MacAddress& destination, LobbyInput native_datagram, PdpBridgeSubmit& out) noexcept;
+    void observe_sends(native::SendFidelity* f) noexcept { send_fidelity_ = f; io_.send_fidelity = f; }
     Status submit_native_lobby(const native::OutboundLobbyEntry&, PdpBridgeSubmit&) noexcept;
     Status prepare_native_send(native::SendPermit&) noexcept;
     Status finish_native_send(native::SendPermit&, bool authorized) noexcept;
@@ -154,6 +157,7 @@ public:
     Status drain_sends(std::vector<PdpBridgeSend>& out) noexcept;
     PdpBridgeStats stats() const noexcept;
 private:
+    native::SendFidelity* send_fidelity_{};
     struct Pending { TransportOperation operation{}; MacAddress destination{}; TransportEndpoint remote{}; TransportTime queued{}; native::OutboundStamp stamp{}; bool native{}; };
     bool healthy() noexcept;
     void degrade(Status reason) noexcept;

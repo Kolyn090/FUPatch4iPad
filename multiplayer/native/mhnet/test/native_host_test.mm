@@ -1,3 +1,4 @@
+#include <fstream>
 // Stage 4C.2.3 host (macOS) integration tests for the native MHNet dylib.
 //
 // A fixture class named GameCenterSupport declares all 37 hooked selectors with the identified
@@ -1183,6 +1184,48 @@ static void test_barrier_close_diagnostic(GameCenterSupport* g) {
     CHECK(out->stats().depth == 0); mhnet_native_shutdown();
 }
 
+static void test_send_fidelity(GameCenterSupport* g) {
+    for(const char* mode:{"disabled","dry_run","receive_only"}) {
+        FakePro pro; FakeUdp udp;
+        reset_lobby(pro,write_config((std::string("send-inactive-")+mode+".json").c_str(),
+            config_with((std::string("\"lobby_udp\": \"")+mode+"\", \"lobby_send_fidelity\": true").c_str()).c_str()),{},0,nullptr,LobbyUdpMode::disabled,&udp);
+        [g authenticatePlayer]; CHECK(!mhnet_native_test_send_fidelity()); mhnet_native_shutdown();
+    }
+    for(int scenario=0;scenario<4;++scenario) {
+        FakePro pro; pro.members={remote()}; FakeUdp udp;
+        const auto base=std::string(g_dir)+"/send-fidelity-"+std::to_string(scenario);
+        MHNetNativeTestEnvironment e;
+        e.config_path=write_config(("send-fidelity-"+std::to_string(scenario)+".json").c_str(),
+            config_with(scenario==0 ? "\"lobby_udp\": \"bidirectional\"" : "\"lobby_udp\": \"bidirectional\", \"lobby_send_fidelity\": true").c_str());
+        e.calls=&pro; e.interfaces=&g_ifs; e.capture_directory=base; e.lobby_mode=LobbyUdpMode::bidirectional; e.udp_calls=&udp;
+        if(scenario==2) e.send_fidelity_write=[](int,const void*,std::size_t)->ssize_t { errno=EIO; return -1; };
+        if(scenario==3) { ::mkdir((base+"SendFidelity").c_str(),0700);
+            for(int i=0;i<8;++i) { FILE* f=std::fopen((base+"SendFidelity/mhnet-txfidelity-old"+std::to_string(i)).c_str(),"wb"); CHECK(f); if(f) std::fclose(f); } }
+        CHECK(mhnet_native_test_reset_runtime(e)); [g authenticatePlayer];
+        auto* fidelity=mhnet_native_test_send_fidelity(); CHECK(bool(fidelity)==(scenario!=0));
+        enter(g); CHECK(poll_first(g,kFlagSuccess)==kFlagSuccess); CHECK([g UdpOpen]==1);
+        auto* adapter=mhnet_native_test_adapter();
+        CHECK(wait_for([&] { ReceiveContext c; return adapter->receive_request(c) && adapter->receive_ready(c); }));
+        const auto packet=lobby_record(0x6003,2,broadcast_alias().c_str()); CHECK([g sendUDPALL:envelope(packet)]==0);
+        CHECK(wait_for([&] { std::lock_guard<std::mutex> lock(udp.m); return udp.sent.size()==1; }));
+        if(fidelity) {
+            CHECK(wait_for([&] { (void)[g update]; return fidelity->state.load()==FidelityState::written || fidelity->state.load()==FidelityState::write_failed; }));
+            CHECK(fidelity->state.load()==(scenario>=2 ? FidelityState::write_failed : FidelityState::written));
+            CHECK(compare_send_fidelity(fidelity->record));
+            if(scenario==1) {
+                const auto directory=base+"SendFidelity"; DIR* d=::opendir(directory.c_str()); CHECK(d); std::string path;
+                if(d) { while(auto* entry=::readdir(d)) if(std::strncmp(entry->d_name,"mhnet-txfidelity-",17)==0) path=directory+"/"+entry->d_name; ::closedir(d); }
+                std::ifstream input(path,std::ios::binary); std::vector<std::uint8_t> bytes((std::istreambuf_iterator<char>(input)),{});
+                SendFidelityRecord record; CHECK(decode_send_fidelity(bytes.data(),bytes.size(),record)); CHECK(compare_send_fidelity(record));
+            }
+        }
+        // Diagnostic absence/failure never suppresses the next actual send.
+        CHECK([g sendUDPALL:envelope(packet)]==0);
+        CHECK(wait_for([&] { std::lock_guard<std::mutex> lock(udp.m); return udp.sent.size()==2; }));
+        cancel_wrapper(g,false); CHECK(wait_for([&] { return adapter->outstanding()==0 && pro.live()==0; })); mhnet_native_shutdown();
+    }
+}
+
 static void test_lobby_bidirectional(GameCenterSupport* g) {
     FakePro pro; pro.members={remote()}; FakeUdp udp;
     reset_lobby(pro,write_config("bidirectional.json",config_with("\"lobby_udp\": \"bidirectional\"").c_str()),
@@ -1770,6 +1813,7 @@ static void test_mid_session_write_failure(GameCenterSupport* g) {
 }
 
 int main(int argc, char** argv) {
+    const bool send_only = argc == 2 && std::strcmp(argv[1], "--send-fidelity") == 0;
     const bool transport_only = argc == 2 && std::strcmp(argv[1], "--lobby-transport") == 0;
     @autoreleasepool {
         char templ[] = "/tmp/mhnet-native-test-XXXXXX";
@@ -1783,6 +1827,8 @@ int main(int argc, char** argv) {
         test_startup_diagnostics();
         GameCenterSupport* g = [[GameCenterSupport alloc] init];
         // Stage 4C.3B.3 (refinement 6): with diagnostics available, mid-session write failure.
+        if (send_only) { test_send_fidelity(g); }
+        else {
         test_mid_session_write_failure(g);
         test_undecided_and_pass_through(g);
         test_mhnet_dispatch(g, mhnet_probe::log_path());
@@ -1804,6 +1850,7 @@ int main(int argc, char** argv) {
         test_lobby_capture_failures(g);
         test_lobby_concurrency(g);
         test_lobby_shutdown_race(g);
+        }
         [g release];
         mhnet_probe::shutdown();
     }

@@ -5,6 +5,8 @@
 #include <condition_variable>
 #include <functional>
 #include <map>
+#include <fstream>
+#include <cstdlib>
 #include <mutex>
 #include <thread>
 using namespace mhnet;
@@ -223,6 +225,64 @@ void routing_and_bookkeeping() {
       for(std::size_t n=0;n<10;++n) CHECK(r.calls.targets[n].ipv4==(n%2==0?a.ipv4:b.ipv4));
       const auto bs=r.bridge->stats(); CHECK(bs.native_destinations==bs.sends_completed+bs.sends_failed+bs.sends_finalized+bs.pending); }
 }
-void suite() { eligibility(); atomic_admission_and_fifo(); revocation_and_consume_once(); gates_errors_and_reuse(); routing_and_bookkeeping(); admission_clock_expiry(); }
+void send_fidelity() {
+    SendFidelity f; Rig r; f.clock=&r.tick; r.bridge->observe_sends(&f);
+    f.activate(1000); r.submit(poll(a.mac),a.mac); r.send();
+    CHECK(f.state.load()==FidelityState::complete); CHECK(compare_send_fidelity(f.record));
+    CHECK(std::equal(r.calls.sent[0].begin(),r.calls.sent[0].end(),f.record.actual.begin()));
+    const auto saved=f.record; r.submit(poll()); r.send(); CHECK(f.record.fields==saved.fields);
+    auto fixture=[](const SendFidelityRecord& value,const std::string& name) {
+        std::array<std::uint8_t,kFidelityFileLimit> bytes{}; std::size_t size=0;
+        CHECK(encode_send_fidelity(value,bytes.data(),bytes.size(),size)); SendFidelityRecord decoded;
+        CHECK(decode_send_fidelity(bytes.data(),size,decoded));
+        CHECK(compare_send_fidelity(decoded)==compare_send_fidelity(value));
+        if(const auto* dir=std::getenv("MHNET_SEND_FIXTURES")) {
+            std::ofstream file(std::string(dir)+"/"+name+".bin",std::ios::binary);
+            file.write(reinterpret_cast<const char*>(bytes.data()),static_cast<std::streamsize>(size)); CHECK(bool(file));
+        }
+        bytes[1015]=1; CHECK(!decode_send_fidelity(bytes.data(),size,decoded));
+        CHECK(!decode_send_fidelity(bytes.data(),size-1,decoded));
+    };
+    fixture(saved,"valid");
+    auto two=saved; two.fields[RosterCount]=2; two.macs[2]={}; two.ips[2]={}; CHECK(compare_send_fidelity(two)); fixture(two,"valid2");
+    auto four=saved; four.fields[RosterCount]=4; four.macs[3]=peer(4,{10,0,0,4}).mac; four.ips[3]={10,0,0,4};
+    CHECK(compare_send_fidelity(four)); fixture(four,"valid4"); unsigned n=0;
+    for(auto field:{PermitGeneration,PermitEpoch,PermitRevision,PermitCore,PermitRouting,PermitResource,
+        ActualResource,OpGeneration,OpId,PeerGeneration,PeerIncarnation,AdmissionPeerIncarnation,
+        Committed,Consumed,LocalPort,RemotePort,ResultBits,SavedErrno}) {
+        auto bad=saved; ++bad.fields[field]; CHECK(!compare_send_fidelity(bad)); fixture(bad,"bad"+std::to_string(n++));
+    }
+    for(unsigned kind=0;kind<7;++kind) {
+        auto bad=saved;
+        if(kind==0) bad.actual[0]^=1;
+        if(kind==1) bad.translated[0]^=1;
+        if(kind==2) bad.remote[3]^=1;
+        if(kind==3) bad.peer[5]^=1;
+        if(kind==4) bad.macs[1]=bad.macs[0];
+        if(kind==5) bad.ips[1]=bad.ips[0];
+        if(kind==6) bad.original[6]^=1;
+        CHECK(!compare_send_fidelity(bad)); fixture(bad,"bad"+std::to_string(n++));
+    }
+    SendFidelity timeout; timeout.activate(1000); timeout.tick(30999); CHECK(timeout.state.load()==FidelityState::armed);
+    timeout.tick(31000); CHECK(timeout.state.load()==FidelityState::inconclusive); timeout.activate(31001);
+    CHECK(timeout.state.load()==FidelityState::inconclusive);
+    SendFidelity abandoned; Rig other; abandoned.clock=&other.tick; other.bridge->observe_sends(&abandoned);
+    abandoned.activate(1000); other.submit(poll()); CHECK(other.bridge->close()==Status::ok);
+    CHECK(abandoned.state.load()==FidelityState::inconclusive);
+}
+void initialization_exchange() {
+    for(const auto& bytes:{message(false,0x6402,14,kBroadcastMac,1),message(false,0x6404,14,a.mac,1),message(false,0x6404,15,a.mac)}) {
+        for(const auto& outer:{a.mac,kBroadcastMac}) {
+            Rig r; CHECK(outbound_lobby_eligible(bytes.data(),bytes.size()));
+            r.submit(bytes,outer); r.send();
+            if(outer==kBroadcastMac) r.send();
+            CHECK(r.calls.sent.size()==(outer==kBroadcastMac?2:1));
+            CHECK(r.calls.sent[0].size()==(bytes.size()==77?59:74));
+            CHECK(r.calls.targets[0].ipv4==a.ipv4 && r.calls.targets[0].port==10000);
+            if(outer==kBroadcastMac) CHECK(r.calls.sent[0]==r.calls.sent[1] && r.calls.targets[1].ipv4==b.ipv4);
+        }
+    }
+}
+void suite() { eligibility(); atomic_admission_and_fifo(); revocation_and_consume_once(); gates_errors_and_reuse(); routing_and_bookkeeping(); admission_clock_expiry(); send_fidelity(); initialization_exchange(); }
 }
 int main() { return test::run("native_send",suite); }
