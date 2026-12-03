@@ -22,13 +22,13 @@ struct Field {
 struct LogConfig {
     std::size_t capacity = 2048;               // Records buffered between writer passes.
     std::size_t max_file_bytes = 2u << 20;     // Hard cap per launch log.
-    unsigned max_files = 8;                    // Refuse to create more logs than this.
     unsigned flush_interval_ms = 1000;         // Writer timer period (0 = no timer).
     unsigned summary_interval_ms = 10000;      // Call/suppression summary period.
     double bucket_burst = 32;                  // Token bucket per rate-limited channel.
     double bucket_rate_per_s = 8;
 };
 
+// too_many_files is a reserved legacy ordinal, never returned; no retention refusal.
 enum class OpenStatus { ok, already_open, bad_directory, too_many_files, create_failed, no_memory };
 const char* open_status_name(OpenStatus status);
 

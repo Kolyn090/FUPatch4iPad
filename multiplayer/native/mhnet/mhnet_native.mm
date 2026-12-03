@@ -62,7 +62,7 @@ using namespace mhnet::native;
 
 namespace {
 
-constexpr const char* kVersion = "4C.3C-fidelity-1";
+constexpr const char* kVersion = "4C.3D-presence-correction-2";
 constexpr const char* kExpectedBundleId = "local.fupatch.mhfu.mhnet";   // Compared only; never logged.
 
 // Diagnostic channels (rate limiting and call summaries); at most mhnet_probe::kChannels.
@@ -488,17 +488,10 @@ ConfigStatus Bootstrap::load(NativeConfig& out) {
     std::lock_guard<std::mutex> lifecycle(runtime->lifecycle);
     if (runtime->shut_down.load()) { mhnet_probe::post("backend.init_refused", "permanently shut down"); return ConfigStatus::io_error; }
     if (runtime->before_owner_start) runtime->before_owner_start();
-    // Stage 4C.3D: all named modes are implemented; experimental modes require diagnostics.
+    // Stage 4C.3D: all named modes are implemented; diagnostics never gate transport.
     {
         LobbyUdpMode effective = (out.lobby_udp == LobbyUdpMode::dry_run || out.lobby_udp == LobbyUdpMode::receive_only || out.lobby_udp == LobbyUdpMode::bidirectional)
                                      ? out.lobby_udp : LobbyUdpMode::disabled;
-        // Stage 4C.3B.3: experimental modes exist to produce evidence, so they require the
-        // diagnostic log. Without it the request is downgraded through the existing disabled
-        // path (the same one used for unimplemented modes); the control plane runs unchanged.
-        if (effective != LobbyUdpMode::disabled && !runtime->diagnostics_available) {
-            effective = LobbyUdpMode::disabled;
-            os_log(OS_LOG_DEFAULT, "MHNet lobby experiment refused: diagnostics unavailable");
-        }
         if (effective != LobbyUdpMode::disabled) {
             try {
                 runtime->lobby_out.reset(new OutboundLobbyQueue(32));
@@ -1473,12 +1466,12 @@ extern "C" MHNetNativeStatus mhnet_native_initialize(const char* documents) {
     }
     // Refinements 1 and 2: this breadcrumb is emitted only after the runtime exists and the
     // transactional installation has succeeded, and it claims only that — hooks installed and
-    // experiments disabled. Whether MHNet is selected still depends on configuration
+    // diagnostics unavailable. Whether MHNet is selected still depends on configuration
     // validation at the first authenticatePlayer, exactly as with diagnostics available.
     // A refused log never masks a hard failure: class/selector/signature/install errors are
     // returned unchanged (each also has its own os_log line from mhnet_native_install).
     if ((status == MHNetNativeInstalled || status == MHNetNativeAlreadyInstalled) && !diagnostics) {
-        os_log(OS_LOG_DEFAULT, "MHNet %{public}s: hooks installed; diagnostic log refused (%{public}s); experimental lobby modes disabled",
+        os_log(OS_LOG_DEFAULT, "MHNet %{public}s: hooks installed; diagnostic log refused (%{public}s); multiplayer unaffected",
                kVersion, mhnet_probe::open_status_name(opened));
         return MHNetNativeDiagnosticsUnavailable;
     }

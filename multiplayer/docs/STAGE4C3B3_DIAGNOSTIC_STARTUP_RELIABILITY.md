@@ -1,5 +1,11 @@
 # Stage 4C.3B.3: Diagnostic Startup Reliability
 
+> Superseded policy (presence correction follow-up): native diagnostic logging has no
+> file-count refusal and preserves all historical files. Unavailable logging never disables
+> valid receive-only/bidirectional lobby UDP or MHNet startup. No manual cleanup is required
+> for functionality. The historical behavior below records the previous implementation.
+
+
 **Status:** implemented, independently reviewed (no Critical, High or Medium findings, no
 functional defects; corrections L-1/L-3 applied and L-2 recorded below), committed. No IPA
 build, device experiment, codec change or 4C.3C work. Base: `6badc93`. Dylib version `4C.3B-2`.

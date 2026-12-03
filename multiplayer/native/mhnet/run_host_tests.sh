@@ -21,6 +21,7 @@ xcrun clang++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fno-objc-arc "${san[@]}" 
   -DMHNET_NATIVE_TESTING -DMHNET_NATIVE_NO_CONSTRUCTOR -I"$mhnet/include" -framework Foundation -framework Network \
   -o "$out/native_host_test" "${core[@]}" "$here/../probe/probe_log.cpp" "$here/local_network_probe.cpp" "$here/local_network_probe_apple.mm" "$here/mhnet_native.mm" "$here/hunter/hunter_runtime.mm" "$here/test/native_host_test.mm"
 "$out/native_host_test" "${@:2}"
+if [[ "${2:-}" == "--diagnostics" ]]; then exit 0; fi
 # Portable controller (no Objective-C, no network).
 xcrun clang++ -std=c++17 -O1 -g -Wall -Wextra -Werror "${san[@]}" -I"$mhnet/include" \
   -o "$out/local_network_probe_test" "$here/local_network_probe.cpp" "$here/test/local_network_probe_test.cpp"

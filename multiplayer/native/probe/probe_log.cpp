@@ -190,18 +190,7 @@ OpenStatus open_log(const char* directory, const char* prefix, const LogConfig& 
     if (::mkdir(directory, 0755) != 0 && errno != EEXIST) return OpenStatus::bad_directory;
     struct stat st{};
     if (::lstat(directory, &st) != 0 || !S_ISDIR(st.st_mode)) return OpenStatus::bad_directory;
-    // Count existing logs with this prefix; never delete any.
-    unsigned existing = 0;
-    if (DIR* dir = ::opendir(directory)) {
-        const std::size_t plen = std::strlen(prefix);
-        while (dirent* entry = ::readdir(dir)) {
-            if (std::strncmp(entry->d_name, prefix, plen) == 0) ++existing;
-        }
-        ::closedir(dir);
-    } else {
-        return OpenStatus::bad_directory;
-    }
-    if (existing >= config.max_files) return OpenStatus::too_many_files;
+    // Historical files are preserved; their count never gates new diagnostics.
     const std::time_t now = std::time(nullptr);
     std::tm utc{};
     gmtime_r(&now, &utc);

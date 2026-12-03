@@ -1673,106 +1673,31 @@ static void test_lobby_concurrency(GameCenterSupport* g) {
 // runtime, selects MHNet, and refuses only the experimental modes. Refinement 3: this is not
 // a reset_runtime-only test.
 static void test_startup_diagnostics() {
-    GameCenterSupport* g = [[GameCenterSupport alloc] init];   // Created before hooking: dispatch is per-call.
-    const std::string base = g_dir + "/startup";
-    mkdir(base.c_str(), 0755);
-    mkdir((base + "/MHNetDiagnostics").c_str(), 0755);
-    mkdir((base + "/MHNetConfig").c_str(), 0755);
-    // (a) The retention limit is already reached: eight existing log files.
-    for (int i = 0; i < 8; ++i) write_config(("startup/MHNetDiagnostics/mhnet-native-old" + std::to_string(i) + ".log").c_str(), "x");
-    // A valid dry-run configuration plus the lnprobe marker, both to be refused.
-    write_config("startup/MHNetConfig/mhnet.json", config_with("\"lobby_udp\": \"receive_only\", \"lobby_capture\": true").c_str());
-    write_config("startup/MHNetConfig/lnprobe", "");
-    const IMP update_before = imp_of(object_getClass(g), "update");
-    const MHNetNativeStatus s0 = mhnet_native_initialize(base.c_str());
-    CHECK(s0 == MHNetNativeDiagnosticsUnavailable);                    // Degraded success, not LogUnavailable.
-    CHECK(imp_of(object_getClass(g), "update") != update_before);     // Hooks really installed (transactional path).
-    CHECK(mhnet_native_install("GameCenterSupport") == MHNetNativeAlreadyInstalled);
-    CHECK(mhnet_native_test_adapter() != nullptr);                    // Runtime exists.
-    CHECK(!mhnet_native_test_diagnostics_available() && mhnet_native_test_diagnostics_status() == 3);  // too_many_files.
-    // The production configuration decision with no logger: MHNet is selected, the experiment
-    // is refused, the marker-gated probe is refused, and pass-through validation is intact.
-    g_return_int = 99;
-    [g authenticatePlayer];
-    CHECK(mhnet_native_test_adapter()->mode() == BackendMode::mhnet);
-    CHECK(mhnet_native_test_owner() != nullptr && mhnet_native_test_owner()->running());
-    auto v = mhnet_native_test_lobby();
-    CHECK(v.effective_mode == LobbyUdpMode::disabled && v.outbound == nullptr && v.inbound == nullptr);
-    CHECK(mhnet_native_test_probe() != nullptr && !mhnet_native_test_probe()->enabled());   // lnprobe gate (e).
-    // Ordinary networking with no logger, through the reset seam (FakePro): full matchmaking
-    // and graceful departure while the experiment stays refused.
-    {
-        FakePro pro; pro.members = {remote()};
-        reset_lobby(pro, write_config("startup-dry.json", config_with("\"lobby_udp\": \"dry_run\"").c_str()));
-        [g authenticatePlayer];
-        enter(g); CHECK(poll_first(g, kFlagSuccess) == kFlagSuccess);   // PRO matchmaking, roster 2, no logger.
-        CHECK(mhnet_native_test_lobby().effective_mode == LobbyUdpMode::disabled);
-        const auto rec = lobby_record(0x6003, 2, broadcast_alias().c_str());
-        char buf[8]; std::memset(buf, 0x5A, 8); char sender[16]; std::memset(sender, 0x5A, 16); unsigned short port = 0x5A5A;
-        CHECK([g sendUDPALL:envelope(rec)] == 0);                       // 4C.2 drop semantics.
-        CHECK([g receiveUDP:buf maxLength:8 sender:sender recvPort:&port] == 0 && buf[0] == 0x5A && port == 0x5A5A);
-        cancel_wrapper(g, false);
-        CHECK(wait_for([&] { return pro.live() == 0 && mhnet_native_test_adapter()->outstanding() == 0; }));
-        [g matchEnd];
-    }
-    // Configuration validation is independent of diagnostics: an invalid value still selects
-    // pass-through (the original authenticatePlayer runs).
-    {
-        FakePro pro;
-        reset_lobby(pro, write_config("startup-bad.json", config_with("\"lobby_udp\": \"send\"").c_str()));
-        [g authenticatePlayer];
-        CHECK(mhnet_native_test_adapter()->mode() == BackendMode::pass_through);
-        CHECK(calls_of("authenticatePlayer") >= 1);
-    }
-    // (b) Directory failure: a regular file where MHNetDiagnostics should be.
-    {
-        const std::string base2 = g_dir + "/startup-baddir";
-        mkdir(base2.c_str(), 0755);
-        write_config("startup-baddir/MHNetDiagnostics", "not a directory");
-        CHECK(mhnet_native_initialize(base2.c_str()) == MHNetNativeDiagnosticsUnavailable);
-        CHECK(mhnet_native_test_diagnostics_status() == 2);            // bad_directory.
-    }
-    // (c) File-creation failure, deterministically injected (refinement 4).
-    {
-        const std::string base3 = g_dir + "/startup-createfail";
-        mkdir(base3.c_str(), 0755);
-        mkdir((base3 + "/MHNetDiagnostics").c_str(), 0755);
-        mhnet_probe::test_inject_open_failure(true);
-        CHECK(mhnet_native_initialize(base3.c_str()) == MHNetNativeDiagnosticsUnavailable);
-        CHECK(mhnet_native_test_diagnostics_status() == 4);             // create_failed.
-        mhnet_probe::test_inject_open_failure(false);
-    }
-    // (d) Subsequent successful initialization: storage available again (the operator cleared
-    // the old logs), the logger opens, and a fresh runtime restores the full experiment.
-    for (int i = 0; i < 8; ++i) std::remove((base + "/MHNetDiagnostics/mhnet-native-old" + std::to_string(i) + ".log").c_str());
-    CHECK(mhnet_native_test_open_log((g_dir + "/MHNetDiagnostics").c_str()));
-    {
-        FakePro pro; pro.members = {remote()};
-        const std::string cap = g_dir + "/startup-cap";
-        reset_lobby(pro, write_config("startup-ok.json", config_with("\"lobby_udp\": \"dry_run\", \"lobby_capture\": true").c_str()), cap);
-        [g authenticatePlayer];
-        CHECK(mhnet_native_test_diagnostics_available());             // Recovery: capability restored.
-        enter(g); CHECK(poll_first(g, kFlagSuccess) == kFlagSuccess);
-        OwnerThread* o = mhnet_native_test_owner();
-        CHECK(wait_for([&] { return o->view().lobby_dry_run; }));
-        auto v2 = mhnet_native_test_lobby();
-        CHECK(v2.effective_mode == LobbyUdpMode::dry_run && v2.outbound && v2.inbound);
-        const auto rec = lobby_record(0x6003, 2, broadcast_alias().c_str());
-        CHECK([g sendUDPALL:envelope(rec)] == 0);
-        CHECK(wait_for([&] { return o->stats().lobby_dequeued == 1 && o->stats().lobby_translated == 1; }));
-        cancel_wrapper(g, false);
-        CHECK(wait_for([&] { return pro.live() == 0; }));
-        [g matchEnd];
-        mhnet_native_shutdown();
-    }
-    [g release];
+ GameCenterSupport* g=[[GameCenterSupport alloc] init];
+ for(unsigned count:{8U,16U,100U}) {
+  const std::string base=g_dir+"/retention-"+std::to_string(count);mkdir(base.c_str(),0755);mkdir((base+"/MHNetDiagnostics").c_str(),0755);
+  for(unsigned i=0;i<count;++i){FILE* f=fopen((base+"/MHNetDiagnostics/mhnet-native-old"+std::to_string(i)).c_str(),"w");CHECK(f!=nullptr);if(f){fputs("preserved",f);fclose(f);}}
+  const auto status=mhnet_native_initialize(base.c_str());CHECK(status==MHNetNativeInstalled||status==MHNetNativeAlreadyInstalled);
+  CHECK(mhnet_native_test_diagnostics_available());mhnet_probe::post("retention.success");mhnet_probe::flush();CHECK(mhnet_probe::stats().written>0);
+  for(unsigned i=0;i<count;++i){std::ifstream f(base+"/MHNetDiagnostics/mhnet-native-old"+std::to_string(i));std::string v;f>>v;CHECK(v=="preserved");}
+  mhnet_probe::shutdown();
+ }
+ for(bool creation:{false,true}) {
+  const std::string base=g_dir+(creation?"/createfail":"/baddir");mkdir(base.c_str(),0755);
+  if(creation)mkdir((base+"/MHNetDiagnostics").c_str(),0755);else {FILE* f=fopen((base+"/MHNetDiagnostics").c_str(),"w");CHECK(f!=nullptr);if(f)fclose(f);}
+  mhnet_probe::test_inject_open_failure(creation);CHECK(mhnet_native_initialize(base.c_str())==MHNetNativeDiagnosticsUnavailable);CHECK(!mhnet_probe::is_open());mhnet_probe::test_inject_open_failure(false);
+  for(const char* mode:{"receive_only","bidirectional"}) {
+   FakePro pro;const std::string extra=std::string("\"lobby_udp\":\"")+mode+"\"";
+   reset_lobby(pro,write_config("no-log.json",config_with(extra.c_str()).c_str()));[g authenticatePlayer];const auto v=mhnet_native_test_lobby();
+   CHECK(v.effective_mode==(strcmp(mode,"bidirectional")==0?LobbyUdpMode::bidirectional:LobbyUdpMode::receive_only));CHECK(v.outbound&&v.inbound);CHECK(mhnet_native_test_adapter()->mode()==BackendMode::mhnet);mhnet_native_shutdown();
+  }
+ }
+ CHECK(mhnet_native_test_open_log((g_dir+"/MHNetDiagnostics").c_str()));
+ mhnet_probe::test_inject_write_failure(true);
+ {FakePro pro;reset_lobby(pro,write_config("writefail-bidir.json",config_with("\"lobby_udp\":\"bidirectional\"").c_str()));[g authenticatePlayer];mhnet_probe::post("forced.write.failure");mhnet_probe::flush();CHECK(mhnet_probe::stats().dropped_file_limit>0);CHECK(mhnet_native_test_lobby().effective_mode==LobbyUdpMode::bidirectional);mhnet_native_shutdown();}
+ mhnet_probe::test_inject_write_failure(false);[g release];
 }
 
-// Stage 4C.3B.3 (refinement 6): mid-session diagnostic write failure, tested separately from
-// startup refusal. Diagnostics ARE available here (the log is open, the startup capability
-// flag is true); every record write then fails. The session must proceed normally, the drops
-// must be counted, nothing may reach the file while failing, and evidence collection must
-// resume when the failure clears. The startup flag is not a guarantee of continuous evidence.
 static void test_mid_session_write_failure(GameCenterSupport* g) {
     FakePro pro; pro.members = {remote()};
     reset_lobby(pro, write_config("lobby-writefail.json", config_with("\"lobby_udp\": \"dry_run\"").c_str()));
@@ -1813,6 +1738,7 @@ static void test_mid_session_write_failure(GameCenterSupport* g) {
 }
 
 int main(int argc, char** argv) {
+    const bool diagnostics_only = argc == 2 && strcmp(argv[1], "--diagnostics") == 0;
     const bool send_only = argc == 2 && std::strcmp(argv[1], "--send-fidelity") == 0;
     const bool transport_only = argc == 2 && std::strcmp(argv[1], "--lobby-transport") == 0;
     @autoreleasepool {
@@ -1827,8 +1753,7 @@ int main(int argc, char** argv) {
         test_startup_diagnostics();
         GameCenterSupport* g = [[GameCenterSupport alloc] init];
         // Stage 4C.3B.3 (refinement 6): with diagnostics available, mid-session write failure.
-        if (send_only) { test_send_fidelity(g); }
-        else {
+        if(diagnostics_only) { test_mid_session_write_failure(g); } else if(send_only) { test_send_fidelity(g); } else {
         test_mid_session_write_failure(g);
         test_undecided_and_pass_through(g);
         test_mhnet_dispatch(g, mhnet_probe::log_path());

@@ -19,8 +19,8 @@ typedef enum {
     MHNetNativeLogUnavailable = 6,
     MHNetNativeRuntimeUnavailable = 7,
     // Stage 4C.3B.3: the runtime is created and the hooks are installed, but the diagnostic
-    // log was refused at startup (retention limit or I/O failure). Experimental lobby/capture
-    // modes (and lnprobe) are disabled; the refusal reason is in the os_log breadcrumb.
+    // log was unavailable at startup. Functional lobby modes remain enabled; only
+    // log-dependent diagnostics may be unavailable. The reason is in os_log.
     // MHNet selection itself is unchanged: configuration validation at the first
     // authenticatePlayer decides it, with or without diagnostics.
     MHNetNativeDiagnosticsUnavailable = 8,
@@ -31,7 +31,7 @@ typedef enum {
 MHNetNativeStatus mhnet_native_install(const char* class_name);
 
 // Full initialization: attempts the diagnostic log in <documents>/MHNetDiagnostics (a
-// capability since Stage 4C.3B.3, never a gate on the multiplayer control plane), creates the
+// capability since Stage 4C.3B.3, never a gate on functional multiplayer), creates the
 // process-lifetime runtime (configuration path <documents>/MHNetConfig/mhnet.json, read only
 // at the first authenticatePlayer), then installs the hooks. Returns MHNetNativeInstalled or
 // MHNetNativeAlreadyInstalled when the log is available, MHNetNativeDiagnosticsUnavailable when

@@ -37,21 +37,17 @@ int main() {
     flush();
     CHECK(!allow(0));
 
-    // Too many existing logs: refuse, create nothing, delete nothing.
+    // Existing logs never block creation and are preserved.
     ::mkdir(dir.c_str(), 0755);
-    for (int i = 0; i < 3; ++i) {
+    for (int i = 0; i < 100; ++i) {
         const std::string f = dir + "/mhnet-probe-old-" + std::to_string(i) + ".log";
         std::fclose(std::fopen(f.c_str(), "w"));
     }
     LogConfig cfg;
-    cfg.max_files = 3;
-    CHECK(open_log(dir.c_str(), "mhnet-probe", cfg) == OpenStatus::too_many_files);
-    CHECK(!is_open());
     CHECK(open_log(nullptr, "mhnet-probe", cfg) == OpenStatus::bad_directory);
     CHECK(open_log((dir + "/mhnet-probe-old-0.log").c_str(), "x", cfg) == OpenStatus::bad_directory);
 
     // Small capacity, small file cap, fast bucket parameters.
-    cfg.max_files = 8;
     cfg.capacity = 16;
     cfg.max_file_bytes = 4096;
     cfg.bucket_burst = 4;
@@ -60,7 +56,7 @@ int main() {
     CHECK(open_log(dir.c_str(), "mhnet-probe", cfg) == OpenStatus::ok);
     CHECK(open_log(dir.c_str(), "mhnet-probe", cfg) == OpenStatus::already_open);
     const std::string path = log_path();
-    for (int i = 0; i < 3; ++i) {          // Existing files untouched.
+    for (int i = 0; i < 100; ++i) {          // Existing files untouched.
         struct stat st{};
         CHECK(::stat((dir + "/mhnet-probe-old-" + std::to_string(i) + ".log").c_str(), &st) == 0);
     }

@@ -1,5 +1,11 @@
 # Stage 4C.3B.2: Diagnostic Retention Audit (Read-Only)
 
+> Superseded policy (presence correction follow-up): native diagnostic logging has no
+> file-count refusal and preserves all historical files. Unavailable logging never disables
+> valid receive-only/bidirectional lobby UDP or MHNet startup. No manual cleanup is required
+> for functionality. The historical behavior below records the previous implementation.
+
+
 **Status:** done (read-only source audit; no code change). Recorded separately from the corpus
 analysis so the two investigations cannot be conflated. Base: `0816530`.
 
