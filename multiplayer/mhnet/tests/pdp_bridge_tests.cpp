@@ -407,7 +407,23 @@ void deadline_and_generation() {
     CHECK(results[0].status != Status::ok && r.calls.sent.empty());
     CHECK(r.bridge->close() == Status::ok && r.io.stats().live == 0 && r.io.stats().uncertain_closes == 0);
 }
+void directed_state_request_receive() {
+    Rig r; CHECK(r.bridge->open()==Status::ok);
+    const auto request=message(true,0x6404,14,local.mac,1);
+    auto expected=message(false,0x6404,14,local.mac,1);
+    expected.back()=0; // The request slot is unwritten residue, canonicalized by the codec.
+    CHECK(request.size()==59 && expected.size()==77);
+    r.calls.inject(10000,psp_a.ipv4,10000,request);
+    CHECK(r.bridge->pump()==Status::ok); NativeLobbyDatagram received;
+    CHECK(r.bridge->receive_lobby(received)==Status::ok && received.bytes==expected);
+    CHECK(received.source==psp_a.mac && received.source_port==10000 && received.destination_port==10000);
+    const auto foreign=message(true,0x6404,14,psp_b.mac,1);
+    r.calls.inject(10000,psp_a.ipv4,10000,foreign); CHECK(r.bridge->pump()==Status::ok);
+    CHECK(r.bridge->receive_lobby(received)==Status::invalid_endpoint);
+    CHECK(r.calls.sent.empty());
+}
 void suite() {
+    directed_state_request_receive();
     ownership_and_gate(); bind_failures(); inbound(); receive_consumption_and_full_staging_barrier(); native_receive_failure_handoff(); outbound(); bounds_and_lifecycle();
     input_validation_and_routing(); receive_only_transport_gate(); bounded_completions(); closure_and_failures(); deadline_and_generation();
 }

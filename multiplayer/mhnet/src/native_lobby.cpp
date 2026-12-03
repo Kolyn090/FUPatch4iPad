@@ -123,8 +123,12 @@ bool outbound_lobby_eligible(const std::uint8_t* data, std::size_t size) noexcep
         bool eligible = h[0] == 2 && (((key == 0x6003 || key == 0x6004) && body == 0) ||
             ((key == 0x6005 || key == 0x6201) && body == 208) || (key == 0x6101 && body == 188));
         // Native message body: D descriptor(20), X length(2), LE32 nested type.
-        if (h[0] == 1 && key == 0x6402 && body == 58)
-            eligible = h[52] == 10 && h[53] == 0 && h[54] == 0 && h[55] == 0;
+        if (h[0] == 1 && (key == 0x6402 || key == 0x6404) && (body == 58 || body == 43)) {
+            const unsigned type = h[52];
+            eligible = h[53] == 0 && h[54] == 0 && h[55] == 0 &&
+                ((body == 43 && type == 14) ||
+                 (body == 58 && type == (key == 0x6402 ? 10U : 15U)));
+        }
         if (!eligible) return false;
         at += 30 + body;
     }

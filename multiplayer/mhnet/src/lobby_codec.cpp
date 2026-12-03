@@ -149,9 +149,9 @@ LobbyResult inspect_hall_header(const LobbyContext& context, LobbyInput input, s
     const bool psp = from_psp(context);
     std::size_t payload = 0;
     if (hall->body == HallBody::message) {
-        // 0x6402: type 10 (16-byte slot) or type 14 (one residue byte); 0x6404: type 15 only.
+        // Type 14 request: one residue byte on either carrier; types 10/15: 16-byte slot.
         if (body == message_body(psp, kHallPayload)) payload = kHallPayload;
-        else if (hall->key == 0x6402 && body == message_body(psp, 1)) payload = 1;
+        else if (body == message_body(psp, 1)) payload = 1;
         else return error(Status::malformed_record, 4);
     } else if (body != hall_body(*hall, psp, 0)) {
         return error(Status::malformed_record, 4);
@@ -338,7 +338,8 @@ LobbyResult convert_hall_record(const PeerRegistry& registry, const LobbyContext
                                (static_cast<std::uint32_t>(x[2]) << 16U) | (static_cast<std::uint32_t>(x[3]) << 24U);
     const bool allowed = hall.key == 0x6402 ? ((type == 10 && info.hall_payload == kHallPayload) ||
                                                (type == 14 && info.hall_payload == 1))
-                                            : (type == 15 && info.hall_payload == kHallPayload);
+                                            : ((type == 15 && info.hall_payload == kHallPayload) ||
+                                               (type == 14 && info.hall_payload == 1));
     if (!allowed) return error(Status::unsupported_schema, read_at + 2);
     // Nested destination must repeat the outer destination exactly in the source form.
     if (!std::equal(x + 4, x + 4 + (psp ? 6 : 16), input.data + 10)) return error(Status::malformed_record, read_at + 6);

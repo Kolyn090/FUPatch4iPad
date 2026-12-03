@@ -295,6 +295,24 @@ void movement_messages() {
     auto length = x_record(true, 0x6402, 10, 0, payload(clean)); put16(length, 40, 27);
     fails(f, f.context(P2N), length, Status::malformed_record);
 }
+void directed_state_request() {
+    Fixture f;
+    for(auto d:{P2N,N2P}) {
+        const bool p=psp(d);
+        const auto request=x_record(p,0x6404,14,3,LobbyBytes{0xa5});
+        const auto expected=x_record(!p,0x6404,14,3,LobbyBytes{0});
+        CHECK(datagram(request).size()==(p?59:77)); ok(f,d,request,expected);
+        fails(f,f.context(d,false),request,Status::unsupported_schema);
+        fails(f,f.context(d),x_record(p,0x6404,14,0,LobbyBytes{0}),Status::malformed_record);
+        fails(f,f.context(d),x_record(p,0x6404,15,3,LobbyBytes{0}),Status::unsupported_schema);
+        fails(f,f.context(d),x_record(p,0x6404,14,3,payload(Move{})),Status::unsupported_schema);
+        auto mismatch=request; mismatch[(p?20:30)+20+2+4]^=1;
+        fails(f,f.context(d),mismatch,Status::malformed_record);
+        auto bad_length=request; put16(bad_length,(p?20:30)+20,0);
+        fails(f,f.context(d),bad_length,Status::malformed_record);
+        fails(f,f.context(d),x_record(p,0x6404,14,3,LobbyBytes{}),Status::malformed_record);
+    }
+}
 void atomicity_and_context() {
     Fixture f;
     const auto m = sample_minidata();
@@ -332,6 +350,7 @@ void atomicity_and_context() {
     fails(f, f.context(P2N), md_record(true, m), Status::missing_membership);
 }
 void suite() {
+    directed_state_request();
     disabled_by_default();
     participant_records();
     hunter_names();

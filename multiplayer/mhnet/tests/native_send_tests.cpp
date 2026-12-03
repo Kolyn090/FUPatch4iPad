@@ -74,7 +74,7 @@ void eligibility() {
     for(auto key:{0x6005,0x6201}) { const auto d=datagram(false,2,static_cast<std::uint16_t>(key),kBroadcastMac,0,TransportBytes(208)); CHECK(d.size()==242 && outbound_lobby_eligible(d.data(),d.size())); }
     const auto md=minidata(false); CHECK(md.size()==222 && outbound_lobby_eligible(md.data(),md.size()));
     const auto mv=message(false,0x6402,10,kBroadcastMac); CHECK(mv.size()==92 && outbound_lobby_eligible(mv.data(),mv.size()));
-    for(auto d:{poll(kBroadcastMac,0x6205), datagram(false,2,0x6202,kBroadcastMac,0,TransportBytes(208)), message(false,0x6402,14,kBroadcastMac,1), message(false,0x6404,15,kBroadcastMac)}) {
+    for(auto d:{poll(kBroadcastMac,0x6205), datagram(false,2,0x6202,kBroadcastMac,0,TransportBytes(208)), message(false,0x6402,15,kBroadcastMac), message(false,0x6404,10,a.mac)}) {
         CHECK(!outbound_lobby_eligible(d.data(),d.size()));
         auto batch=good; batch.insert(batch.end(),d.begin()+4,d.end()); CHECK(!outbound_lobby_eligible(batch.data(),batch.size()));
     }
