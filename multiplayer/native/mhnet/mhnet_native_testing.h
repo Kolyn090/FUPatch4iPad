@@ -6,6 +6,7 @@
 #endif
 #include "mhnet/native_owner.hpp"
 #include "mhnet/native_lobby.hpp"
+#include "mhnet/native_receive_fidelity.hpp"
 #include "local_network_probe.hpp"
 #include <functional>
 #include <string>
@@ -22,6 +23,9 @@ struct MHNetNativeTestEnvironment {
     mhnet_native::ProbeBackend* probe_backend{};   // nullptr: the Network framework backend.
     bool foreground{true};                         // Initial app-active state.
     std::uint64_t probe_timeout_ms{};              // 0: default (5000).
+    std::function<void(void*, int&, char*, unsigned short*)> fidelity_output_hook;
+    std::function<ssize_t(int, const void*, std::size_t)> fidelity_write;
+    std::function<void()> fidelity_before_write;
     std::string capture_directory;                 // Stage 4C.3B raw capture directory ("" = none).
     std::uint64_t capture_limit_bytes{};           // 0: default (4 MiB).
     std::function<void()> lobby_tap_hook;          // Runs on the owner thread before each lobby tap record.
@@ -74,3 +78,5 @@ void mhnet_native_test_log_info(const void* dictionary);
 // mhnet_probe::is_open()). See probe_log.h's OpenStatus for the value meanings.
 bool mhnet_native_test_diagnostics_available();
 int mhnet_native_test_diagnostics_status();
+
+mhnet::native::ReceiveFidelity* mhnet_native_test_fidelity();

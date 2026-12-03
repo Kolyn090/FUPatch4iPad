@@ -33,6 +33,12 @@ void suite() {
     static_assert(!std::is_copy_assignable_v<PeerRegistry>);
     auto r = registry();
     CHECK(r->generation() == 0 && !r->membership_active());
+    std::array<MacAddress,kMaxPeers> macs{}; std::array<Ipv4Address,kMaxPeers> ips{}; std::size_t count=77;
+    CHECK(!r->copy_active_identities(0,macs,ips,count) && count==77);
+    { auto copy=registry(); MembershipGeneration g; CHECK(copy->begin_membership(g)==Status::ok);
+      CHECK(copy->connect(g,peer(2))==Status::ok); const auto before=snapshot(*copy);
+      CHECK(copy->copy_active_identities(g,macs,ips,count) && count==2 && macs[0]==peer(1).mac && ips[1]==peer(2).ipv4);
+      CHECK(test::same_snapshot(before,snapshot(*copy))); CHECK(!copy->copy_active_identities(g+1,macs,ips,count)); }
     const auto initial = snapshot(*r);
     CHECK(initial.peers.size() == 1 && initial.retiring.empty());
     CHECK(initial.peers[0].local && initial.peers[0].membership == PeerMembership::reserved);

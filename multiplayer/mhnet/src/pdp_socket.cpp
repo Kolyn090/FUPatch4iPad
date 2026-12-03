@@ -315,10 +315,11 @@ Status PdpBridge::pump_receive_only() noexcept {
 Status PdpBridge::receive_lobby(NativeLobbyDatagram& out) noexcept {
     return receive_lobby_result(out).status;
 }
-SessionLobbyReceiveResult PdpBridge::receive_lobby_result(NativeLobbyDatagram& out) noexcept {
+SessionLobbyReceiveResult PdpBridge::receive_lobby_result(NativeLobbyDatagram& out, LobbyReceiveEvidence* evidence) noexcept {
+    if (evidence) evidence->valid = false;
     if (!healthy()) return {Status::invalid_state, false};
     PdpDatagram d;
-    const auto r = session_.receive_lobby(lobby_, d);
+    const auto r = session_.receive_lobby(lobby_, d, evidence);
     if (r.status != Status::ok) { if (r.consumed) ++stats_.lobby_rejected; return r; }
     NativeLobbyDatagram native;
     native.generation = d.generation; native.source = d.source; native.source_port = d.source_port;

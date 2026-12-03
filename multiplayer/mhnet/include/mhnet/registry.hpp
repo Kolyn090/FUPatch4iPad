@@ -31,6 +31,9 @@ public:
     Status mac_for_unicast(MembershipGeneration expected, const NativePeerAlias& alias,
                            MacAddress& out) const;
     Status snapshot(PeerSnapshot& out) const;
+    // Bounded diagnostic identity-only copy; no nickname allocation or registry mutation.
+    bool copy_active_identities(MembershipGeneration, std::array<MacAddress, kMaxPeers>&,
+                                std::array<Ipv4Address, kMaxPeers>&, std::size_t&) const noexcept;
 
 private:
     explicit PeerRegistry(PeerEntry local);

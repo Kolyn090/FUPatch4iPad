@@ -132,7 +132,7 @@ public:
     Status receive_lobby(NativeLobbyDatagram& out) noexcept;
     // Preserve Session's dequeue boundary: an API/transport failure before consumption is
     // not a rejected datagram. The legacy status-only Stage 4B interface above is unchanged.
-    SessionLobbyReceiveResult receive_lobby_result(NativeLobbyDatagram& out) noexcept;
+    SessionLobbyReceiveResult receive_lobby_result(NativeLobbyDatagram& out, LobbyReceiveEvidence* evidence = nullptr) noexcept;
     // ok = both sockets observed empty; would_block = bounded progress, NOT readiness.
     // Every syscall (including EINTR/EAGAIN) consumes remaining_calls. Never decodes or sends.
     Status discard_receive_step(PdpReceiveBarrier& progress, std::size_t& remaining_calls) noexcept;

@@ -78,6 +78,7 @@ struct OwnerEnvironment {
     // produce inbound entries; `udp_calls` nullptr selects the POSIX PDP sockets.
     LobbyUdpMode lobby_mode{LobbyUdpMode::disabled};
     PdpSocketSyscalls* udp_calls{};
+    ReceiveFidelity* fidelity{};
 };
 struct OwnerOptions {
     std::uint64_t departure_grace_ms{500};   // Joined session: keep processing before DISCONNECT (0..5000).
@@ -204,6 +205,8 @@ private:
 
     Adapter& adapter_; Clock& clock_;
     ControlSocketSyscalls& calls_; LocalInterfaceSource* interfaces_;
+    ReceiveFidelity* fidelity_;
+    std::unique_ptr<LobbyReceiveEvidence> fidelity_input_;
     OutboundLobbyQueue* lobby_outbound_; InboundLobbyQueue* lobby_inbound_; LobbyTap* lobby_tap_;
     LobbyUdpMode lobby_mode_; PdpSocketSyscalls* udp_calls_;
     void process_lobby() noexcept;

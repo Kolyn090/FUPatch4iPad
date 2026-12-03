@@ -144,7 +144,7 @@ ConfigStatus parse_native_config(std::string_view text, NativeConfig& out) {
     Value root; Parser parser(text);
     auto st = parser.document(root); if (st != ConfigStatus::ok) return st;
     static constexpr std::string_view kKeys[] = {"schema", "server", "port", "local", "peers", "mac", "nickname", "halls"};
-    static constexpr std::string_view kOptional[] = {"lobby_udp", "lobby_capture"};   // Stage 4C.3.
+    static constexpr std::string_view kOptional[] = {"lobby_udp", "lobby_capture", "lobby_receive_fidelity"};   // Stage 4C.3.
     for (const auto& m : root.members) {
         if (std::find(std::begin(kKeys), std::end(kKeys), m.first) == std::end(kKeys) &&
             std::find(std::begin(kOptional), std::end(kOptional), m.first) == std::end(kOptional)) return ConfigStatus::unknown_key;
@@ -226,6 +226,10 @@ ConfigStatus parse_native_config(std::string_view text, NativeConfig& out) {
         cfg.lobby_capture = capture->text == "true";
     }
 
+    if (const Value* fidelity = member(root, "lobby_receive_fidelity")) {
+        if (fidelity->kind != Value::Kind::literal || (fidelity->text != "true" && fidelity->text != "false")) return ConfigStatus::wrong_type;
+        cfg.lobby_receive_fidelity = fidelity->text == "true";
+    }
     out = std::move(cfg);
     return ConfigStatus::ok;
 }

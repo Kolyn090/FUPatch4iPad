@@ -1,4 +1,5 @@
 #include "mhnet/native_adapter.hpp"
+#include "mhnet/native_receive_fidelity.hpp"
 #include "mhnet/native_lobby.hpp"
 #include <limits>
 
@@ -292,15 +293,17 @@ void Adapter::advance_udp_epoch_locked() {
     invalidate_receive_locked();
 }
 void Adapter::invalidate_receive_locked() {
+    if (fidelity_) fidelity_->abandon();
     receive_acknowledged_ = false;
     if (receive_revision_ == std::numeric_limits<std::uint64_t>::max()) receive_exhausted_ = true;
     else ++receive_revision_;
     if (receive_queue_) receive_flushed_ += receive_queue_->flush();
 }
-void Adapter::configure_receive(InboundLobbyQueue& queue) {
+void Adapter::configure_receive(InboundLobbyQueue& queue, ReceiveFidelity* fidelity) {
     std::lock_guard<std::mutex> l(state_mutex_);
     receive_queue_ = &queue;
     invalidate_receive_locked();
+    fidelity_ = fidelity;
 }
 int Adapter::udp_open() {
     std::lock_guard<std::mutex> l(state_mutex_);
@@ -328,17 +331,29 @@ bool Adapter::receive_request(ReceiveContext& out) const {
         out.peers[i] = PeerTicket{generation_, backend_peers_[i].incarnation, backend_peers_[i].mac, false};
     return true;
 }
-bool Adapter::acknowledge_receive(const ReceiveContext& c) {
+bool Adapter::acknowledge_receive(const ReceiveContext& c, std::uint64_t fidelity_now) {
     std::lock_guard<std::mutex> l(state_mutex_);
     if (!receive_eligible_locked() || !same_receive_token(c.token, receive_token_locked())) return false;
-    receive_acknowledged_ = true; return true;
+    receive_acknowledged_ = true;
+    fidelity_activate_locked(c, fidelity_now); return true;
+}
+void Adapter::fidelity_activate_locked(const ReceiveContext& c, std::uint64_t now) {
+    if (!fidelity_ || fidelity_->state.load() != FidelityState::waiting) return;
+    if (!receive_eligible_locked() || !receive_acknowledged_ || !same_receive_token(c.token, receive_token_locked())) return;
+    if (now > std::numeric_limits<std::uint64_t>::max() - 30000) { fidelity_->state.store(FidelityState::inconclusive); return; }
+    fidelity_->deadline_ms = now + 30000; fidelity_->record.activated_ms = now;
+    fidelity_->record.context = c.token; fidelity_->state.store(FidelityState::armed, std::memory_order_release);
+}
+void Adapter::fidelity_tick(std::uint64_t now) {
+    std::lock_guard<std::mutex> l(state_mutex_);
+    if (fidelity_ && fidelity_->state.load() != FidelityState::waiting && now >= fidelity_->deadline_ms) fidelity_->abandon();
 }
 bool Adapter::receive_ready(const ReceiveContext& c) const {
     std::lock_guard<std::mutex> l(state_mutex_);
     return receive_eligible_locked() && receive_acknowledged_ && same_receive_token(c.token, receive_token_locked());
 }
 InboundPush Adapter::admit_receive(const ReceiveContext& c, const PeerTicket& source, std::uint16_t port,
-                                 bool critical, const std::uint8_t* bytes, std::size_t size) {
+                                 bool critical, const std::uint8_t* bytes, std::size_t size, const LobbyReceiveEvidence* evidence, std::uint64_t now) {
     std::lock_guard<std::mutex> l(state_mutex_);
     ++receive_admission_.attempts;
     if (!receive_eligible_locked() || !receive_acknowledged_) {
@@ -353,7 +368,26 @@ InboundPush Adapter::admit_receive(const ReceiveContext& c, const PeerTicket& so
         if (c.peers[i].mac == source.mac && c.peers[i].generation == source.generation &&
             c.peers[i].incarnation == source.incarnation && !source.broadcast) found = true;
     if (!found) { ++receive_admission_.stale; return InboundPush::udp_closed_epoch; }
+    // The sole production producer holds Adapter state. Register before releasing it: a game
+    // receiver cannot pop ahead of registration. No queue fields/identity policy are changed.
+    const bool observing = fidelity_ && fidelity_->state.load() == FidelityState::armed && evidence && evidence->valid;
+    InboundLobbyStats before{}; if (observing) before = receive_queue_->stats();
     const auto result = receive_queue_->push(source, port, critical, bytes, size, c.token);
+    if (fidelity_ && result == InboundPush::evicted_oldest_normal) fidelity_->abandon();
+    if (observing && before.depth == 0 && result == InboundPush::ok) {
+        const auto max = std::numeric_limits<std::uint64_t>::max();
+        // Refuse the next-pop arithmetic at wrap. Any subsequent eviction invalidates this
+        // candidate at its FIRST occurrence; any flush invalidates before mutation. No 2^64
+        // cycle can restore a proof. Standalone queue test mutations are not production paths.
+        if (now >= fidelity_->deadline_ms || before.popped == max || before.evicted_normal == max || before.flushed == max ||
+            evidence->source != source.mac || evidence->source_port != port || evidence->translated_size != size) {
+            fidelity_->state.store(FidelityState::inconclusive);
+        } else {
+            auto& f = fidelity_->record; f.input = *evidence; f.ticket = source; f.context = c.token;
+            f.selected_ms = now; f.popped = before.popped; f.evicted = before.evicted_normal; f.flushed = before.flushed;
+            fidelity_->input_copies.fetch_add(1); fidelity_->state.store(FidelityState::candidate, std::memory_order_release);
+        }
+    }
     if (result == InboundPush::ok || result == InboundPush::evicted_oldest_normal) ++receive_admission_.admitted;
     else if (result == InboundPush::dropped_full_critical) ++receive_admission_.full;
     else ++receive_admission_.invalid;
@@ -362,6 +396,7 @@ InboundPush Adapter::admit_receive(const ReceiveContext& c, const PeerTicket& so
 std::size_t Adapter::flush_receive() {
     std::lock_guard<std::mutex> l(state_mutex_);
     receive_acknowledged_ = false;
+    if (fidelity_) fidelity_->abandon();
     const auto n = receive_queue_ ? receive_queue_->flush() : 0;
     receive_flushed_ += n; return n;
 }
@@ -377,7 +412,8 @@ ReceiveLedgerSnapshot Adapter::receive_ledger(const NativeReceiveStats& stats) c
     return out;
 }
 int Adapter::deliver_receive(InboundLobbyQueue& queue, void* buffer, int max_length, char* sender,
-                             unsigned short* port, NativeReceiveStats& stats) {
+                             unsigned short* port, NativeReceiveStats& stats, FidelityReceipt* receipt) {
+    if (receipt) *receipt = {};
     std::lock_guard<std::mutex> l(state_mutex_);
     std::lock_guard<std::mutex> receive_lock(stats.mutex_);
     if (!buffer || !sender || !port || max_length <= 0) { ++stats.values_.invalid_arguments; return 0; }
@@ -399,6 +435,7 @@ int Adapter::deliver_receive(InboundLobbyQueue& queue, void* buffer, int max_len
         if (!queue.pop(entry)) { ++stats.values_.empty; return 0; }
         if (udp_refs_ == 0) { ++stats.values_.ref_zero_discard; return 0; }
         if (!ticket_valid_locked(entry.source) || (gated && !same_receive_token(entry.context, receive_token_locked()))) {
+            if (fidelity_) fidelity_->abandon();
             ++stats.values_.stale;
             if (entry.source.generation != generation_ || (gated && entry.context.generation != generation_)) ++stats.values_.stale_generation;
             else if (gated && !same_receive_token(entry.context, receive_token_locked())) ++stats.values_.stale_lifetime;
@@ -406,7 +443,25 @@ int Adapter::deliver_receive(InboundLobbyQueue& queue, void* buffer, int max_len
             continue;
         }
         NativePeerAlias alias{};
-        if (encode_unicast(entry.source.mac, alias) != Status::ok) { ++stats.values_.stale; ++stats.values_.stale_incarnation; continue; }
+        if (encode_unicast(entry.source.mac, alias) != Status::ok) {
+            if (fidelity_) fidelity_->abandon();
+            ++stats.values_.stale; ++stats.values_.stale_incarnation; continue;
+        }
+        if (fidelity_ && fidelity_->state.load() == FidelityState::candidate) {
+            const auto q = queue.stats(); const auto& f = fidelity_->record;
+            if (!receipt || q.popped != f.popped + 1 || q.evicted_normal != f.evicted || q.flushed != f.flushed ||
+                !same_receive_token(entry.context, f.context) || entry.source.generation != f.ticket.generation ||
+                entry.source.incarnation != f.ticket.incarnation || entry.source.mac != f.ticket.mac || entry.source.broadcast) {
+                fidelity_->state.store(FidelityState::inconclusive);
+            } else {
+                receipt->observation = f.observation; receipt->deadline_ms = fidelity_->deadline_ms;
+                fidelity_->record.delivered_ordinal = q.popped;
+                fidelity_->record.delivered_evicted = q.evicted_normal; fidelity_->record.delivered_flushed = q.flushed;
+                fidelity_->record.delivered_context = entry.context; fidelity_->record.delivered_ticket = entry.source;
+                fidelity_->record.entry_port = entry.port;
+                fidelity_->state.store(FidelityState::claimed, std::memory_order_release);
+            }
+        }
         const auto n = std::min(entry.size, static_cast<std::size_t>(max_length));
         if (entry.size > n) ++stats.values_.truncated;
         std::memcpy(buffer, entry.bytes.data(), n); std::memcpy(sender, alias.data(), alias.size()); *port = entry.port;

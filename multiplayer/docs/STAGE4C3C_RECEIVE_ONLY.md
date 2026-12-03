@@ -6,6 +6,13 @@ ASan/UBSan and TSan UDP loopback fixtures all passed after configuring the tempo
 alias. Earlier pending-review and environmental-blocker statements below are historical.
 **Physical receive-only acceptance remains pending.** No bidirectional UDP activation is implied.
 
+**Current fidelity diagnostic source checkpoint:** [Stage 4C.3C.2](STAGE4C3C2_RECEIVE_FIDELITY.md)
+(`4C.3C-fidelity-1`) independently accepted after M1 closure: Critical/High/Medium/Low **0**.
+The receive-only offline implementation remains accepted; diagnostic source acceptance is
+separate from the **pending supplemental physical fidelity observation** and **pending final
+Stage 4C.3C physical acceptance**. Earlier pending source-review notices are historical.
+Artifact preparation and physical execution require separate authorization.
+
 
 **Status:** implemented and checkpointed as WIP; **not accepted**. Independent review identified six outstanding findings listed below. This record describes the implementation state, not stage acceptance.
 Base: `c5baa5f`. No physical device run, IPA build, codec relaxation, bidirectional UDP activation or mutual visibility is claimed.

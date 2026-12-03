@@ -1,4 +1,5 @@
 #include "mhnet/native_owner.hpp"
+#include "mhnet/native_receive_fidelity.hpp"
 #include <chrono>
 #include <new>
 #include <variant>
@@ -33,7 +34,7 @@ const char* start_operation_name(StartOperation o) noexcept {
 // ============================================================================ BackendOwner
 BackendOwner::BackendOwner(Adapter& adapter, Clock& clock, const OwnerEnvironment& e, const OwnerOptions& o) noexcept
     : adapter_(adapter), clock_(clock), calls_(e.calls ? *e.calls : posix_control_socket_syscalls()),
-      interfaces_(e.interfaces), lobby_outbound_(e.lobby_outbound), lobby_inbound_(e.lobby_inbound),
+      interfaces_(e.interfaces), fidelity_(e.fidelity), lobby_outbound_(e.lobby_outbound), lobby_inbound_(e.lobby_inbound),
       lobby_tap_(e.lobby_tap), lobby_mode_(e.lobby_mode), udp_calls_(e.udp_calls), options_(o) {}
 
 Status BackendOwner::create(Adapter& adapter, Clock& clock, const OwnerEnvironment& environment,
@@ -51,7 +52,12 @@ Status BackendOwner::create(Adapter& adapter, Clock& clock, const OwnerEnvironme
     owner->attached_ = true; owner->inherited_ = unretired;
     if (environment.lobby_mode == LobbyUdpMode::receive_only) {
         if (!environment.lobby_inbound) return Status::invalid_argument;
-        adapter.configure_receive(*environment.lobby_inbound);
+        // Diagnostic allocation failure disables only evidence, never the receive-only owner.
+        if (owner->fidelity_) {
+            owner->fidelity_input_.reset(new (std::nothrow) LobbyReceiveEvidence());
+            if (!owner->fidelity_input_) { owner->fidelity_->state.store(FidelityState::inconclusive); owner->fidelity_ = nullptr; }
+        }
+        adapter.configure_receive(*environment.lobby_inbound, owner->fidelity_);
     }
     out = std::move(owner); return Status::ok;
 }
@@ -67,6 +73,7 @@ bool BackendOwner::step() noexcept {
     if (shut_down_) return false;
     ++stats_.steps;
     const auto t = now();
+    if (fidelity_) adapter_.fidelity_tick(t);
     // 1. Commands: the adapter yields owed leaves before joins and applies its deadline first.
     for (std::size_t n = 0; n < options_.commands_per_step; ++n) {
         Command c; if (!adapter_.take_command(c)) break;
@@ -160,7 +167,7 @@ void BackendOwner::pump_receive(std::uint64_t t) noexcept {
         }
         if (s == Status::ok && after.events == 0 && after.pending_control_events == 0 &&
             after.backend_joined && !after.requires_control_closure &&
-            adapter_.acknowledge_receive(receive_context_)) {
+            adapter_.acknowledge_receive(receive_context_, fidelity_ ? now() : 0)) {
             barrier_active_ = false; ++stats_.barrier_activated;
             return; // Ordinary reads start on a later bounded step, with this frozen context.
         }
@@ -184,7 +191,8 @@ void BackendOwner::pump_receive(std::uint64_t t) noexcept {
     }
     for (std::size_t n = 0; n < options_.lobby_rx_per_step; ++n) {
         NativeLobbyDatagram d{};
-        const auto received = lobby_bridge_->receive_lobby_result(d);
+        auto* evidence = fidelity_ && fidelity_->state.load(std::memory_order_acquire) == FidelityState::armed ? fidelity_input_.get() : nullptr;
+        const auto received = lobby_bridge_->receive_lobby_result(d, evidence);
         const auto s = received.status;
         if (!received.consumed) {
             // Empty/backpressured API calls own no datagram. A consumed codec failure
@@ -205,7 +213,7 @@ void BackendOwner::pump_receive(std::uint64_t t) noexcept {
             if (context.peers[i].mac == d.source) ticket = &context.peers[i];
         if (!ticket) { ++stats_.lobby_rx_no_peer; continue; }
         const auto pushed = adapter_.admit_receive(context, *ticket, d.source_port,
-            native_lobby_critical(d.bytes.data(), d.bytes.size()), d.bytes.data(), d.bytes.size());
+            native_lobby_critical(d.bytes.data(), d.bytes.size()), d.bytes.data(), d.bytes.size(), evidence, evidence ? now() : 0);
         if (pushed == InboundLobbyQueue::Push::too_large) { ++stats_.lobby_rx_rejected; continue; }
         if (pushed == InboundLobbyQueue::Push::dropped_full_critical) { ++stats_.lobby_rx_queue_full; continue; }
         if (pushed == InboundLobbyQueue::Push::udp_closed_epoch || pushed == InboundLobbyQueue::Push::closed) {

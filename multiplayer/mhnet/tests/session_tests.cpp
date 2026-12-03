@@ -176,10 +176,14 @@ void codec_and_synthetic_boundaries() {
     CHECK(s->send_lobby(udp,peer(99).mac,{dat.data(),dat.size()},ops)==Status::not_found && snap(*s).pdp.pending==0);
     auto psp=datagram(record(false,peer(1).mac)); PdpDatagram received; received.bytes={99};
     CHECK(s->pdp_incoming(udp,{peer(2).ipv4,10000},10000,input(psp))==Status::ok);
-    auto r=s->receive_lobby(udp,received); CHECK(r.status==Status::ok && r.consumed && received.bytes==datagram(record(true,peer(1).mac)));
+    LobbyReceiveEvidence evidence; auto r=s->receive_lobby(udp,received,&evidence); CHECK(r.status==Status::ok && r.consumed && received.bytes==datagram(record(true,peer(1).mac)));
+    CHECK(evidence.valid && evidence.source==peer(2).mac && evidence.original_size==psp.size());
+    CHECK(std::equal(psp.begin(),psp.end(),evidence.original.begin()));
+    CHECK(evidence.translated_size==received.bytes.size() && std::equal(received.bytes.begin(),received.bytes.end(),evidence.translated.begin()));
+    CHECK(evidence.peers==3 && evidence.macs[0]==peer(1).mac && evidence.ipv4[1]==peer(2).ipv4);
     CHECK(received.source==peer(2).mac && received.source_port==10000 && received.destination_port==10000);
     psp[4]=1;psp[6]=0x64;psp[7]=2; CHECK(s->pdp_incoming(udp,{peer(2).ipv4,10000},10000,input(psp))==Status::ok);
-    received.bytes={99};r=s->receive_lobby(udp,received);CHECK(r.status==Status::unsupported_schema && r.consumed && received.bytes==TransportBytes{99});
+    received.bytes={99};r=s->receive_lobby(udp,received,&evidence);CHECK(!evidence.valid);CHECK(r.status==Status::unsupported_schema && r.consumed && received.bytes==TransportBytes{99});
     CHECK(s->receive_lobby(udp,received).status==Status::would_block);
     CHECK(s->pdp_incoming(udp,{peer(99).ipv4,10000},10000,input(psp))==Status::not_found);
     const auto tcp=connected(*s); std::vector<TransportBytes> frames; TransportBytes fragment{10,1,0};

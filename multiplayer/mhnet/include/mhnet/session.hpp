@@ -1,4 +1,5 @@
 #pragma once
+#include "mhnet/lobby_receive_evidence.hpp"
 #include "mhnet/pro_control.hpp"
 #include "mhnet/pdp_transport.hpp"
 #include "mhnet/ptp_transport.hpp"
@@ -128,7 +129,7 @@ public:
     Status encode_lobby_record(LobbyInput input, LobbyBytes& out) noexcept;
     Status send_lobby(TransportHandle owner, const MacAddress& outer_destination, LobbyInput native_datagram,
                       std::vector<TransportOperation>& out) noexcept;
-    SessionLobbyReceiveResult receive_lobby(TransportHandle owner, PdpDatagram& out) noexcept;
+    SessionLobbyReceiveResult receive_lobby(TransportHandle owner, PdpDatagram& out, LobbyReceiveEvidence* evidence = nullptr) noexcept;
     // Stage 4C.3B dry run: exactly send_lobby's checks and native->PSP translation (joined session,
     // active unicast destination or broadcast, codec with this session's registry and gate), but no
     // PDP owner, transport or send. `out` is written only on success.

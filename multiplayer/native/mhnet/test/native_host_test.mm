@@ -843,6 +843,79 @@ static std::string only_capture(const std::string& dir) {
     if (DIR* d = opendir(dir.c_str())) { while (dirent* e = readdir(d)) if (std::strncmp(e->d_name, "mhnet-lobby-", 12) == 0) found = dir + "/" + e->d_name; closedir(d); }
     return found;
 }
+static void test_receive_fidelity(GameCenterSupport* g) {
+    // Real hooks -> threaded owner -> bridge -> Session/codec, scripted TCP/UDP only.
+    for (int scenario=0;scenario<8;++scenario) {
+        FakePro pro; pro.members={remote()}; FakeUdp udp;
+        const auto base=std::string(g_dir)+"/fidelity-"+std::to_string(scenario);
+        MHNetNativeTestEnvironment e; e.calls=&pro; e.interfaces=&g_ifs;
+        e.capture_directory=base; e.lobby_mode=LobbyUdpMode::receive_only; e.udp_calls=&udp;
+        e.thread.busy_interval_ms=1; e.thread.idle_interval_ms=5;
+        const bool enabled=scenario!=0;
+        e.config_path=write_config(("fidelity-"+std::to_string(scenario)+".json").c_str(),
+            config_with(enabled ? "\"lobby_udp\": \"receive_only\", \"lobby_receive_fidelity\": true" : "\"lobby_udp\": \"receive_only\"").c_str());
+        std::atomic<bool> writer_entered{false}, writer_release{false};
+        if(scenario==2) e.fidelity_output_hook=[](void* p,int&,char* alias,unsigned short* port) {
+            static_cast<unsigned char*>(p)[0]=0xEE; alias[0]='z'; *port=12345;
+        };
+        unsigned writes=0;
+        if(scenario==3) e.fidelity_write=[&](int fd,const void* b,std::size_t n)->ssize_t {
+            if(writes++==0) return ::write(fd,b,std::min<std::size_t>(n,8)); errno=EIO; return -1;
+        };
+        if(scenario==4) { // Retention refusal, no deletion or overwrite.
+            CHECK(::mkdir((base+"Fidelity").c_str(),0700)==0);
+            for(int i=0;i<8;++i) { FILE* f=std::fopen((base+"Fidelity/mhnet-rxfidelity-old"+std::to_string(i)).c_str(),"wb"); CHECK(f); if(f) std::fclose(f); }
+        }
+        if(scenario==5) e.fidelity_before_write=[&] {
+            writer_entered.store(true); (void)wait_for([&]{ return writer_release.load(); });
+        };
+        if(scenario==6) e.fidelity_output_hook=[](void*,int& n,char*,unsigned short*) { n=0; };
+        CHECK(mhnet_native_test_reset_runtime(e)); [g authenticatePlayer]; [g setPlayerGroup:24000];
+        [g setMatchOnline:YES]; [g setFirstMatchMakingFlg:0]; [g setMatchProc:1];
+        auto* owner=mhnet_native_test_owner(); CHECK(owner);
+        CHECK(wait_for([&]{ return owner && owner->view().joined; })); CHECK([g UdpOpen]==1);
+        CHECK(wait_for([&]{ ReceiveContext c; return mhnet_native_test_adapter()->receive_request(c) && mhnet_native_test_adapter()->receive_ready(c); }));
+        auto* fidelity=mhnet_native_test_fidelity(); CHECK(bool(fidelity)==enabled);
+        const auto psp=psp_lobby_record(0x6003); udp.inject(10000,remote().ipv4,10000,psp);
+        CHECK(wait_for([&]{ return owner->stats().lobby_rx_enqueued==1; }));
+        char data[64]{},alias[16]{}; unsigned short port=0;
+        const int n=[g receiveUDP:data maxLength:64 sender:scenario==7?data:alias recvPort:&port];
+        CHECK(n==(scenario==6?0:34));
+        if(scenario==2) CHECK(data[0]==static_cast<char>(0xEE) && alias[0]=='z' && port==12345);
+        if(scenario==0) CHECK(files_in(base+"Fidelity")==0);
+        else if(scenario==6 || scenario==7) CHECK(fidelity->state.load()==FidelityState::inconclusive && fidelity->output_copies==0);
+        else {
+            if(scenario==5) {
+                CHECK(wait_for([&]{ return writer_entered.load(); }));
+                // A blocked diagnostic writer is not a prerequisite for networking settlement.
+                CHECK(owner->stop()==Status::ok); writer_release.store(true);
+            }
+            CHECK(wait_for([&]{ const auto state=fidelity->state.load(); return state==FidelityState::written || state==FidelityState::write_failed; }));
+            const bool failure=scenario==3 || scenario==4;
+            CHECK(fidelity->state.load()==(failure?FidelityState::write_failed:FidelityState::written));
+            if(scenario==4) CHECK(files_in(base+"Fidelity")==8);
+            else {
+                const auto directory=base+"Fidelity"; DIR* d=::opendir(directory.c_str()); CHECK(d); std::string path;
+                if(d) { while(auto* entry=::readdir(d)) if(std::strncmp(entry->d_name,"mhnet-rxfidelity-",17)==0) path=directory+"/"+entry->d_name; ::closedir(d); }
+                CHECK(!path.empty()); std::vector<std::uint8_t> bytes; FILE* f=std::fopen(path.c_str(),"rb"); CHECK(f);
+                if(f) { int ch; while((ch=std::fgetc(f))!=EOF) bytes.push_back(static_cast<std::uint8_t>(ch)); std::fclose(f); }
+                FidelityRecord record; const bool decoded=decode_fidelity(bytes.data(),bytes.size(),record); CHECK(decoded==!failure);
+                if(decoded) {
+                    CHECK(record.returned==34 && record.max_length==64); CHECK(record.input.original_size==psp.size());
+                    CHECK(std::equal(psp.begin(),psp.end(),record.input.original.begin())); CHECK(compare_fidelity(record)==(scenario!=2));
+                    if(scenario==2) CHECK(record.actual[0]==0xEE && record.actual_sender[0]=='z' && record.actual_port==12345);
+                    struct stat st{}; CHECK(::stat(path.c_str(),&st)==0 && (st.st_mode&0777)==0600);
+                    CHECK(::stat(directory.c_str(),&st)==0 && (st.st_mode&0777)==0700);
+                }
+            }
+        }
+        CHECK(mhnet_native_test_lobby().inbound->stats().depth==0);
+        if(scenario!=5) CHECK(owner->stop()==Status::ok);
+        CHECK(udp.sent.empty()); CHECK(mhnet_native_test_lobby().rx_delivered==1);
+        [g matchEnd];
+    }
+}
+
 static void test_lobby_receive(GameCenterSupport* g) {
     FakePro pro; pro.members = {remote()};
     FakeUdp udp;
@@ -1681,6 +1754,7 @@ int main() {
         test_shutdown_lifecycle(g);
         test_startup_diagnostics(g, mhnet_probe::log_path());
         test_local_network_probe(g, mhnet_probe::log_path());
+        test_receive_fidelity(g);
         test_lobby_receive(g);
         test_lobby_receive_bind_failure(g);
         test_lobby_receive_transport_failure(g);

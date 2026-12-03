@@ -168,6 +168,14 @@ void lobby_fields() {
     CHECK(std::string(config_status_name(ConfigStatus::invalid_lobby_udp)) == "invalid_lobby_udp");
 }
 
-void suite() { lobby_fields(); valid(); descriptor_formula(); hall_rules(); field_rules(); syntax_and_bounds(); file_loading(); }
+void fidelity_fields() {
+    const std::string at="\"schema\": 1,"; NativeConfig c;
+    CHECK(parse_native_config(kValid,c)==ConfigStatus::ok && !c.lobby_receive_fidelity);
+    CHECK(parse_native_config(with(at,at+" \"lobby_receive_fidelity\": true,"),c)==ConfigStatus::ok && c.lobby_receive_fidelity);
+    CHECK(parse_native_config(with(at,at+" \"lobby_receive_fidelity\": false,"),c)==ConfigStatus::ok && !c.lobby_receive_fidelity);
+    for(const char* bad : {"1","\"true\"","null"}) CHECK(parse(with(at,at+" \"lobby_receive_fidelity\": "+bad+","))==ConfigStatus::wrong_type);
+    CHECK(parse(with(at,at+" \"lobby_receive_fidelity\": true, \"lobby_receive_fidelity\": false,"))==ConfigStatus::duplicate_key);
+}
+void suite() { fidelity_fields(); lobby_fields(); valid(); descriptor_formula(); hall_rules(); field_rules(); syntax_and_bounds(); file_loading(); }
 }
 int main() { return test::run("native_config", suite); }

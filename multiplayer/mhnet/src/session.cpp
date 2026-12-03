@@ -521,7 +521,8 @@ Status Session::translate_outbound_lobby(const MacAddress& outer, LobbyInput inp
     if (s == Status::ok) out = std::move(converted);
     return s;
 }
-SessionLobbyReceiveResult Session::receive_lobby(TransportHandle h, PdpDatagram& out) noexcept {
+SessionLobbyReceiveResult Session::receive_lobby(TransportHandle h, PdpDatagram& out, LobbyReceiveEvidence* evidence) noexcept {
+    if (evidence) evidence->valid = false;
     auto s = before(true); if (s != Status::ok) return {s, false};
     if (!lobby_owner(h)) return {Status::invalid_endpoint, false};
     PdpDatagram received; const auto read = pdp_.receive(h, 8192, received, true);
@@ -541,6 +542,15 @@ SessionLobbyReceiveResult Session::receive_lobby(TransportHandle h, PdpDatagram&
         !(route.broadcast == route.records || local_unicast)) {
         trace(SessionLayer::codec, Status::invalid_endpoint, 0, 0, h.incarnation, received.destination_port, input.size, false);
         return {Status::invalid_endpoint, true};
+    }
+    if (evidence && received.bytes.size() <= evidence->capacity && converted.size() <= evidence->capacity &&
+        registry_->copy_active_identities(received.generation, evidence->macs, evidence->ipv4, evidence->peers)) {
+        evidence->generation = received.generation; evidence->source = received.source;
+        evidence->source_port = received.source_port; evidence->destination_port = received.destination_port;
+        evidence->experimental_hall = config_.experimental_hall;
+        evidence->original_size = received.bytes.size(); evidence->translated_size = converted.size();
+        std::copy(received.bytes.begin(), received.bytes.end(), evidence->original.begin());
+        std::copy(converted.begin(), converted.end(), evidence->translated.begin()); evidence->valid = true;
     }
     received.bytes = std::move(converted); out = std::move(received); return {Status::ok, true};
 }

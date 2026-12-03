@@ -32,6 +32,7 @@
 #include <cstdint>
 #include <mutex>
 
+namespace mhnet { struct LobbyReceiveEvidence; }
 namespace mhnet::native {
 // gcMatchingInfo = {gcPersonInfo [16c] x4; unsigned int count} (CONFIRMED type encoding
 // ^{gcMatchingInfo=[4{gcPersonInfo=[16c]}]I}; getMatchPlayers: copies 0x44 bytes).
@@ -106,6 +107,9 @@ struct LedgerEntry { std::uint64_t generation{}; SlotState state{SlotState::free
 class InboundLobbyQueue;
 class NativeReceiveStats;
 struct ReceiveLedgerSnapshot;
+struct ReceiveFidelity;
+struct FidelityReceipt;
+struct FidelityRecord;
 struct ReceiveAdmissionSnapshot { std::uint64_t attempts{}, admitted{}, closed_pending{}, stale{}, full{}, invalid{}; };
 enum class InboundPush : std::uint8_t;
 // Native lifetime identity, deliberately distinct from the core membership generation.
@@ -163,15 +167,17 @@ public:
     int udp_close();
     std::uint32_t udp_open_count() const;   // Stage 4C.3C: native delivery eligibility gate.
     // 4C.3C.1A: configured once before the owner starts. Borrowed queue outlives Adapter use.
-    void configure_receive(InboundLobbyQueue& queue);
+    void configure_receive(InboundLobbyQueue& queue, ReceiveFidelity* fidelity = nullptr);
+    void fidelity_tick(std::uint64_t now);
     UdpCloseResult close_udp_transaction();
     bool receive_request(ReceiveContext& out) const;
-    bool acknowledge_receive(const ReceiveContext& context);
+    bool acknowledge_receive(const ReceiveContext& context, std::uint64_t fidelity_now = 0);
     bool receive_ready(const ReceiveContext& context) const;
     InboundPush admit_receive(const ReceiveContext& context, const PeerTicket& source,
-                             std::uint16_t port, bool critical, const std::uint8_t* bytes, std::size_t size);
+                             std::uint16_t port, bool critical, const std::uint8_t* bytes, std::size_t size,
+                             const mhnet::LobbyReceiveEvidence* evidence = nullptr, std::uint64_t now = 0);
     int deliver_receive(InboundLobbyQueue& queue, void* buffer, int max_length,
-                        char* sender, unsigned short* port, NativeReceiveStats& stats);
+                        char* sender, unsigned short* port, NativeReceiveStats& stats, FidelityReceipt* receipt = nullptr);
     std::size_t flush_receive();
     std::uint64_t receive_flushed() const;
     ReceiveLedgerSnapshot receive_ledger(const NativeReceiveStats& stats) const;
@@ -236,6 +242,7 @@ private:
     bool receive_eligible_locked() const;
     ReceiveToken receive_token_locked() const;
     void invalidate_receive_locked();
+    void fidelity_activate_locked(const ReceiveContext&, std::uint64_t now);
     void advance_udp_epoch_locked();
 
     ConfigSource& config_source_; Clock& clock_;
@@ -255,6 +262,7 @@ private:
     int udp_refs_{};
     ReceiveAdmissionSnapshot receive_admission_{};
     InboundLobbyQueue* receive_queue_{};
+    ReceiveFidelity* fidelity_{}; // Borrowed process-lifetime diagnostic; state mutations use state_mutex_.
     std::uint64_t udp_epoch_{}, receive_revision_{}, receive_flushed_{};
     bool receive_acknowledged_{}, receive_exhausted_{};
     std::uint64_t forced_generation_{};   // One-shot -10000 owed to exactly this generation.

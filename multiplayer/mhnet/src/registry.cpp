@@ -232,4 +232,12 @@ Status PeerRegistry::snapshot(PeerSnapshot& out) const {
         return Status::resource_exhausted;
     }
 }
+bool PeerRegistry::copy_active_identities(MembershipGeneration g, std::array<MacAddress, kMaxPeers>& macs,
+                                          std::array<Ipv4Address, kMaxPeers>& ips, std::size_t& count) const noexcept {
+    if (check_membership(g) != Status::ok) return false;
+    count = 1; macs[0] = local_.peer.mac; ips[0] = local_.peer.ipv4;
+    for (const auto& e : active_) { macs[count] = e.peer.mac; ips[count] = e.peer.ipv4; ++count; }
+    return true;
+}
+
 } // namespace mhnet

@@ -38,6 +38,7 @@ struct NativeConfig {
     std::string nickname{};    // Printable ASCII, 1..32 bytes, PRO nickname.
     HallMapping hall{};        // Exactly one explicit custom hall (experimental).
     LobbyUdpMode lobby_udp{LobbyUdpMode::disabled};   // Optional "lobby_udp".
+    bool lobby_receive_fidelity{}; // Optional, one-shot receive evidence; default off.
     bool lobby_capture{};      // Optional "lobby_capture": explicit opt-in raw capture (bounded, local).
 };
 
