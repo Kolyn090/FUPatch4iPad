@@ -7,6 +7,7 @@
 
 namespace mhnet::native {
 namespace {
+bool receives(LobbyUdpMode mode) noexcept { return mode == LobbyUdpMode::receive_only || mode == LobbyUdpMode::bidirectional; }
 bool pressure(Status s) noexcept { return s == Status::resource_exhausted || s == Status::capacity_reached; }
 bool open_phase(ControlSocketPhase p) noexcept {
     return p == ControlSocketPhase::connecting || p == ControlSocketPhase::establishing || p == ControlSocketPhase::connected;
@@ -42,16 +43,22 @@ Status BackendOwner::create(Adapter& adapter, Clock& clock, const OwnerEnvironme
     if (!o.lobby_per_step || o.lobby_per_step > 64 || !o.lobby_rx_per_step || o.lobby_rx_per_step > 64 || !o.leave_timeout_ms || o.leave_timeout_ms > 60000 || o.departure_grace_ms > 5000 || !o.commands_per_step || o.commands_per_step > 16 || !o.event_batches_per_step ||
         o.event_batches_per_step > 8 || !o.connect_timeout_ms || !o.work_per_step || o.work_per_step > 32) return Status::invalid_argument;
     if (ProControl(o.control).configuration_status() != Status::ok) return Status::invalid_argument;
+    if (receives(environment.lobby_mode) && !environment.lobby_inbound) return Status::invalid_argument;
+    if (environment.lobby_mode == LobbyUdpMode::bidirectional && (!environment.lobby_outbound || environment.fidelity)) return Status::invalid_argument;
     std::unique_ptr<BackendOwner> owner;
     try { owner.reset(new BackendOwner(adapter, clock, environment, o)); }
     catch (const std::bad_alloc&) { return Status::resource_exhausted; }
+    if (environment.lobby_mode == LobbyUdpMode::bidirectional) {
+        owner->send_permit_.reset(new (std::nothrow) SendPermit());
+        if (!owner->send_permit_) return Status::resource_exhausted;
+    }
     // One owner per process-lifetime adapter, ever: a replacement can never bypass an uncertain
     // closure. Obligations already handed out when it attaches are unaccounted: fail closed.
     std::size_t unretired = 0;
     if (adapter.attach_backend(unretired) != Status::ok) return Status::invalid_state;
     owner->attached_ = true; owner->inherited_ = unretired;
-    if (environment.lobby_mode == LobbyUdpMode::receive_only) {
-        if (!environment.lobby_inbound) return Status::invalid_argument;
+    if (environment.lobby_outbound) adapter.configure_outbound(*environment.lobby_outbound, environment.lobby_mode);
+    if (receives(environment.lobby_mode)) {
         // Diagnostic allocation failure disables only evidence, never the receive-only owner.
         if (owner->fidelity_) {
             owner->fidelity_input_.reset(new (std::nothrow) LobbyReceiveEvidence());
@@ -124,10 +131,12 @@ void BackendOwner::drive(std::uint64_t t) noexcept {
     if (open_phase(socket_->view().phase)) (void)socket_->step(socket_->view().token, t);  // Failures surface as phase.
     if (active_) drain_events();
     if (active_) issue_operations(t);
-    if (active_ && active_->lobby_dry_run && active_->joined && !active_->leave_issued) process_lobby();
     // Stage 4C.3C: pump the receive-only bridge every step while it is open, including through
     // the departure grace (the game's own 0x6205 flows out through the dry-run path meanwhile).
     if (active_ && active_->lobby_receive && active_->udp_opened && !active_->leave_issued) pump_receive(t);
+    // Control and accepted receive/failure service precede bounded outbound work.
+    if (active_ && active_->lobby_dry_run && active_->joined && !active_->leave_issued) process_lobby();
+    if (active_ && lobby_mode_ == LobbyUdpMode::bidirectional) service_sends();
     settle();
 }
 
@@ -254,16 +263,23 @@ bool BackendOwner::close_udp_bridge(bool graceful) noexcept {
 }
 
 // Stage 4C.3B dry run: translate queued native lobby datagrams with this session's registry and
-// codec gate. Never opens a PDP owner or socket and never sends. In receive-only mode the same
-// path keeps running (outbound stays translated-and-counted, never transmitted — §9.8).
+// codec gate. Dry-run/receive-only suppress transmission. Bidirectional adds the independent
+// eligibility policy and submits frozen routes; service_sends owns final authorization.
 void BackendOwner::process_lobby() noexcept {
     if (!lobby_outbound_) return;
+    const bool transmit = lobby_mode_ == LobbyUdpMode::bidirectional;
+    if (transmit && (active_->leave_requested || !adapter_.receive_ready(receive_context_))) {
+        stats_.lobby_flushed += lobby_outbound_->flush();
+        if (lobby_bridge_) lobby_bridge_->cancel_native_sends();
+        return;
+    }
     static thread_local OutboundLobbyEntry entry;          // 8 KiB: off the owner's stack.
     for (std::size_t n = 0; n < options_.lobby_per_step && active_; ++n) {
         if (!lobby_outbound_->pop(entry)) return;
         ++stats_.lobby_dequeued;
         if (entry.destination.generation != active_->generation) { ++stats_.lobby_stale_generation; continue; }
-        if (!adapter_.ticket_valid(entry.destination)) { ++stats_.lobby_stale_peer; continue; }
+        if (!adapter_.ticket_valid(entry.destination) || (transmit && !adapter_.outbound_valid(entry.stamp))) { ++stats_.lobby_stale_peer; continue; }
+        if (transmit && now() - entry.enqueued_ms >= 5000) { ++stats_.lobby_expired; continue; }
         const LobbyInput input{entry.bytes.data(), entry.size};
         LobbyBytes psp;
         const Status s = socket_->translate_outbound_lobby(entry.destination.broadcast ? kBroadcastMac : entry.destination.mac, input, psp);
@@ -277,12 +293,42 @@ void BackendOwner::process_lobby() noexcept {
             if (s == Status::ok) { t.psp = psp.data(); t.psp_size = psp.size(); }
             lobby_tap_->outbound(t);
         }
+        if (s != Status::ok) continue;
+        if (!transmit) { ++stats_.lobby_mode_suppressed; continue; }
+        if (!outbound_lobby_eligible(entry.bytes.data(), entry.size)) { ++stats_.lobby_eligibility_suppressed; continue; }
+        PdpBridgeSubmit submitted;
+        if (!lobby_bridge_ || lobby_bridge_->submit_native_lobby(entry, submitted) != Status::ok) ++stats_.lobby_routing_refused;
+        else ++stats_.lobby_submitted;
     }
+}
+
+void BackendOwner::service_sends() noexcept {
+    if (!lobby_bridge_ || !send_permit_ || !active_ || !active_->joined || active_->leave_requested ||
+        !adapter_.receive_ready(receive_context_)) {
+        if (lobby_bridge_) lobby_bridge_->cancel_native_sends();
+        return;
+    }
+    // One permit is reused only after settlement. No Adapter/queue lock spans prepare,
+    // Session, syscall, bookkeeping, callbacks or close. Every pending destination is one-shot.
+    for (std::size_t n = 0; n < 8; ++n) {
+        const auto h = socket_->health();
+        if (!h.backend_joined || h.requires_control_closure || h.events || h.pending_control_events) break;
+        const auto prepared = lobby_bridge_->prepare_native_send(*send_permit_);
+        if (prepared != Status::ok) break;
+        const auto checked = socket_->health();
+        if (checked.events || checked.pending_control_events) break; // Defer uncommitted work; do not discard a destination.
+        const bool authorized = checked.backend_joined && !checked.requires_control_closure && adapter_.commit_send(*send_permit_);
+        const auto sent = lobby_bridge_->finish_native_send(*send_permit_, authorized);
+        adapter_.settle_send(*send_permit_);
+        if (sent == Status::transport_failure) { fail_receive_transport(); break; }
+    }
+    std::vector<PdpBridgeSend> completed;
+    (void)lobby_bridge_->drain_sends(completed); // A failed allocation retains results/backpressure.
 }
 
 void BackendOwner::flush_lobby() noexcept {
     if (lobby_outbound_) stats_.lobby_flushed += lobby_outbound_->flush();
-    if (lobby_inbound_) stats_.lobby_in_flushed += lobby_mode_ == LobbyUdpMode::receive_only
+    if (lobby_inbound_) stats_.lobby_in_flushed += receives(lobby_mode_)
         ? adapter_.flush_receive() : lobby_inbound_->flush();
     receive_context_present_ = barrier_active_ = false; barrier_ = {};
 }
@@ -479,13 +525,16 @@ void BackendOwner::start_pending(std::uint64_t) noexcept {
     NativeConfig c; SessionConfiguration sc;
     try {
         c = adapter_.config();
+        if (lobby_mode_ == LobbyUdpMode::bidirectional && c.lobby_udp != LobbyUdpMode::bidirectional) {
+            ++stats_.create_failures; deliver(ResultKind::failed, p.generation); return;
+        }
         if (!same_room(p.room, c.hall.room)) { ++stats_.protocol_errors; deliver(ResultKind::failed, p.generation); return; }
         sc.local = PeerConfig{c.mac, c.lan.local, c.nickname}; sc.server = c.lan.server;
         sc.room = c.hall.room; sc.lan = c.lan; sc.control = options_.control;
         // Stage 4C.3B: the hall codec gate is needed to translate real hall traffic in the dry
         // run. Stage 4C.3C: receive-only shares it (both directions translate through it).
-        sc.experimental_hall = (c.lobby_udp == LobbyUdpMode::dry_run || c.lobby_udp == LobbyUdpMode::receive_only) &&
-                               (lobby_outbound_ != nullptr || lobby_mode_ == LobbyUdpMode::receive_only);
+        sc.experimental_hall = (c.lobby_udp == LobbyUdpMode::dry_run || receives(c.lobby_udp)) &&
+                               (lobby_outbound_ != nullptr || receives(lobby_mode_));
     } catch (const std::bad_alloc&) {
         ++stats_.create_failures; note_start_failure(p.generation, StartOperation::configuration, Status::resource_exhausted, 0);
         deliver(ResultKind::failed, p.generation); return;
@@ -504,9 +553,10 @@ void BackendOwner::start_pending(std::uint64_t) noexcept {
     // Stage 4C.3C: in receive-only mode the owner owns the PDP data plane and passes it to the
     // ControlSocket as the explicit data io (replacing the fail-closed ClosedDataIo). The io
     // and bridge live for this generation only and are retired with the session.
-    if (lobby_mode_ == LobbyUdpMode::receive_only) {
+    if (receives(lobby_mode_)) {
         try {
-            lobby_io_.reset(new PdpSocketIo(udp_calls_ ? *udp_calls_ : posix_pdp_socket_syscalls()));
+            lobby_io_.reset(new PdpSocketIo(udp_calls_ ? *udp_calls_ : posix_pdp_socket_syscalls(),
+                lobby_mode_ == LobbyUdpMode::bidirectional ? PdpSendPolicy::native_permit : PdpSendPolicy::blocked));
         } catch (const std::bad_alloc&) {
             ++stats_.create_failures; note_start_failure(p.generation, StartOperation::configuration, Status::resource_exhausted, 0);
             deliver(ResultKind::failed, p.generation); return;
@@ -527,15 +577,14 @@ void BackendOwner::start_pending(std::uint64_t) noexcept {
         ++stats_.joins_withdrawn_at_start; deliver(ResultKind::failed, p.generation); return;   // No descriptor exists yet.
     }
     socket_ = std::move(created);
-    // Stage 4C.3C: construct the receive-only bridge over the session's data plane. Transmit is
-    // disabled at the transport level (PdpBridgeOptions::transmit == false), so physical UDP
-    // sending is impossible regardless of future call sites. The bridge opens only after the
-    // PRO join succeeds (see drain_events), before the joined result is published.
-    if (lobby_mode_ == LobbyUdpMode::receive_only && lobby_io_) {
+    // Receive-only blocks submission and socket sends. Bidirectional uses only native permits.
+    // Both open after PRO join, before publishing native joined success.
+    if (receives(lobby_mode_) && lobby_io_) {
         try {
             PdpBridgeOptions bo;
             bo.experimental_hall = sc.experimental_hall;   // Must equal the Session configuration.
-            bo.transmit = false;                           // Enforced receive-only (review refinement 2).
+            bo.transmit = lobby_mode_ == LobbyUdpMode::bidirectional;
+            bo.native_permits = bo.transmit;
             lobby_bridge_.reset(new PdpBridge(*socket_->data_plane_session(), *lobby_io_, bo));
         } catch (const std::bad_alloc&) {
             ++stats_.create_failures; note_start_failure(p.generation, StartOperation::configuration, Status::resource_exhausted, 0);
@@ -546,7 +595,7 @@ void BackendOwner::start_pending(std::uint64_t) noexcept {
     const auto s = socket_->start(now());                      // Fresh monotonic time for the connect deadline.
     if (s == Status::pending || s == Status::ok) {
         active_ = Active{p.generation}; active_->lobby_dry_run = sc.experimental_hall;
-        active_->lobby_receive = lobby_mode_ == LobbyUdpMode::receive_only; ++stats_.joins_started; return;
+        active_->lobby_receive = receives(lobby_mode_); ++stats_.joins_started; return;
     }
     ++stats_.start_failures;
     { const StartFailure f = classify_start_failure(p.generation, s); note_start_failure(f.generation, f.operation, f.status, f.error); }
@@ -564,12 +613,14 @@ void BackendOwner::start_pending(std::uint64_t) noexcept {
 void BackendOwner::deliver(ResultKind kind, std::uint64_t generation, const PeerSnapshot* roster) noexcept {
     BackendResult r; r.kind = kind; r.generation = generation;
     if (roster) {
+        r.core_generation = roster->generation; r.routing_revision = roster->routing_revision;
+        r.lobby_resource = lobby_bridge_ ? lobby_bridge_->lobby_resource() : 0;
         // Admitted remote members in registry (join) order; the local identity and retiring
         // entries are never forwarded.
         for (const auto& e : roster->peers) {
             if (e.local || e.membership != PeerMembership::active) continue;
             if (r.remote_count == r.remotes.size()) { protocol_error(); return; }
-            r.remotes[r.remote_count++] = e.peer.mac;
+            r.remote_ipv4[r.remote_count] = e.peer.ipv4; r.remotes[r.remote_count++] = e.peer.mac;
         }
     }
     switch (kind) {

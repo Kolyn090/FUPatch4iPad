@@ -1,5 +1,15 @@
 # Stage 4C.3A: Native Lobby UDP Integration Architecture
 
+**Stage 4C.3D update:** the [bidirectional implementation record](STAGE4C3D_BIDIRECTIONAL_LOBBY_UDP.md)
+extends the approved receive lifetime with atomic outbound stamps, frozen routes and one-shot
+permits. Its restricted family allowlist deliberately excludes `6202` and departure families.
+Initial physical transport acceptance is separate from the original visibility, handshake,
+appearance, movement and departure goals below, which remain mandatory for the subsequent
+lobby interoperability milestone. No physical bidirectional acceptance is claimed. Where the
+historical queue-lock, send-retry or departure proposal differs, the new record defines the
+implemented outbound contract; accepted receive behavior remains governed by Stage 4C.3C.
+
+
 **Status:** plan **approved** (decisions D1–D4 resolved in §9); Stage 4C.3B (offline dry run) implemented, self-review corrections M1 and L1–L5 applied (§10.7), final self-review found no Critical, High or Medium issue (§10.8). No IPA signing, installation, network or device work. Base: `ee8f8a2` plus the uncommitted 4C.3B implementation.
 
 Sections 1–8 are the original investigation. Where §9 differs from them (queue sizes, the inbound overflow policy, the enable mechanism), §9 governs.

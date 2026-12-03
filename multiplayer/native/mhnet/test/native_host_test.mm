@@ -1183,13 +1183,49 @@ static void test_barrier_close_diagnostic(GameCenterSupport* g) {
     CHECK(out->stats().depth == 0); mhnet_native_shutdown();
 }
 
+static void test_lobby_bidirectional(GameCenterSupport* g) {
+    FakePro pro; pro.members={remote()}; FakeUdp udp;
+    reset_lobby(pro,write_config("bidirectional.json",config_with("\"lobby_udp\": \"bidirectional\"").c_str()),
+                {},0,nullptr,LobbyUdpMode::bidirectional,&udp);
+    [g authenticatePlayer];
+    auto view=mhnet_native_test_lobby(); CHECK(view.effective_mode==LobbyUdpMode::bidirectional && view.outbound && view.inbound);
+    const auto packet=lobby_record(0x6003,2,broadcast_alias().c_str());
+    CHECK([g sendUDPALL:envelope(packet)]==-1);
+    enter(g); CHECK(poll_first(g,kFlagSuccess)==kFlagSuccess);
+    auto* owner=mhnet_native_test_owner(); auto* adapter=mhnet_native_test_adapter();
+    CHECK([g sendUDPALL:envelope(packet)]==1); // Matched, but native UDP is still closed.
+    CHECK([g UdpOpen]==1);
+    CHECK(wait_for([&] { ReceiveContext c; return adapter->receive_request(c) && adapter->receive_ready(c); }));
+    CHECK([g sendUDPALL:envelope(packet)]==0);
+    CHECK(wait_for([&] { std::lock_guard<std::mutex> lock(udp.m); return udp.sent.size()==1; }));
+    { std::lock_guard<std::mutex> lock(udp.m); CHECK(udp.sent[0].size()==24 && std::equal(packet.begin(),packet.begin()+4,udp.sent[0].begin())); }
+    CHECK([g sendUDP:envelope(packet) playerID:@"024d48000001"]==1);
+    CHECK([g sendUDPALL:envelope(packet,0,20001)]==1);
+    udp.inject(10000,remote().ipv4,10000,psp_lobby_record(0x6003));
+    CHECK(wait_for([&] { return owner->stats().lobby_rx_enqueued==1; }));
+    char data[64],sender[16]; unsigned short port{};
+    CHECK([g receiveUDP:data maxLength:64 sender:sender recvPort:&port]==34 && port==10000);
+    const auto departure=lobby_record(0x6205,2,broadcast_alias().c_str());
+    CHECK([g sendUDPALL:envelope(departure)]==0);
+    CHECK(wait_for([&] { return owner->stats().lobby_eligibility_suppressed==1; }));
+    [g UdpClose:0]; CHECK([g sendUDPALL:envelope(packet)]==1);
+    CHECK([g UdpOpen]==1);
+    CHECK(wait_for([&] { ReceiveContext c; return adapter->receive_request(c) && adapter->receive_ready(c); }));
+    CHECK([g sendUDPALL:envelope(packet)]==0);
+    CHECK(wait_for([&] { return owner->view().receive_accounting.io.send_success==2; }));
+    cancel_wrapper(g,false); CHECK(wait_for([&] { return adapter->outstanding()==0 && pro.live()==0; }));
+    const auto account=owner->view().receive_accounting;
+    CHECK(account.io.send_attempts==2 && account.bridge.native_destinations==2 && account.bridge.sends_completed==2);
+    CHECK(account.bridge.pending==0 && account.io.live==0 && udp.socket_calls_off_worker==0);
+    CHECK(calls_total()==0); mhnet_native_shutdown();
+}
+
 static void test_lobby_modes(GameCenterSupport* g) {
     const auto rec = lobby_record(0x6003, 2, "024d48000002\0\0\0\0");
-    // Absent field (4C.2 config), disabled, and the valid-but-unauthorized bidirectional mode:
+    // Absent field (4C.2 config) and disabled:
     // effective disabled, no queue, 4C.2 send/receive results. Receive-only is exercised by
     // the dedicated test_lobby_receive suite below.
     for (const std::string& cfg : {std::string(kValidConfig), config_with("\"lobby_udp\": \"disabled\""),
-                                   config_with("\"lobby_udp\": \"bidirectional\""),
                                    config_with("\"lobby_capture\": true")}) {
         FakePro pro; pro.members = {remote()};
         const std::string cap = g_dir + "/cap-off"; mkdir(cap.c_str(), 0700);
@@ -1311,7 +1347,7 @@ static void test_lobby_dry_run(GameCenterSupport* g, const std::string& log_path
     mhnet_native_test_monitor();
     mhnet_probe::flush();
     const std::string log = read_file(log_path);
-    for (const char* needle : {"lobby_udp requested=1 effective=1 capture=0 \"dry_run\"", "lobby_udp requested=3 effective=0",
+    for (const char* needle : {"lobby_udp requested=1 effective=1 capture=0 \"dry_run\"", "lobby_udp requested=3 effective=3",
                                "lobby.out", "\"translated\"", "\"rejected\"", "lobby.send accepted=", "data_plane=0"})
         if (log.find(needle) == std::string::npos) { std::fprintf(stderr, "log lacks %s\n", needle); ++g_failures; }
     for (const char* secret : {"192.168.", "024d48", "02:4d:48"})
@@ -1733,7 +1769,8 @@ static void test_mid_session_write_failure(GameCenterSupport* g) {
     mhnet_native_shutdown();
 }
 
-int main() {
+int main(int argc, char** argv) {
+    const bool transport_only = argc == 2 && std::strcmp(argv[1], "--lobby-transport") == 0;
     @autoreleasepool {
         char templ[] = "/tmp/mhnet-native-test-XXXXXX";
         const char* dir = mkdtemp(templ);
@@ -1754,12 +1791,13 @@ int main() {
         test_shutdown_lifecycle(g);
         test_startup_diagnostics(g, mhnet_probe::log_path());
         test_local_network_probe(g, mhnet_probe::log_path());
-        test_receive_fidelity(g);
+        if (!transport_only) test_receive_fidelity(g); // Accepted evidence-format tests are independently scoped.
         test_lobby_receive(g);
         test_lobby_receive_bind_failure(g);
         test_lobby_receive_transport_failure(g);
         test_barrier_close_diagnostic(g);
         test_lobby_modes(g);
+        test_lobby_bidirectional(g);
         test_lobby_dry_run(g, mhnet_probe::log_path());
         test_lobby_capture(g);
         test_lobby_capture_default_limit(g);

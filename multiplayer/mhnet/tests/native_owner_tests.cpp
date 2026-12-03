@@ -67,6 +67,9 @@ public:
     std::function<void(int, PdpSocketRead&)> after_read;
     std::function<void(int)> on_close;
     bool flood{};
+    int send_error{}; bool send_short{};
+    std::function<void()> on_send;
+    std::vector<TransportBytes> sent_bytes;
     PdpSocketCall open() noexcept override { return {next_fd++, 0}; }
     PdpSocketCall configure(int) noexcept override { return {0, 0}; }
     PdpSocketCall bind(int fd, TransportEndpoint endpoint) noexcept override {
@@ -79,8 +82,11 @@ public:
         auto it = bound.find(fd); if (it == bound.end()) return {-1, EBADF};
         endpoint = it->second; return {0, 0};
     }
-    PdpSocketCall send(int, TransportEndpoint remote, const std::uint8_t*, std::size_t size) noexcept override {
-        sent_remote.push_back(remote); return {static_cast<std::int64_t>(size), 0};
+    PdpSocketCall send(int, TransportEndpoint remote, const std::uint8_t* bytes, std::size_t size) noexcept override {
+        sent_remote.push_back(remote); sent_bytes.emplace_back(bytes, bytes + size);
+        if (on_send) on_send();
+        if (send_error) return {-1, send_error};
+        return {static_cast<std::int64_t>(size) - (send_short ? 1 : 0), 0};
     }
     PdpSocketRead receive(int fd, std::uint8_t* data, std::size_t capacity) noexcept override {
         receive_calls.push_back(fd);
@@ -1308,10 +1314,68 @@ void lobby_receive_only_uncertain_close() {
     CHECK(r.owner->view().phase == OwnerPhase::blocked);
 }
 
+void lobby_bidirectional() {
+    ScriptedUdp udp; LobbyRig r(LobbyUdpMode::bidirectional, true, {}, &udp); r.join({remote(2), remote(3)});
+    r.adapter->udp_open(); r.until([&] { return r.owner->view().udp_receive_ready; });
+    const auto packet = native_lobby(0x6003, 2, 0x10, kBroadcastMac, true);
+    CHECK(r.adapter->admit_outbound(kBroadcastMac, packet.data(), packet.size(), r.clock.now)==OutboundAdmission::ok);
+    r.until([&] { return udp.sent_remote.size()==2; });
+    CHECK(udp.sent_remote[0].ipv4==remote(2).ipv4 && udp.sent_remote[1].ipv4==remote(3).ipv4);
+    CHECK(udp.sent_remote[0].port==10000 && udp.sent_bytes[0].size()==24 && udp.sent_bytes[0]==udp.sent_bytes[1]);
+    CHECK(udp.sent_bytes[0][0]==packet[0] && udp.sent_bytes[0][1]==packet[1]);
+    // Accepted receive path stays active in the same bidirectional session.
+    udp.inject(10000, remote(2).ipv4, 10000, psp_lobby_poll());
+    r.until([&] { return r.in.stats().depth==1; });
+    char data[128], sender[16]; unsigned short port{}; NativeReceiveStats rx;
+    CHECK(deliver_native_receive(r.in,*r.adapter,data,128,sender,&port,rx)==34 && port==10000);
+    // Codec-supported departure is translated, explicitly suppressed by policy.
+    const auto departure = native_lobby(0x6205, 2, 0x10, kBroadcastMac, true);
+    CHECK(r.adapter->admit_outbound(kBroadcastMac,departure.data(),departure.size(),r.clock.now)==OutboundAdmission::ok);
+    r.owner->step(); CHECK(r.owner->stats().lobby_eligibility_suppressed==1 && udp.sent_remote.size()==2);
+    // Revocation under the send seam has no Adapter/queue lock held. Committed A
+    // completes, remaining B is refused, and a new UDP epoch cannot revive it.
+    udp.on_send=[&] { r.adapter->udp_close(); };
+    CHECK(r.adapter->admit_outbound(kBroadcastMac,packet.data(),packet.size(),r.clock.now)==OutboundAdmission::ok);
+    r.until([&] { return udp.sent_remote.size()==3; });
+    udp.on_send=nullptr; r.owner->step();
+    CHECK(udp.sent_remote.size()==3);
+    auto view=r.owner->view(); CHECK(view.receive_accounting.bridge.pending==0);
+    CHECK(view.receive_accounting.io.send_attempts==3 && view.receive_accounting.io.send_success==3);
+    CHECK(view.receive_accounting.bridge.native_destinations==4);
+    CHECK(view.receive_accounting.bridge.sends_completed+view.receive_accounting.bridge.sends_finalized==4);
+    r.adapter->udp_open(); r.until([&] { return r.owner->view().udp_receive_ready; }); r.owner->step(); CHECK(udp.sent_remote.size()==3);
+    cancel_wrapper(*r.adapter); r.idle();
+    CHECK(r.adapter->outstanding()==0 && r.owner->stats().udp_graceful_closes==1 && r.pro.live()==0);
+    CHECK(r.out.stats().pushed==r.out.stats().popped+r.out.stats().flushed+r.out.stats().depth);
+}
+void lobby_bidirectional_failures() {
+    for (int error : {EAGAIN,EINTR,EHOSTUNREACH,EBADF}) {
+        ScriptedUdp udp; LobbyRig r(LobbyUdpMode::bidirectional,true,{},&udp); r.join();
+        r.adapter->udp_open(); r.until([&] { return r.owner->view().udp_receive_ready; });
+        const auto p=native_lobby(0x6004,2,0x10,remote(2).mac,false); udp.send_error=error;
+        CHECK(r.adapter->admit_outbound(remote(2).mac,p.data(),p.size(),r.clock.now)==OutboundAdmission::ok);
+        r.until([&] { return !udp.sent_remote.empty(); });
+        for(int n=0;n<3;++n) r.owner->step(); CHECK(udp.sent_remote.size()==1);
+        if(error==EBADF) {
+            r.until([&] { return r.owner->view().phase==OwnerPhase::idle; });
+            CHECK(!r.owner->view().udp_receive_ready && r.owner->stats().udp_forced_closes==1 && r.adapter->outstanding()==0);
+        } else { cancel_wrapper(*r.adapter); r.idle(); }
+    }
+    // Uncertain closure following a terminal send never permits another backend generation.
+    ScriptedUdp udp; LobbyRig r(LobbyUdpMode::bidirectional,true,{},&udp); r.join();
+    r.adapter->udp_open(); r.until([&] { return r.owner->view().udp_receive_ready; });
+    udp.send_error=EBADF; udp.close_error=EINTR;
+    const auto p=native_lobby(0x6003,2,0x10,kBroadcastMac,true);
+    CHECK(r.adapter->admit_outbound(kBroadcastMac,p.data(),p.size(),r.clock.now)==OutboundAdmission::ok);
+    r.until([&] { return r.owner->view().phase==OwnerPhase::blocked; });
+    CHECK(r.owner->stats().lost_sent==1 && r.adapter->outstanding()==1 && !r.owner->view().udp_receive_ready);
+    enter(*r.adapter); r.owner->step(); CHECK(r.pro.opened()==1 && udp.sent_remote.size()==1);
+}
+
 void lobby_disabled_preserves_4c2() {
     // Configuration without the field (disabled): no dry run even with queues wired; anything
     // queued is flushed, never translated; the join behaves as in 4C.2.
-    for (auto mode : {LobbyUdpMode::disabled, LobbyUdpMode::bidirectional}) {
+    for (auto mode : {LobbyUdpMode::disabled}) {
         LobbyRig r(mode);
         r.join({remote(2)});
         CHECK(!r.owner->view().lobby_dry_run && !r.owner->view().udp_data_plane);
@@ -1468,6 +1532,8 @@ void suite() {
     receive_barrier_endpoint_boundaries();
     lobby_receive_only_bind_failure();
     lobby_receive_only_uncertain_close();
+    lobby_bidirectional();
+    lobby_bidirectional_failures();
     lobby_disabled_preserves_4c2();
     lobby_per_step_bound();
     thread_lifecycle();

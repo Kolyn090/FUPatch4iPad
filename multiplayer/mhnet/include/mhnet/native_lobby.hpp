@@ -22,6 +22,7 @@ inline constexpr std::uint16_t kLobbyPort = 10000;      // Logical lobby port (g
 
 struct OutboundLobbyEntry {
     PeerTicket destination{};
+    OutboundStamp stamp{};
     std::uint64_t sequence{}, enqueued_ms{};
     std::size_t size{};
     std::array<std::uint8_t, kLobbyEntryBytes> bytes{};
@@ -37,7 +38,7 @@ public:
     explicit OutboundLobbyQueue(std::size_t capacity = 32);   // Allocates once (not on a game thread).
     OutboundLobbyQueue(const OutboundLobbyQueue&) = delete; OutboundLobbyQueue& operator=(const OutboundLobbyQueue&) = delete;
     // Producer (game thread): copies `size` bytes; the caller's buffer may be released on return.
-    Push push(const PeerTicket& destination, const std::uint8_t* data, std::size_t size, std::uint64_t now_ms) noexcept;
+    Push push(const PeerTicket& destination, const std::uint8_t* data, std::size_t size, std::uint64_t now_ms, const OutboundStamp& stamp = {}) noexcept;
     // Consumer (owner thread): FIFO.
     bool pop(OutboundLobbyEntry& out) noexcept;
     // Discards every queued entry (generation end); returns how many.
@@ -134,6 +135,8 @@ int deliver_native_receive(InboundLobbyQueue& queue, Adapter& adapter, void* buf
 
 // Returns the key of the first record of a native lobby datagram (BE32 prefix + 30-byte header),
 // or 0 when too short. Diagnostics only.
+bool outbound_lobby_eligible(const std::uint8_t* data, std::size_t size) noexcept;
+
 std::uint16_t native_lobby_key(const std::uint8_t* data, std::size_t size) noexcept;
 
 // Stage 4C.3C (review refinement: critical-packet protection): scans an already-translated

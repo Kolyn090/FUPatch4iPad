@@ -4,6 +4,7 @@
 // sockets; PdpBridge drives the existing Session/PdpTransport data plane through them.
 // Membership, routing and translation authority stay in Session/PdpTransport/lobby codec.
 #include "mhnet/session.hpp"
+#include "mhnet/native_lobby.hpp"
 
 namespace mhnet {
 struct PdpSocketCall { std::int64_t value{-1}; int error{}; };
@@ -23,10 +24,12 @@ public:
 };
 PdpSocketSyscalls& posix_pdp_socket_syscalls() noexcept;
 
+enum class PdpSendPolicy : std::uint8_t { legacy, blocked, native_permit };
 struct PdpSocketStats {
     std::uint64_t opened{}, close_calls{}, confirmed_closes{}, uncertain_closes{};
     std::size_t live{};
     std::uint64_t receive_calls{}, datagrams_received{};
+    std::uint64_t send_attempts{}, send_success{}, send_would_block{}, send_interrupted{}, send_destination_error{}, send_short{}, send_terminal{}, send_refused{};
     int last_error{};
 };
 
@@ -34,7 +37,8 @@ struct PdpSocketStats {
 // bind() requires the exact requested IPv4 address and port to be confirmed by getsockname.
 class PdpSocketIo final : public SimulatedTransportIo {
 public:
-    explicit PdpSocketIo(PdpSocketSyscalls& calls = posix_pdp_socket_syscalls()) noexcept : calls_(calls) {}
+    explicit PdpSocketIo(PdpSocketSyscalls& calls = posix_pdp_socket_syscalls(), PdpSendPolicy policy = PdpSendPolicy::legacy) noexcept
+        : calls_(calls), send_policy_(policy) {}
     ~PdpSocketIo() override;
     PdpSocketIo(const PdpSocketIo&) = delete;
     PdpSocketIo& operator=(const PdpSocketIo&) = delete;
@@ -47,13 +51,17 @@ public:
     void close(SimResource resource) noexcept override;
     // Bridge access; never exposes descriptors outside the bridge/io pair.
     Status send(SimResource resource, TransportEndpoint remote, const TransportBytes& bytes, TransportWriteResult& out) noexcept;
+    Status send_permitted(native::SendPermit&, TransportWriteResult&) noexcept;
+    SimResource resource(std::uint16_t port) const noexcept;
     Status receive(std::uint16_t local_port, TransportBytes& buffer, PdpSocketRead& out) noexcept;
     bool bound(std::uint16_t local_port) const noexcept;
     PdpSocketStats stats() const noexcept;
 private:
     struct Socket { SimResource id{}; int fd{-1}; TransportEndpoint local{}; bool bound{}; };
     Socket* find(SimResource id) noexcept;
+    Status send_once(Socket&, TransportEndpoint, const std::uint8_t*, std::size_t, TransportWriteResult&) noexcept;
     PdpSocketSyscalls& calls_;
+    const PdpSendPolicy send_policy_;
     std::array<std::optional<Socket>, 2> sockets_{};
     SimResource next_{};
     PdpSocketStats stats_{};
@@ -69,6 +77,7 @@ struct PdpBridgeOptions {
     // physical UDP transmission is impossible at the transport layer, not merely unused.
     // The receive-only owner sets this to false; transmission stages set it true.
     bool transmit{true};
+    bool native_permits{}; // Separate native submission/one-shot service; legacy pump never sends it.
 };
 // Exactly one terminal result per accepted physical send operation. status ok means local UDP
 // send completion only, never remote receipt. bookkeeping reports a later Session report failure
@@ -90,7 +99,8 @@ struct PdpBridgeStats {
     std::uint64_t received{}, rejected_source{}, rejected_endpoint{}, rejected_truncated{}, rejected_other{};
     std::uint64_t transport_accepted{}, lobby_translated{};
     std::uint64_t gameplay_dropped{}, lobby_rejected{}, sends_completed{}, sends_failed{}, sends_finalized{};
-    std::size_t pending{}, completions{};
+    std::uint64_t native_parents{}, native_destinations{}, permits_committed{}, native_refused{}, native_expired{}, native_flushed{}, native_stale{};
+    std::size_t pending{}, completions{}, in_flight{};
 };
 // closed: no owned endpoints. open: both endpoints bound in the current generation. degraded: an
 // endpoint or the membership generation was lost; close() is required. closure_uncertain: a socket
@@ -120,6 +130,11 @@ public:
     bool is_open() const noexcept { return state_ == PdpBridgeState::open; }
     // Native -> PSP: lobby datagram in native format; destination is a peer MAC or broadcast.
     Status submit_lobby(const MacAddress& destination, LobbyInput native_datagram, PdpBridgeSubmit& out) noexcept;
+    Status submit_native_lobby(const native::OutboundLobbyEntry&, PdpBridgeSubmit&) noexcept;
+    Status prepare_native_send(native::SendPermit&) noexcept;
+    Status finish_native_send(native::SendPermit&, bool authorized) noexcept;
+    void cancel_native_sends() noexcept;
+    SimResource lobby_resource() const noexcept { return io_.resource(10000); }
     Status cancel(TransportOperation operation) noexcept;
     // Performs pending physical sends, then bounded receives. Returns invalid_state (and finalizes
     // pending sends) once the required endpoints or generation are no longer available.
@@ -139,7 +154,7 @@ public:
     Status drain_sends(std::vector<PdpBridgeSend>& out) noexcept;
     PdpBridgeStats stats() const noexcept;
 private:
-    struct Pending { TransportOperation operation{}; MacAddress destination{}; TransportEndpoint remote{}; TransportTime queued{}; };
+    struct Pending { TransportOperation operation{}; MacAddress destination{}; TransportEndpoint remote{}; TransportTime queued{}; native::OutboundStamp stamp{}; bool native{}; };
     bool healthy() noexcept;
     void degrade(Status reason) noexcept;
     void flush_sends() noexcept;

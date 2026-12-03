@@ -1,12 +1,21 @@
 # FUPatch4iPad / MHPatch — Project Handoff
 
+**Stage 4C.3D implementation checkpoint:** [bidirectional lobby UDP](../multiplayer/docs/STAGE4C3D_BIDIRECTIONAL_LOBBY_UDP.md)
+adds atomic outbound identity stamps, frozen recipient routing, consume-once final-send permits,
+independent bridge/socket enforcement, one-shot send accounting and native bidirectional mode.
+Implementation and affected offline verification await consolidated independent review; no live
+networking, device work or IPA was authorized. Restricted transport acceptance and subsequent
+mandatory game-level lobby interoperability are separate milestones. The accepted receive-only
+path and fidelity diagnostic remain preserved.
+
+
 **Final physical acceptance (December 3, 2026): PASS.** The original December 2 run and
 supplemental receive-fidelity observation satisfy all mandatory Stage 4C.3C requirements.
 The original fidelity blocker is closed; another physical experiment is unnecessary.
 See the [canonical physical acceptance record](../multiplayer/docs/STAGE4C3C_PHYSICAL_ACCEPTANCE.md) for evidence hashes, exact checker
 result, accounting, settlement and non-blocking limitations. Receive-only offline functionality
-and diagnostic source remain independently accepted. Stage 4C.3D is ready for **separately
-authorized architecture planning**; bidirectional lobby transport remains unimplemented.
+and diagnostic source remain independently accepted. The Stage 4C.3D implementation checkpoint
+above supersedes the earlier planning-only status; physical bidirectional activation remains pending.
 Earlier pending-review, WIP and physical-blocker statements below preserve historical checkpoints
 and are superseded by this final disposition. No outbound activation is implied.
 

@@ -116,7 +116,7 @@ Status PdpTransport::release(TransportHandle h) noexcept {
     return Status::ok;
 }
 Status PdpTransport::send(TransportHandle h, const MacAddress& mac, std::uint32_t port,
-                          TransportInput input, std::vector<TransportOperation>& out) noexcept {
+                          TransportInput input, std::vector<TransportOperation>& out, const PdpFrozenRoute* frozen) noexcept {
     if (!pdp_port(port)) return Status::invalid_endpoint;
     if (input.size > 8192) return Status::too_large;
     if (input.size != 0 && !input.data) return Status::invalid_argument;
@@ -130,6 +130,19 @@ Status PdpTransport::send(TransportHandle h, const MacAddress& mac, std::uint32_
         } else {
             if (!single) { PeerEntry ignored; return registry_.lookup_active(h.generation, mac, ignored); }
             targets[count++] = single;
+        }
+        if (frozen) {
+            if (frozen->generation != h.generation || frozen->revision != s.routing_revision ||
+                frozen->resource != e->resource || frozen->count == 0 || frozen->count > targets.size() || local)
+                return Status::retiring_identity;
+            count = frozen->count;
+            for (std::size_t i = 0; i < count; ++i) {
+                targets[i] = by_mac(s, frozen->peers[i]);
+                if (!targets[i] || targets[i]->local || targets[i]->peer.ipv4 != frozen->ipv4[i]) return Status::retiring_identity;
+                if (mac != kBroadcastMac && (count != 1 || frozen->peers[i] != mac)) return Status::invalid_endpoint;
+                for (std::size_t j = 0; j < i; ++j)
+                    if (frozen->peers[i] == frozen->peers[j] || frozen->ipv4[i] == frozen->ipv4[j]) return Status::identity_conflict;
+            }
         }
         Endpoint* destination = e;
         if (local) {

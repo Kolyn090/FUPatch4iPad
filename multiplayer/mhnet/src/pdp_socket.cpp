@@ -6,6 +6,7 @@
 #include <cstring>
 #include <fcntl.h>
 #include <netinet/in.h>
+#include <limits>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -55,6 +56,9 @@ class PosixPdp final : public PdpSocketSyscalls {
     }
     PdpSocketCall close(int fd) noexcept override { return result(::close(fd)); }
 };
+bool elapsed_at_least(TransportTime now, TransportTime queued, TransportTime timeout) noexcept {
+    return now >= queued && now - queued >= timeout;
+}
 bool would_block(int error) noexcept { return error == EAGAIN || error == EWOULDBLOCK; }
 bool broadcast_mac(const MacAddress& mac) noexcept { return mac == kBroadcastMac; }
 } // namespace
@@ -70,6 +74,7 @@ Status PdpSocketIo::create(SimResourceKind kind, SimResource& out) noexcept {
     if (kind != SimResourceKind::datagram) return Status::unsupported_profile; // No real PTP in this stage.
     auto slot = std::find_if(sockets_.begin(), sockets_.end(), [](const auto& s) { return !s.has_value(); });
     if (slot == sockets_.end()) return Status::capacity_reached;
+    if (next_ == std::numeric_limits<SimResource>::max()) return Status::generation_exhausted;
     const auto opened = calls_.open();
     if (opened.value < 0) { stats_.last_error = opened.error; return Status::transport_failure; }
     const int fd = static_cast<int>(opened.value);
@@ -101,17 +106,46 @@ void PdpSocketIo::close(SimResource id) noexcept {
 Status PdpSocketIo::send(SimResource id, TransportEndpoint remote, const TransportBytes& bytes, TransportWriteResult& out) noexcept {
     auto* s = find(id); if (!s || !s->bound) return Status::invalid_endpoint;
     if (remote.port != s->local.port) return Status::invalid_endpoint; // Zero offset: logical == physical on both ends.
-    const auto r = calls_.send(s->fd, remote, bytes.data(), bytes.size());
+    if (send_policy_ != PdpSendPolicy::legacy) { ++stats_.send_refused; return Status::refused; }
+    return send_once(*s, remote, bytes.data(), bytes.size(), out);
+}
+SimResource PdpSocketIo::resource(std::uint16_t port) const noexcept {
+    for (const auto& s : sockets_) if (s && s->bound && s->local.port == port) return s->id;
+    return 0;
+}
+Status PdpSocketIo::send_permitted(native::SendPermit& p, TransportWriteResult& out) noexcept {
+    // Consume BEFORE crossing the injected/OS boundary. A copied/reused/uncommitted permit
+    // cannot send, nor can a legacy entry point bypass the native socket's independent gate.
+    if (send_policy_ != PdpSendPolicy::native_permit || !p.committed_ || p.consumed_ || !p.issuer_ || p.socket_owner_ != this) {
+        ++stats_.send_refused; return Status::refused;
+    }
+    p.consumed_ = true;
+    auto* s = find(p.resource_);
+    if (!s || !s->bound || s->local.port != 10000 || p.remote_.port != 10000 ||
+        p.resource_ != p.stamp_.resource || p.size_ == 0 || p.size_ > p.bytes_.size()) {
+        ++stats_.send_refused; return Status::invalid_endpoint;
+    }
+    return send_once(*s, p.remote_, p.bytes_.data(), p.size_, out);
+}
+Status PdpSocketIo::send_once(Socket& s, TransportEndpoint remote, const std::uint8_t* bytes,
+                              std::size_t size, TransportWriteResult& out) noexcept {
+    ++stats_.send_attempts;
+    const auto r = calls_.send(s.fd, remote, bytes, size);
     if (r.value < 0) {
+        if (would_block(r.error)) ++stats_.send_would_block;
+        else if (r.error == EINTR) ++stats_.send_interrupted;
+        else if (r.error == EBADF || r.error == ENOTSOCK || r.error == ENETDOWN) ++stats_.send_terminal;
+        else ++stats_.send_destination_error;
         out = would_block(r.error) ? TransportWriteResult{TransportWriteDisposition::would_block, 0, 0}
                                    : TransportWriteResult{TransportWriteDisposition::failure, 0, r.error};
         if (!would_block(r.error)) stats_.last_error = r.error;
         return Status::ok;
     }
-    if (static_cast<std::uint64_t>(r.value) != bytes.size()) { // A datagram is never partially sent.
-        out = {TransportWriteDisposition::failure, 0, EMSGSIZE}; return Status::ok;
+    if (static_cast<std::uint64_t>(r.value) != size) {
+        ++stats_.send_short; out = {TransportWriteDisposition::failure, 0, EMSGSIZE}; return Status::ok;
     }
-    out = {TransportWriteDisposition::progress, bytes.size(), 0}; return Status::ok;
+    ++stats_.send_success;
+    out = {TransportWriteDisposition::progress, size, 0}; return Status::ok;
 }
 Status PdpSocketIo::receive(std::uint16_t port, TransportBytes& buffer, PdpSocketRead& out) noexcept {
     for (auto& s : sockets_) if (s && s->bound && s->local.port == port) {
@@ -137,6 +171,12 @@ std::size_t PdpBridge::pending_count() const noexcept {
 void PdpBridge::finalize(std::size_t slot, Status status, std::int32_t error, Status bookkeeping) noexcept {
     if (!pending_[slot]) return;
     const auto p = *pending_[slot]; pending_[slot].reset();
+    if (p.native) {
+        if (status == Status::cancelled) ++stats_.native_flushed;
+        else if (status == Status::timeout) ++stats_.native_expired;
+        else if (status == Status::refused) ++stats_.native_refused;
+        else if (status != Status::ok && status != Status::transport_failure && status != Status::would_block) ++stats_.native_stale;
+    }
     // Capacity was reserved at submission: pending + completed never exceeds options_.completions.
     completed_[completed_count_++] = {p.operation, p.destination, p.remote, status, error, bookkeeping};
     if (status == Status::ok) ++stats_.sends_completed;
@@ -205,7 +245,7 @@ Status PdpBridge::submit_lobby(const MacAddress& destination, LobbyInput input, 
     // every preflight, reservation and socket operation, so a receive-only bridge cannot
     // transmit even by accidental or future submission. unsupported_profile mirrors the
     // existing "capability not enabled" status used for the TCP/data-plane opt-outs.
-    if (!options_.transmit) return Status::unsupported_profile;
+    if (!options_.transmit || options_.native_permits) return Status::unsupported_profile;
     if (input.size != 0 && input.data == nullptr) return Status::invalid_argument;
     if (input.size > kMaxPdpDatagram) return Status::too_large;
     // Routing preflight uses the codec's own validated parser (same allowlist/gate as translation).
@@ -235,6 +275,98 @@ Status PdpBridge::submit_lobby(const MacAddress& destination, LobbyInput input, 
     out = std::move(submitted);
     return Status::ok;
 }
+Status PdpBridge::submit_native_lobby(const native::OutboundLobbyEntry& entry, PdpBridgeSubmit& out) noexcept {
+    if (!options_.transmit || !options_.native_permits) return Status::unsupported_profile;
+    if (!healthy()) return Status::invalid_state;
+    if (!native::outbound_lobby_eligible(entry.bytes.data(), entry.size)) return Status::unsupported_schema;
+    const auto& stamp = entry.stamp;
+    if (stamp.count == 0 || stamp.count > kMaxPeers - 1 || stamp.resource != lobby_resource() ||
+        stamp.core_generation != lobby_.generation || stamp.routing_revision != session_.routing_revision()) return Status::retiring_identity;
+    const auto pending = pending_count();
+    if (options_.pending_sends - pending < stamp.count || options_.completions - pending - completed_count_ < stamp.count)
+        return Status::capacity_reached;
+    PdpFrozenRoute route; route.generation = stamp.core_generation; route.revision = stamp.routing_revision;
+    route.resource = stamp.resource; route.count = stamp.count; route.ipv4 = stamp.ipv4;
+    for (std::size_t i = 0; i < stamp.count; ++i) route.peers[i] = stamp.peers[i].mac;
+    PdpBridgeSubmit submitted;
+    const auto status = session_.send_lobby_frozen(lobby_, entry.destination.broadcast ? kBroadcastMac : entry.destination.mac,
+        {entry.bytes.data(), entry.size}, route, submitted.operations);
+    if (status != Status::ok) return status;
+    for (std::size_t n = 0; n < submitted.operations.size(); ++n) {
+        Pending p{submitted.operations[n], route.peers[n], {route.ipv4[n], 10000}, entry.enqueued_ms, stamp, true};
+        for (std::size_t i = 0; i < options_.pending_sends; ++i) if (!pending_[i]) { pending_[i] = p; break; }
+    }
+    ++stats_.native_parents; stats_.native_destinations += submitted.operations.size();
+    out = std::move(submitted); return Status::ok;
+}
+void PdpBridge::cancel_native_sends() noexcept {
+    for (std::size_t i = 0; i < pending_.size(); ++i) if (pending_[i] && pending_[i]->native) {
+        (void)session_.pdp_cancel(pending_[i]->operation); finalize(i, Status::cancelled);
+    }
+}
+Status PdpBridge::prepare_native_send(native::SendPermit& permit) noexcept {
+    if (permit.committed_) return Status::invalid_state;
+    permit.prepared_ = permit.consumed_ = false; permit.issuer_ = nullptr;
+    if (!options_.native_permits || !options_.transmit || !healthy()) return Status::invalid_state;
+    for (std::size_t n = 0; n < pending_.size(); ++n) {
+        // Slot reuse must not reorder destinations or later parent datagrams.
+        std::size_t slot = pending_.size();
+        for (std::size_t i = 0; i < pending_.size(); ++i) if (pending_[i] && pending_[i]->native &&
+            (slot == pending_.size() || pending_[i]->operation.id < pending_[slot]->operation.id)) slot = i;
+        if (slot == pending_.size()) return Status::would_block;
+        const auto p = *pending_[slot];
+        if (elapsed_at_least(session_.health().now, p.queued, timeout_ms_)) {
+            (void)session_.pdp_cancel(p.operation); finalize(slot, Status::timeout); continue;
+        }
+        PdpPendingSend send;
+        auto status = session_.pdp_pending(p.operation, send);
+        if (status == Status::ok && (p.stamp.routing_revision != session_.routing_revision() ||
+            p.stamp.core_generation != session_.health().generation || p.stamp.resource != lobby_resource())) status = Status::retiring_identity;
+        if (status != Status::ok) {
+            (void)session_.pdp_cancel(p.operation);
+            finalize(slot, elapsed_at_least(session_.health().now, p.queued, timeout_ms_) ? Status::timeout : status); continue;
+        }
+        if (send.resource != p.stamp.resource || send.destination != p.destination || send.remote.ipv4 != p.remote.ipv4 ||
+            send.remote.port != 10000 || send.source_port != 10000 || send.bytes.empty() || send.bytes.size() > permit.bytes_.size()) {
+            (void)session_.pdp_cancel(p.operation); finalize(slot, Status::refused); continue;
+        }
+        permit.socket_owner_ = &io_; permit.stamp_ = p.stamp; permit.operation_ = p.operation; permit.remote_ = p.remote; permit.resource_ = send.resource;
+        for (std::size_t i = 0; i < p.stamp.count; ++i) if (p.stamp.peers[i].mac == p.destination) permit.peer_ = p.stamp.peers[i];
+        permit.size_ = send.bytes.size(); std::copy(send.bytes.begin(), send.bytes.end(), permit.bytes_.begin());
+        permit.prepared_ = true; return Status::ok;
+    }
+    return Status::would_block;
+}
+Status PdpBridge::finish_native_send(native::SendPermit& p, bool authorized) noexcept {
+    for (std::size_t i = 0; i < pending_.size(); ++i) if (pending_[i] && pending_[i]->native && same_operation(pending_[i]->operation, p.operation_)) {
+        if (!authorized || !p.committed_ || !p.prepared_) {
+            (void)session_.pdp_cancel(p.operation_); finalize(i, Status::refused); p.prepared_ = false; return Status::refused;
+        }
+        ++stats_.permits_committed; stats_.in_flight = 1;
+        TransportWriteResult w;
+        const auto sent = io_.send_permitted(p, w);
+        // In-flight physical ownership settles before any Session call can invalidate or
+        // release resources. This short Adapter transaction performs no I/O or callbacks.
+        p.issuer_->settle_send(p);
+        stats_.in_flight = 0; p.prepared_ = false;
+        if (sent != Status::ok) {
+            (void)session_.pdp_cancel(p.operation_); finalize(i, Status::refused); return sent;
+        }
+        // Native one-shot policy: EAGAIN and EINTR are terminal, never retried. Retain
+        // physical success independently of any later Session bookkeeping failure.
+        const bool blocked = w.disposition == TransportWriteDisposition::would_block;
+        const auto report = blocked ? TransportWriteResult{TransportWriteDisposition::failure, 0, EAGAIN} : w;
+        const auto bookkeeping = session_.pdp_report(p.operation_, report);
+        finalize(i, blocked ? Status::would_block : w.disposition == TransportWriteDisposition::progress ? Status::ok : Status::transport_failure,
+                 blocked ? EAGAIN : w.error, bookkeeping);
+        if (w.disposition == TransportWriteDisposition::failure && (w.error == EBADF || w.error == ENOTSOCK || w.error == ENETDOWN)) {
+            // Same deferred-cleanup contract as terminal receive: owner revokes first.
+            receive_failure_ = ReceiveFailure{lobby_, w.error}; return Status::transport_failure;
+        }
+        return Status::ok;
+    }
+    return Status::stale_operation;
+}
 Status PdpBridge::cancel(TransportOperation op) noexcept {
     for (std::size_t i = 0; i < pending_.size(); ++i) if (pending_[i] && same_operation(pending_[i]->operation, op)) {
         const auto s = session_.pdp_cancel(op);
@@ -254,7 +386,7 @@ void PdpBridge::flush_sends() noexcept {
             // the Session clock and the configured write timeout, never from an independent clock.
             Status reason = s;
             if (s == Status::stale_operation)
-                reason = session_.health().now - p.queued >= timeout_ms_ ? Status::timeout : Status::retiring_identity;
+                reason = elapsed_at_least(session_.health().now, p.queued, timeout_ms_) ? Status::timeout : Status::retiring_identity;
             finalize(i, reason); continue;
         }
         TransportWriteResult w;
@@ -295,13 +427,13 @@ Status PdpBridge::read_endpoint(TransportHandle handle, std::uint16_t port, bool
 }
 Status PdpBridge::pump() noexcept {
     if (!healthy()) return Status::invalid_state;
-    flush_sends();
+    if (!options_.native_permits) flush_sends();
     (void)read_endpoint(lobby_, 10000);
     (void)read_endpoint(gameplay_, 20001);
     return healthy() ? Status::ok : Status::invalid_state;
 }
 Status PdpBridge::pump_receive_only() noexcept {
-    if (options_.transmit) return Status::unsupported_profile;
+    if (options_.transmit && !options_.native_permits) return Status::unsupported_profile;
     if (receive_failure_) return Status::transport_failure;
     if (!healthy()) return Status::invalid_state;
     // No Session/pdp_failed call on a terminal recv error here: publish detection to the owner
@@ -328,7 +460,7 @@ SessionLobbyReceiveResult PdpBridge::receive_lobby_result(NativeLobbyDatagram& o
     out = std::move(native); ++stats_.lobby_translated; return {Status::ok, true};
 }
 Status PdpBridge::discard_receive_step(PdpReceiveBarrier& p, std::size_t& remaining) noexcept {
-    if (!healthy() || options_.transmit) return Status::invalid_state;
+    if (!healthy() || (options_.transmit && !options_.native_permits)) return Status::invalid_state;
     if (!p.staging_cleared) {
         // The transport owns at most 32 staged records total. No physical reads or other
         // producers run during this barrier. A 33rd probe proves the staging queue is empty.

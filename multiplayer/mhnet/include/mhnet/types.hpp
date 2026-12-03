@@ -93,6 +93,7 @@ struct PeerSnapshot {
     bool membership_active{};
     std::vector<PeerEntry> peers{}; // Local first; remaining order is not a game index.
     std::vector<PeerEntry> retiring{};
+    std::uint64_t routing_revision{}; // Monotonic across every registry identity mutation.
 };
 
 } // namespace mhnet

@@ -15,6 +15,11 @@ struct PdpDatagram {
     TransportBytes bytes{};
     bool backend_empty{}; // Not automatically a valid game message.
 };
+struct PdpFrozenRoute {
+    MembershipGeneration generation{}; std::uint64_t revision{}; SimResource resource{};
+    std::array<MacAddress, kMaxPeers - 1> peers{};
+    std::array<Ipv4Address, kMaxPeers - 1> ipv4{}; std::size_t count{};
+};
 struct PdpPendingSend {
     TransportOperation operation{}; SimResource resource{};
     MacAddress destination{}; TransportEndpoint remote{}; std::uint16_t source_port{};
@@ -34,7 +39,7 @@ public:
     Status acquire(MembershipGeneration generation, std::uint32_t port, TransportHandle& out) noexcept;
     Status release(TransportHandle owner) noexcept;
     Status send(TransportHandle owner, const MacAddress& destination, std::uint32_t port,
-                TransportInput input, std::vector<TransportOperation>& out) noexcept;
+                TransportInput input, std::vector<TransportOperation>& out, const PdpFrozenRoute* frozen = nullptr) noexcept;
     Status pending_send(TransportOperation operation, PdpPendingSend& out) noexcept;
     Status report_send(TransportOperation operation, TransportWriteResult result) noexcept;
     Status cancel(TransportOperation operation) noexcept;

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Builds the Stage 4C.3C native MHNet integration as a thin arm64 iOS-device dylib: the
+# Builds the Stage 4C.3D native MHNet integration as a thin arm64 iOS-device dylib: the
 # GameCenterSupport hook layer, the probe's bounded logger, the MHNet core and the PDP data
-# plane (receive-only: PdpSocketIo/PdpBridge are linked, transmission is disabled at the bridge).
+# plane (mode gated, with consume-once authorization for native bidirectional sends).
 # Usage: build_ios.sh [output-dir]   (default: multiplayer/local/stage4c2_3, gitignored)
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"

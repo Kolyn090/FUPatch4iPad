@@ -14,6 +14,7 @@ public:
     PeerRegistry& operator=(const PeerRegistry&) = delete;
 
     MembershipGeneration generation() const noexcept { return generation_; }
+    std::uint64_t routing_revision() const noexcept { return routing_revision_; }
     bool membership_active() const noexcept { return membership_active_; }
 
     Status begin_membership(MembershipGeneration& out) noexcept;
@@ -43,6 +44,7 @@ private:
 
     const PeerEntry local_; // Identity/configuration never changes within an instance.
     MembershipGeneration generation_{};
+    std::uint64_t routing_revision_{};
     bool membership_active_{};
     std::vector<PeerEntry> active_{}; // Remote entries only, maximum three.
     std::vector<PeerEntry> retiring_{};

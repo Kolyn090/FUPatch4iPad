@@ -504,6 +504,16 @@ Status Session::send_lobby(TransportHandle h, const MacAddress& outer, LobbyInpu
     if (s == Status::ok) for (const auto op : out) track(SessionLayer::pdp, op);
     trace(SessionLayer::pdp, s, 0, 0, h.incarnation, 10000, converted.size(), true); return s;
 }
+Status Session::send_lobby_frozen(TransportHandle h, const MacAddress& outer, LobbyInput input,
+                                   const PdpFrozenRoute& route, std::vector<TransportOperation>& out) noexcept {
+    if (!lobby_owner(h)) return Status::invalid_endpoint;
+    LobbyBytes converted;
+    const auto translated = translate_outbound_lobby(outer, input, converted);
+    if (translated != Status::ok) return translated;
+    const auto s = pdp_.send(h, outer, 10000, {converted.data(), converted.size()}, out, &route);
+    if (s == Status::ok) for (const auto op : out) track(SessionLayer::pdp, op);
+    return s;
+}
 Status Session::translate_outbound_lobby(const MacAddress& outer, LobbyInput input, LobbyBytes& out) noexcept {
     auto s = before(true); if (s != Status::ok) return s;
     // Stage 4C.3B.1 (review M1): the same routing preflight as PdpBridge::submit_lobby, applied

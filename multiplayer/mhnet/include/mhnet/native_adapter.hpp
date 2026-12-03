@@ -26,13 +26,14 @@
 //    terminal result. The ledger itself may issue join{B} before closed{A} arrives.
 #include "mhnet/native_config.hpp"
 #include "mhnet/identity.hpp"
+#include "mhnet/transport_types.hpp"
 #include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
 
-namespace mhnet { struct LobbyReceiveEvidence; }
+namespace mhnet { struct LobbyReceiveEvidence; class PdpBridge; class PdpSocketIo; }
 namespace mhnet::native {
 // gcMatchingInfo = {gcPersonInfo [16c] x4; unsigned int count} (CONFIRMED type encoding
 // ^{gcMatchingInfo=[4{gcPersonInfo=[16c]}]I}; getMatchPlayers: copies 0x44 bytes).
@@ -70,6 +71,10 @@ struct BackendResult {
     std::array<MacAddress, kMaxPeers - 1> remotes{};   // Admitted remote members, join order.
     std::size_t remote_count{};
     Status status{Status::ok};                          // lost/failed: reason (diagnostic only)
+    MembershipGeneration core_generation{};
+    std::uint64_t routing_revision{};
+    SimResource lobby_resource{};
+    std::array<Ipv4Address, kMaxPeers - 1> remote_ipv4{};
 };
 
 class ConfigSource {
@@ -105,6 +110,8 @@ struct PeerTicket {
 struct LedgerEntry { std::uint64_t generation{}; SlotState state{SlotState::free}; RoomSelection room{}; };
 
 class InboundLobbyQueue;
+class OutboundLobbyQueue;
+enum class OutboundAdmission : std::uint8_t { ok, unmatched, invalid, full, closed, too_large };
 class NativeReceiveStats;
 struct ReceiveLedgerSnapshot;
 struct ReceiveFidelity;
@@ -125,6 +132,41 @@ struct ReceiveContext {
     std::size_t count{};
 };
 struct UdpCloseResult { int references{}; std::size_t flushed{}; };
+
+// Bounded admission identity. Broadcast recipients and endpoints are frozen under Adapter lock.
+struct OutboundStamp {
+    ReceiveToken lifetime{};
+    MembershipGeneration core_generation{};
+    std::uint64_t routing_revision{};
+    SimResource resource{};
+    std::array<PeerTicket, kMaxPeers - 1> peers{};
+    std::array<Ipv4Address, kMaxPeers - 1> ipv4{};
+    std::size_t count{};
+};
+// Prepared outside Adapter synchronization, committed under it, consumed exactly once by io.
+// No public setters/copying: callers cannot mint or alter a committed payload/destination.
+class Adapter;
+class SendPermit {
+public:
+    SendPermit() = default;
+    SendPermit(const SendPermit&) = delete;
+    SendPermit& operator=(const SendPermit&) = delete;
+private:
+    friend class Adapter;
+    friend class mhnet::PdpBridge;
+    friend class mhnet::PdpSocketIo;
+    OutboundStamp stamp_{};
+    PeerTicket peer_{};
+    TransportOperation operation_{};
+    TransportEndpoint remote_{};
+    SimResource resource_{};
+    std::size_t size_{};
+    std::array<std::uint8_t, 8192> bytes_{};
+    Adapter* issuer_{};
+    const mhnet::PdpSocketIo* socket_owner_{};
+    bool prepared_{}, committed_{}, consumed_{};
+};
+
 
 class Adapter {
 public:
@@ -181,6 +223,11 @@ public:
     std::size_t flush_receive();
     std::uint64_t receive_flushed() const;
     ReceiveLedgerSnapshot receive_ledger(const NativeReceiveStats& stats) const;
+    void configure_outbound(OutboundLobbyQueue& queue, LobbyUdpMode effective);
+    OutboundAdmission admit_outbound(const MacAddress& destination, const std::uint8_t*, std::size_t, std::uint64_t now);
+    bool outbound_valid(const OutboundStamp&) const;
+    bool commit_send(SendPermit&);
+    void settle_send(SendPermit&);
     int send_udp(std::size_t length);    // 4C.2.1: accepted and dropped (no UDP transport).
     int receive_udp() const;             // 4C.2.1: nothing to deliver (0 -> WOULD_BLOCK).
     // Unsupported gameplay TCP (never touch out-parameters).
@@ -240,6 +287,7 @@ private:
     void session_lost_locked();
     bool ticket_valid_locked(const PeerTicket& ticket) const;
     bool receive_eligible_locked() const;
+    bool outbound_valid_locked(const OutboundStamp&) const;
     ReceiveToken receive_token_locked() const;
     void invalidate_receive_locked();
     void fidelity_activate_locked(const ReceiveContext&, std::uint64_t now);
@@ -262,6 +310,13 @@ private:
     int udp_refs_{};
     ReceiveAdmissionSnapshot receive_admission_{};
     InboundLobbyQueue* receive_queue_{};
+    OutboundLobbyQueue* outbound_queue_{};
+    LobbyUdpMode outbound_mode_{LobbyUdpMode::disabled};
+    MembershipGeneration core_generation_{};
+    std::uint64_t routing_revision_{};
+    SimResource lobby_resource_{};
+    std::array<Ipv4Address, kMaxPeers - 1> remote_ipv4_{};
+    SendPermit* in_flight_{};
     ReceiveFidelity* fidelity_{}; // Borrowed process-lifetime diagnostic; state mutations use state_mutex_.
     std::uint64_t udp_epoch_{}, receive_revision_{}, receive_flushed_{};
     bool receive_acknowledged_{}, receive_exhausted_{};

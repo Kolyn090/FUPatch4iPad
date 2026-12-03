@@ -298,6 +298,7 @@ void Adapter::invalidate_receive_locked() {
     if (receive_revision_ == std::numeric_limits<std::uint64_t>::max()) receive_exhausted_ = true;
     else ++receive_revision_;
     if (receive_queue_) receive_flushed_ += receive_queue_->flush();
+    if (outbound_queue_ && outbound_mode_ == LobbyUdpMode::bidirectional) outbound_queue_->flush();
 }
 void Adapter::configure_receive(InboundLobbyQueue& queue, ReceiveFidelity* fidelity) {
     std::lock_guard<std::mutex> l(state_mutex_);
@@ -469,6 +470,72 @@ int Adapter::deliver_receive(InboundLobbyQueue& queue, void* buffer, int max_len
     }
     return 0;
 }
+void Adapter::configure_outbound(OutboundLobbyQueue& queue, LobbyUdpMode effective) {
+    std::lock_guard<std::mutex> lock(state_mutex_);
+    outbound_queue_ = &queue; outbound_mode_ = effective;
+}
+OutboundAdmission Adapter::admit_outbound(const MacAddress& destination, const std::uint8_t* bytes,
+                                         std::size_t size, std::uint64_t now) {
+    std::lock_guard<std::mutex> lock(state_mutex_);
+    if (mode() != BackendMode::mhnet || attempt_ != AttemptState::matched || backend_disabled_) return OutboundAdmission::unmatched;
+    if (!outbound_queue_ || !bytes || size == 0) return OutboundAdmission::invalid;
+    if (size > kLobbyEntryBytes) return OutboundAdmission::too_large;
+    OutboundStamp stamp;
+    stamp.lifetime = receive_token_locked(); stamp.core_generation = core_generation_;
+    stamp.routing_revision = routing_revision_; stamp.resource = lobby_resource_;
+    const bool broadcast = destination == kBroadcastMac;
+    PeerTicket outer{generation_, 0, destination, broadcast};
+    for (std::size_t i = 0; i < backend_peer_count_; ++i) if (broadcast || backend_peers_[i].mac == destination) {
+        const PeerTicket peer{generation_, backend_peers_[i].incarnation, backend_peers_[i].mac, false};
+        stamp.peers[stamp.count] = peer; stamp.ipv4[stamp.count++] = remote_ipv4_[i];
+        if (!broadcast) outer = peer;
+    }
+    if (!broadcast && stamp.count != 1) return OutboundAdmission::invalid;
+    if (outbound_mode_ == LobbyUdpMode::bidirectional && (!receive_eligible_locked() ||
+        !stamp.core_generation || !stamp.routing_revision || !stamp.resource)) return OutboundAdmission::invalid;
+    switch (outbound_queue_->push(outer, bytes, size, now, stamp)) {
+    case OutboundLobbyQueue::Push::ok: return OutboundAdmission::ok;
+    case OutboundLobbyQueue::Push::full: return OutboundAdmission::full;
+    case OutboundLobbyQueue::Push::closed: return OutboundAdmission::closed;
+    case OutboundLobbyQueue::Push::too_large: return OutboundAdmission::too_large;
+    }
+    return OutboundAdmission::invalid;
+}
+bool Adapter::outbound_valid_locked(const OutboundStamp& s) const {
+    if (outbound_mode_ != LobbyUdpMode::bidirectional || !receive_eligible_locked() || !receive_acknowledged_ ||
+        !same_receive_token(s.lifetime, receive_token_locked()) || !s.core_generation || !s.routing_revision || !s.resource ||
+        s.core_generation != core_generation_ || s.routing_revision != routing_revision_ || s.resource != lobby_resource_ ||
+        s.count == 0 || s.count > s.peers.size()) return false;
+    for (std::size_t i = 0; i < s.count; ++i) {
+        if (s.peers[i].broadcast || !ticket_valid_locked(s.peers[i])) return false;
+        bool found = false;
+        for (std::size_t j = 0; j < backend_peer_count_; ++j)
+            if (backend_peers_[j].mac == s.peers[i].mac && remote_ipv4_[j] == s.ipv4[i]) found = true;
+        if (!found) return false;
+        for (std::size_t j = 0; j < i; ++j) if (s.peers[j].mac == s.peers[i].mac || s.ipv4[j] == s.ipv4[i]) return false;
+    }
+    return true;
+}
+bool Adapter::outbound_valid(const OutboundStamp& s) const {
+    std::lock_guard<std::mutex> lock(state_mutex_); return outbound_valid_locked(s);
+}
+bool Adapter::commit_send(SendPermit& p) {
+    std::lock_guard<std::mutex> lock(state_mutex_);
+    if (in_flight_ || !p.prepared_ || p.committed_ || p.consumed_ || !outbound_valid_locked(p.stamp_) ||
+        !ticket_valid_locked(p.peer_) || p.remote_.port != kLobbyPort || p.resource_ != p.stamp_.resource ||
+        p.operation_.handle.generation != p.stamp_.core_generation || p.size_ == 0 || p.size_ > kLobbyEntryBytes) return false;
+    bool found = false;
+    for (std::size_t i = 0; i < p.stamp_.count; ++i)
+        if (p.stamp_.peers[i].mac == p.peer_.mac && p.stamp_.peers[i].incarnation == p.peer_.incarnation &&
+            p.stamp_.ipv4[i] == p.remote_.ipv4) found = true;
+    if (!found) return false;
+    p.issuer_ = this; p.committed_ = true; in_flight_ = &p; return true;
+}
+void Adapter::settle_send(SendPermit& p) {
+    std::lock_guard<std::mutex> lock(state_mutex_);
+    if (in_flight_ == &p && p.issuer_ == this) { in_flight_ = nullptr; p.committed_ = false; }
+}
+
 int Adapter::send_udp(std::size_t) { std::lock_guard<std::mutex> l(state_mutex_); ++stats_.udp_dropped; return 0; }
 int Adapter::receive_udp() const { return 0; }
 int Adapter::tcp_open() { std::lock_guard<std::mutex> l(state_mutex_); ++stats_.tcp_unsupported; return kTcpOpenUnavailable; }
@@ -501,12 +568,18 @@ bool Adapter::publish_locked(const BackendResult& r) {
         peers[i].mac = r.remotes[i];
         for (std::size_t j = 0; j < backend_peer_count_; ++j)
             if (backend_peers_[j].mac == r.remotes[i]) peers[i].incarnation = backend_peers_[j].incarnation;
-        if (!peers[i].incarnation) peers[i].incarnation = ++next_incarnation_;
+        if (!peers[i].incarnation) {
+            if (next_incarnation_ == std::numeric_limits<std::uint32_t>::max()) return false;
+            peers[i].incarnation = ++next_incarnation_;
+        }
     }
-    bool changed = r.remote_count != backend_peer_count_;
+    bool changed = r.remote_count != backend_peer_count_ || core_generation_ != r.core_generation ||
+        routing_revision_ != r.routing_revision || lobby_resource_ != r.lobby_resource;
     for (std::size_t i = 0; i < r.remote_count; ++i)
         if (peers[i].mac != backend_peers_[i].mac || peers[i].incarnation != backend_peers_[i].incarnation) changed = true;
     if (changed) invalidate_receive_locked();
+    core_generation_ = r.core_generation; routing_revision_ = r.routing_revision;
+    lobby_resource_ = r.lobby_resource; remote_ipv4_ = r.remote_ipv4;
     backend_peers_ = peers; backend_peer_count_ = r.remote_count;
     roster_ = next; session_active_ = true; return true;
 }

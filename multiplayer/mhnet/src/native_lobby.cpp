@@ -8,7 +8,7 @@ namespace mhnet::native {
 OutboundLobbyQueue::OutboundLobbyQueue(std::size_t capacity) : slots_(capacity == 0 ? 1 : capacity) {}
 
 OutboundLobbyQueue::Push OutboundLobbyQueue::push(const PeerTicket& destination, const std::uint8_t* data,
-                                                  std::size_t size, std::uint64_t now_ms) noexcept {
+                                                  std::size_t size, std::uint64_t now_ms, const OutboundStamp& stamp) noexcept {
     if (size > kLobbyEntryBytes || (size != 0 && data == nullptr)) {
         std::lock_guard<std::mutex> l(mutex_); ++stats_.too_large; return Push::too_large;
     }
@@ -16,7 +16,7 @@ OutboundLobbyQueue::Push OutboundLobbyQueue::push(const PeerTicket& destination,
     if (closed_) { ++stats_.closed; return Push::closed; }
     if (count_ == slots_.size()) { ++stats_.full; return Push::full; }
     auto& e = slots_[(head_ + count_) % slots_.size()];
-    e.destination = destination; e.sequence = ++next_sequence_; e.enqueued_ms = now_ms; e.size = size;
+    e.stamp = stamp; e.destination = destination; e.sequence = ++next_sequence_; e.enqueued_ms = now_ms; e.size = size;
     if (size) std::memcpy(e.bytes.data(), data, size);       // Copy before the caller releases its buffer.
     ++count_; ++stats_.pushed; stats_.high_water = std::max(stats_.high_water, count_);
     return Push::ok;
@@ -26,7 +26,7 @@ bool OutboundLobbyQueue::pop(OutboundLobbyEntry& out) noexcept {
     std::lock_guard<std::mutex> l(mutex_);
     if (count_ == 0) return false;
     auto& e = slots_[head_];
-    out.destination = e.destination; out.sequence = e.sequence; out.enqueued_ms = e.enqueued_ms; out.size = e.size;
+    out.stamp = e.stamp; out.destination = e.destination; out.sequence = e.sequence; out.enqueued_ms = e.enqueued_ms; out.size = e.size;
     std::memcpy(out.bytes.data(), e.bytes.data(), e.size);
     head_ = (head_ + 1) % slots_.size(); --count_; ++stats_.popped;
     return true;
@@ -107,6 +107,28 @@ InboundLobbyStats InboundLobbyQueue::stats() const noexcept {
 int deliver_native_receive(InboundLobbyQueue& queue, Adapter& adapter, void* buffer, int max_length,
                            char* sender16, unsigned short* port, NativeReceiveStats& stats) noexcept {
     return adapter.deliver_receive(queue, buffer, max_length, sender16, port, stats);
+}
+
+// Transmission policy only. Codec and routing validation still run independently over the whole
+// datagram. Exact family/kind/body sizes prevent broadening eligibility via a supported key.
+bool outbound_lobby_eligible(const std::uint8_t* data, std::size_t size) noexcept {
+    if (!data || size <= 4 || size > kLobbyEntryBytes) return false;
+    std::size_t at = 4;
+    while (at < size) {
+        if (size - at < 30) return false;
+        const auto* h = data + at;
+        const auto key = (static_cast<unsigned>(h[2]) << 8U) | h[3];
+        const std::size_t body = (static_cast<unsigned>(h[4]) << 8U) | h[5];
+        if (body > size - at - 30 || h[1] != 0x10) return false;
+        bool eligible = h[0] == 2 && (((key == 0x6003 || key == 0x6004) && body == 0) ||
+            ((key == 0x6005 || key == 0x6201) && body == 208) || (key == 0x6101 && body == 188));
+        // Native message body: D descriptor(20), X length(2), LE32 nested type.
+        if (h[0] == 1 && key == 0x6402 && body == 58)
+            eligible = h[52] == 10 && h[53] == 0 && h[54] == 0 && h[55] == 0;
+        if (!eligible) return false;
+        at += 30 + body;
+    }
+    return at == size;
 }
 
 std::uint16_t native_lobby_key(const std::uint8_t* data, std::size_t size) noexcept {

@@ -63,10 +63,11 @@ Status PeerRegistry::create(const PeerConfig& local, std::unique_ptr<PeerRegistr
 
 Status PeerRegistry::begin_membership(MembershipGeneration& out) noexcept {
     if (membership_active_) return Status::invalid_state;
-    if (generation_ == std::numeric_limits<MembershipGeneration>::max()) {
+    if (generation_ == std::numeric_limits<MembershipGeneration>::max() ||
+        routing_revision_ == std::numeric_limits<std::uint64_t>::max()) {
         return Status::generation_exhausted;
     }
-    ++generation_;
+    ++generation_; ++routing_revision_;
     membership_active_ = true;
     out = generation_;
     return Status::ok;
@@ -79,10 +80,11 @@ Status PeerRegistry::check_membership(MembershipGeneration expected) const noexc
 
 Status PeerRegistry::invalidate(MembershipGeneration expected) noexcept {
     if (expected != generation_) return Status::stale_generation;
-    if (generation_ == std::numeric_limits<MembershipGeneration>::max()) {
+    if (generation_ == std::numeric_limits<MembershipGeneration>::max() ||
+        routing_revision_ == std::numeric_limits<std::uint64_t>::max()) {
         return Status::generation_exhausted;
     }
-    ++generation_;
+    ++generation_; ++routing_revision_;
     membership_active_ = false;
     active_.clear();
     retiring_.clear();
@@ -127,10 +129,11 @@ Status PeerRegistry::connect(MembershipGeneration expected, const PeerConfig& pe
             if (status != Status::ok) return status;
         }
     }
+    if (routing_revision_ == std::numeric_limits<std::uint64_t>::max()) return Status::generation_exhausted;
     if (active_.size() >= kMaxPeers - 1) return Status::capacity_reached;
     try {
         PeerEntry result{peer, alias, generation_, PeerMembership::active, false};
-        active_.push_back(std::move(result));
+        active_.push_back(std::move(result)); ++routing_revision_;
         return Status::ok;
     } catch (const std::bad_alloc&) {
         return Status::resource_exhausted;
@@ -146,10 +149,11 @@ Status PeerRegistry::remove(MembershipGeneration expected, const MacAddress& mac
                                  [&mac](const PeerEntry& entry) { return entry.peer.mac == mac; });
     if (it == active_.end()) return Status::not_found;
     if (retiring_.size() >= kMaxRetiringPeers) return Status::capacity_reached;
+    if (routing_revision_ == std::numeric_limits<std::uint64_t>::max()) return Status::generation_exhausted;
     // Both vectors reserve their full limits at creation; moves do not allocate.
     retiring_.push_back(std::move(*it));
     retiring_.back().membership = PeerMembership::retiring;
-    active_.erase(it);
+    active_.erase(it); ++routing_revision_;
     return Status::ok;
 }
 
@@ -161,7 +165,8 @@ Status PeerRegistry::release_retiring(MembershipGeneration expected, const MacAd
     const auto it = std::find_if(retiring_.begin(), retiring_.end(),
                                  [&mac](const PeerEntry& entry) { return entry.peer.mac == mac; });
     if (it == retiring_.end()) return Status::not_found;
-    retiring_.erase(it);
+    if (routing_revision_ == std::numeric_limits<std::uint64_t>::max()) return Status::generation_exhausted;
+    retiring_.erase(it); ++routing_revision_;
     return Status::ok;
 }
 
@@ -217,7 +222,7 @@ Status PeerRegistry::mac_for_unicast(MembershipGeneration expected, const Native
 Status PeerRegistry::snapshot(PeerSnapshot& out) const {
     try {
         PeerSnapshot result{};
-        result.generation = generation_;
+        result.generation = generation_; result.routing_revision = routing_revision_;
         result.membership_active = membership_active_;
         auto local = local_;
         local.generation = generation_;

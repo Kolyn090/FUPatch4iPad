@@ -27,8 +27,7 @@ struct HallMapping {
     RoomSelection room{};      // MHNet room for that group.
 };
 // Stage 4C.3 optional lobby UDP mode (`"lobby_udp"`). Absent = disabled = 4C.2 behaviour. These are
-// the architectural modes; which of them a build actually enables is decided by the runtime (4C.3B
-// enables dry_run only). An unknown value refuses the whole configuration (never a transmission).
+// the architectural modes; runtime diagnostics and queue setup gate experimental activation. An unknown value refuses the whole configuration (never a transmission).
 enum class LobbyUdpMode : std::uint8_t { disabled, dry_run, receive_only, bidirectional };
 const char* lobby_udp_mode_name(LobbyUdpMode mode) noexcept;
 

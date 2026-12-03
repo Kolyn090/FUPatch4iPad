@@ -2,7 +2,7 @@
 // Stage 4C.2.2 real PRO backend owner. Connects the native Adapter (4C.2.1) to the existing
 // ControlSocket/Session/PeerRegistry stack in Stage 4C.2.0 LAN mode. No new networking or
 // registry code: every byte on the wire and every membership decision comes from those
-// components. UDP, PdpBridge and gameplay transport stay inactive.
+// components. The explicit lobby mode gates UDP; gameplay transport stays inactive.
 //
 // Ownership (see STAGE4C2_2_BACKEND_OWNER.md):
 //  * BackendOwner is a single-threaded core. Only one thread may call step()/shutdown(); it owns
@@ -124,6 +124,7 @@ struct OwnerStats {
     // Stage 4C.3B lobby dry run (owner side).
     std::uint64_t lobby_dequeued{}, lobby_translated{}, lobby_rejected{}, lobby_stale_generation{};
     std::uint64_t lobby_stale_peer{}, lobby_not_joined{}, lobby_flushed{};
+    std::uint64_t lobby_mode_suppressed{}, lobby_eligibility_suppressed{}, lobby_routing_refused{}, lobby_submitted{}, lobby_expired{};
     // Stage 4C.3C receive-only (owner side). Identity: lobby_rx_bridge == lobby_rx_enqueued +
     // lobby_rx_no_peer + lobby_rx_udp_closed + lobby_rx_queue_full + lobby_rx_rejected, where
     // lobby_rx_bridge counts every receive_lobby call that returned a datagram-level outcome
@@ -210,6 +211,8 @@ private:
     OutboundLobbyQueue* lobby_outbound_; InboundLobbyQueue* lobby_inbound_; LobbyTap* lobby_tap_;
     LobbyUdpMode lobby_mode_; PdpSocketSyscalls* udp_calls_;
     void process_lobby() noexcept;
+    void service_sends() noexcept;
+    std::unique_ptr<SendPermit> send_permit_;
     ReceiveTransportAccounting receive_accounting() const noexcept;
     ReceiveTransportAccounting retired_receive_accounting_{};
     std::uint64_t session_barrier_raw_base_{}, session_barrier_staged_base_{}, session_lobby_base_{};
@@ -220,7 +223,7 @@ private:
     OwnerOptions options_;
     std::unique_ptr<ControlSocket> socket_;
     std::unique_ptr<PdpSocketIo> lobby_io_;        // Stage 4C.3C data plane (owner-owned).
-    std::unique_ptr<PdpBridge> lobby_bridge_;     // Receive-only bridge; transmit disabled.
+    std::unique_ptr<PdpBridge> lobby_bridge_;     // Receive-only or native-permit bridge.
     ReceiveContext receive_context_{};
     bool receive_context_present_{}, barrier_active_{};
     std::uint64_t barrier_started_{};

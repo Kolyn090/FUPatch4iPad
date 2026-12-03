@@ -415,12 +415,9 @@ ConfigStatus Bootstrap::load(NativeConfig& out) {
     std::lock_guard<std::mutex> lifecycle(runtime->lifecycle);
     if (runtime->shut_down.load()) { mhnet_probe::post("backend.init_refused", "permanently shut down"); return ConfigStatus::io_error; }
     if (runtime->before_owner_start) runtime->before_owner_start();
-    // Stage 4C.3B: this build implements dry_run only. receive_only and bidirectional are valid
-    // configuration values but are not authorized here: they run as disabled (no UDP at all).
+    // Stage 4C.3D: all named modes are implemented; experimental modes require diagnostics.
     {
-        // Stage 4C.3C: this build implements dry_run and receive_only. bidirectional is a valid
-        // configuration value but is not authorized here: it runs as disabled (no UDP at all).
-        LobbyUdpMode effective = (out.lobby_udp == LobbyUdpMode::dry_run || out.lobby_udp == LobbyUdpMode::receive_only)
+        LobbyUdpMode effective = (out.lobby_udp == LobbyUdpMode::dry_run || out.lobby_udp == LobbyUdpMode::receive_only || out.lobby_udp == LobbyUdpMode::bidirectional)
                                      ? out.lobby_udp : LobbyUdpMode::disabled;
         // Stage 4C.3B.3: experimental modes exist to produce evidence, so they require the
         // diagnostic log. Without it the request is downgraded through the existing disabled
@@ -528,6 +525,9 @@ struct Monitor {
     std::array<long long, 8> lobby_owner_state{};
     std::array<long long, 10> lobby_receive_state{};
     bool lobby_send_recorded{}, lobby_owner_recorded{}, lobby_receive_recorded{};
+    std::array<long long, 7> tx_policy_state{}; bool tx_policy_recorded{};
+    std::array<long long, 8> tx_io_state{}, tx_bridge_state{}, tx_outcome_state{}, tx_queue_state{};
+    bool tx_io_recorded{}, tx_bridge_recorded{}, tx_outcome_recorded{}, tx_queue_recorded{};
     std::array<unsigned long long, 12> barrier_state{}; bool barrier_recorded{};
 };
 // Compare exactly the emitted fields. This is change detection, not a transaction
@@ -640,6 +640,39 @@ void monitor() noexcept {
         if (lobby_changed(m.lobby_owner_state, m.lobby_owner_recorded, owner_fields)) {
             mhnet_probe::post("lobby.owner", owner_fields, 8);
         }
+    }
+    if (r->lobby_mode.load() == static_cast<int>(LobbyUdpMode::bidirectional)) {
+        const auto& account = v.receive_accounting;
+        const auto& io = account.io; const auto& bridge = account.bridge;
+        const auto q = r->lobby_out->stats();
+        const Field policy[] = {{"submitted", static_cast<long long>(s.lobby_submitted)},
+            {"mode", static_cast<long long>(s.lobby_mode_suppressed)}, {"eligibility", static_cast<long long>(s.lobby_eligibility_suppressed)},
+            {"routing_refused", static_cast<long long>(s.lobby_routing_refused)}, {"expired", static_cast<long long>(s.lobby_expired)},
+            {"generation", static_cast<long long>(account.native_generation)}, {"data_plane", v.udp_data_plane ? 1 : 0}};
+        if (lobby_changed(m.tx_policy_state,m.tx_policy_recorded,policy)) mhnet_probe::post("lobby.tx.policy",policy,7);
+        const Field calls[] = {{"generation", static_cast<long long>(account.native_generation)},
+            {"attempts", static_cast<long long>(io.send_attempts)}, {"success", static_cast<long long>(io.send_success)},
+            {"would_block", static_cast<long long>(io.send_would_block)}, {"eintr", static_cast<long long>(io.send_interrupted)},
+            {"destination_error", static_cast<long long>(io.send_destination_error)}, {"short", static_cast<long long>(io.send_short)},
+            {"terminal", static_cast<long long>(io.send_terminal)}};
+        if (lobby_changed(m.tx_io_state,m.tx_io_recorded,calls)) mhnet_probe::post("lobby.tx.io",calls,8);
+        const Field operations[] = {{"generation", static_cast<long long>(account.native_generation)},
+            {"parents", static_cast<long long>(bridge.native_parents)}, {"destinations", static_cast<long long>(bridge.native_destinations)},
+            {"pending", static_cast<long long>(bridge.pending)}, {"committed", static_cast<long long>(bridge.permits_committed)},
+            {"in_flight", static_cast<long long>(bridge.in_flight)}, {"success", static_cast<long long>(bridge.sends_completed)},
+            {"failed", static_cast<long long>(bridge.sends_failed)}};
+        if (lobby_changed(m.tx_bridge_state,m.tx_bridge_recorded,operations)) mhnet_probe::post("lobby.tx.operations",operations,8);
+        const Field outcomes[] = {{"generation", static_cast<long long>(account.native_generation)},
+            {"finalized", static_cast<long long>(bridge.sends_finalized)}, {"refused", static_cast<long long>(bridge.native_refused)},
+            {"expired", static_cast<long long>(bridge.native_expired)}, {"stale", static_cast<long long>(bridge.native_stale)},
+            {"flushed", static_cast<long long>(bridge.native_flushed)}, {"socket_refused", static_cast<long long>(io.send_refused)},
+            {"completions", static_cast<long long>(bridge.completions)}};
+        if (lobby_changed(m.tx_outcome_state,m.tx_outcome_recorded,outcomes)) mhnet_probe::post("lobby.tx.outcomes",outcomes,8);
+        const Field queue[] = {{"pushed", static_cast<long long>(q.pushed)}, {"popped", static_cast<long long>(q.popped)},
+            {"flushed", static_cast<long long>(q.flushed)}, {"depth", static_cast<long long>(q.depth)},
+            {"full", static_cast<long long>(q.full)}, {"closed", static_cast<long long>(q.closed)},
+            {"too_large", static_cast<long long>(q.too_large)}, {"high_water", static_cast<long long>(q.high_water)}};
+        if (lobby_changed(m.tx_queue_state,m.tx_queue_recorded,queue)) mhnet_probe::post("lobby.tx.queue",queue,8);
     }
     // Stage 4C.3C receive-only (values only; change-only). Owner reception and native delivery.
     if (lobby_receive_mode(r)) {
@@ -887,7 +920,7 @@ int h_UdpOpen(id self, SEL cmd) {
     COUNT(cUdpOpen);
     Adapter* a = mhnet_mode();
     if (!a) return o_UdpOpen(self, cmd);
-    if (Runtime* r = runtime(); r && r->lobby_in && r->lobby_mode.load() == static_cast<int>(LobbyUdpMode::receive_only)) {
+    if (Runtime* r = runtime(); r && r->lobby_in && (r->lobby_mode.load() == static_cast<int>(LobbyUdpMode::receive_only) || r->lobby_mode.load() == static_cast<int>(LobbyUdpMode::bidirectional))) {
         const int result = a->udp_open(); wake_owner(); return result;
     }
     return a->udp_open();
@@ -902,7 +935,7 @@ void h_UdpClose(id self, SEL cmd, int handle) {
     // zero the game's UDP state is logically closed: pending inbound entries are discarded at
     // once (mirroring the original's flush) so nothing queued before the close can deliver
     // after a reopen; the owner drops entries at enqueue while the count is zero.
-    if (Runtime* r = runtime(); r && r->lobby_in && r->lobby_mode.load() == static_cast<int>(LobbyUdpMode::receive_only)) {
+    if (Runtime* r = runtime(); r && r->lobby_in && (r->lobby_mode.load() == static_cast<int>(LobbyUdpMode::receive_only) || r->lobby_mode.load() == static_cast<int>(LobbyUdpMode::bidirectional))) {
         const auto closed = a->close_udp_transaction();
         r->lobby_rx_closed_flushed.fetch_add(closed.flushed);
         wake_owner();
@@ -938,36 +971,36 @@ int lobby_send(Runtime* r, Adapter* a, id data, id player) {
     const std::size_t size = length - 4;
     if (size == 0) { ++hs.malformed; return 1; }
     if (size > kLobbyEntryBytes) { ++hs.too_large; return 1; }
-    PeerTicket ticket{};
-    if (!player) {
-        if (!a->broadcast_ticket(ticket)) { ++hs.unmatched; return -1; }
-    } else {
+    MacAddress destination = kBroadcastMac;
+    if (player) {
         if (![player isKindOfClass:[NSString class]]) { ++hs.bad_destination; return 1; }
         const char* text = [static_cast<NSString*>(player) UTF8String];
         if (!text || ::strnlen(text, 17) != 12) { ++hs.bad_destination; return 1; }
-        NativePeerAlias alias{};
-        std::memcpy(alias.data(), text, 12);                           // 12 hex + 4 NUL.
-        if (!a->resolve_peer(alias, ticket)) { ++hs.bad_destination; return 1; }
+        NativePeerAlias alias{}; std::memcpy(alias.data(), text, 12);
+        if (decode_unicast(alias, destination) != Status::ok) { ++hs.bad_destination; return 1; }
     }
-    switch (r->lobby_out->push(ticket, bytes + 4, size, r->clock->now_ms())) {   // Copied here.
-    case OutboundLobbyQueue::Push::ok: ++hs.accepted; wake_owner(); return 0;
-    case OutboundLobbyQueue::Push::full: ++hs.full; return 1;
-    case OutboundLobbyQueue::Push::closed: ++hs.closed; return 1;
-    case OutboundLobbyQueue::Push::too_large: ++hs.too_large; return 1;
+    const auto admitted = a->admit_outbound(destination, bytes + 4, size, r->clock->now_ms());
+    switch (admitted) {
+    case OutboundAdmission::ok: ++hs.accepted; wake_owner(); return 0;
+    case OutboundAdmission::unmatched: ++hs.unmatched; return -1;
+    case OutboundAdmission::invalid: ++hs.bad_destination; return 1;
+    case OutboundAdmission::full: ++hs.full; return 1;
+    case OutboundAdmission::closed: ++hs.closed; return 1;
+    case OutboundAdmission::too_large: ++hs.too_large; return 1;
     }
     return 1;
 }
 
 // Stage 4C.3C: effective receive-only mode with an inbound queue.
 bool lobby_receive_mode(Runtime* r) noexcept {
-    return r && r->lobby_in && r->lobby_mode.load() == static_cast<int>(LobbyUdpMode::receive_only);
+    return r && r->lobby_in && (r->lobby_mode.load() == static_cast<int>(LobbyUdpMode::receive_only) || r->lobby_mode.load() == static_cast<int>(LobbyUdpMode::bidirectional));
 }
 
-// Dry-run outbound processing runs in both experimental modes: translated and counted, never
-// sent (§9.8: the native game's outbound traffic continues through the dry-run path).
+// All experimental modes admit through the same bounded queue. Only bidirectional can send.
 bool lobby_outbound_active(Runtime* r) noexcept {
     return r && r->lobby_out && (r->lobby_mode.load() == static_cast<int>(LobbyUdpMode::dry_run) ||
-                                 r->lobby_mode.load() == static_cast<int>(LobbyUdpMode::receive_only));
+                                 r->lobby_mode.load() == static_cast<int>(LobbyUdpMode::receive_only) ||
+                                 r->lobby_mode.load() == static_cast<int>(LobbyUdpMode::bidirectional));
 }
 
 int (*o_sendUDP)(id, SEL, id, id);                                      // i32@0:8@16@24
@@ -1377,7 +1410,7 @@ bool mhnet_native_test_reset_runtime(const MHNetNativeTestEnvironment& e) {
     r->environment.lobby_mode = e.lobby_mode;
     r->environment.udp_calls = e.udp_calls;
     r->lobby_mode.store(static_cast<int>(e.lobby_mode));
-    if (e.lobby_mode == LobbyUdpMode::dry_run || e.lobby_mode == LobbyUdpMode::receive_only) {
+    if (e.lobby_mode == LobbyUdpMode::dry_run || e.lobby_mode == LobbyUdpMode::receive_only || e.lobby_mode == LobbyUdpMode::bidirectional) {
         r->lobby_out.reset(new OutboundLobbyQueue(32));
         r->lobby_in.reset(new InboundLobbyQueue(64));
         r->environment.lobby_outbound = r->lobby_out.get();
