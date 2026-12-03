@@ -1,5 +1,17 @@
 # Stage 4C.3C.2 — Accepted Receive Fidelity Diagnostic
 
+## Final physical acceptance
+
+**PASS.** The [final independent physical acceptance](STAGE4C3C_PHYSICAL_ACCEPTANCE.md)
+closes the original receive-fidelity blocker. Another physical experiment is unnecessary for
+Stage 4C.3C. The natural 0x6101 observation validates full actual caller bytes, returned length,
+alias, port and original ticket/token/pop correlation, with consistent accounting and graceful
+settlement. Binary acquisition completed 90 ms after activation; the distinct sampled
+readiness-to-file-completion log interval is 71.172 ms. Non-blocking provenance, registry-mapping,
+wire-capture and representative-coverage limitations remain in the linked record.
+Stage 4C.3D is ready for separately authorized architecture planning. Bidirectional lobby
+transport remains unimplemented. Earlier pending-physical statements below are historical.
+
 ## Disposition and checkpoint
 
 **Diagnostic source acceptance: PASS.** The operator reports the independent M1 closure
@@ -11,8 +23,8 @@ implementation is preserved without further source or test changes on parent
 |---|---|
 | Receive-only offline implementation | Accepted at the parent checkpoint |
 | Fidelity diagnostic source, including M1 correction | Independently accepted |
-| Supplemental physical fidelity observation | Pending; separately authorized artifact preparation and execution required |
-| Final Stage 4C.3C physical acceptance | **BLOCKED** on that observation; not PASS |
+| Supplemental physical fidelity observation | Independently accepted; full default-mode checker PASS |
+| Final Stage 4C.3C physical acceptance | **PASS**; original blocker closed, no further physical run required |
 
 Earlier WIP, review-pending and loopback-blocker statements in linked historical records
 remain historical. This checkpoint authorizes no transmission, gameplay or Stage 4C.3D work.

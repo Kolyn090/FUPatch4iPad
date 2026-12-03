@@ -1,17 +1,14 @@
 # FUPatch4iPad / MHPatch — Project Handoff
 
-**Final offline acceptance (December 2, 2026):** Stage 4C.3C is accepted offline after
-independent review with zero Critical, High, Medium or Low findings. Operator-executed normal,
-ASan/UBSan and TSan UDP loopback fixtures all passed after configuring the temporary loopback
-alias. Earlier pending-review and environmental-blocker statements below are historical.
-**Physical receive-only acceptance remains pending.** No bidirectional UDP activation is implied.
-
-**Current fidelity diagnostic source checkpoint:** [Stage 4C.3C.2](../multiplayer/docs/STAGE4C3C2_RECEIVE_FIDELITY.md)
-(`4C.3C-fidelity-1`) independently accepted after M1 closure: Critical/High/Medium/Low **0**.
-The receive-only offline implementation remains accepted; diagnostic source acceptance is
-separate from the **pending supplemental physical fidelity observation** and **pending final
-Stage 4C.3C physical acceptance**. Earlier pending source-review notices are historical.
-Artifact preparation and physical execution require separate authorization.
+**Final physical acceptance (December 3, 2026): PASS.** The original December 2 run and
+supplemental receive-fidelity observation satisfy all mandatory Stage 4C.3C requirements.
+The original fidelity blocker is closed; another physical experiment is unnecessary.
+See the [canonical physical acceptance record](../multiplayer/docs/STAGE4C3C_PHYSICAL_ACCEPTANCE.md) for evidence hashes, exact checker
+result, accounting, settlement and non-blocking limitations. Receive-only offline functionality
+and diagnostic source remain independently accepted. Stage 4C.3D is ready for **separately
+authorized architecture planning**; bidirectional lobby transport remains unimplemented.
+Earlier pending-review, WIP and physical-blocker statements below preserve historical checkpoints
+and are superseded by this final disposition. No outbound activation is implied.
 
 
 ## Current Stage 4C.3C.1B checkpoint
