@@ -22,5 +22,5 @@ xcrun -sdk iphoneos clang++ \
   -framework Foundation -framework Network \
   -Wl,-dead_strip \
   -o "$out/$name" \
-  "${core[@]}" "$here/../probe/probe_log.cpp" "$here/local_network_probe.cpp" "$here/local_network_probe_apple.mm" "$here/mhnet_native.mm"
+  "${core[@]}" "$here/../probe/probe_log.cpp" "$here/local_network_probe.cpp" "$here/local_network_probe_apple.mm" "$here/mhnet_native.mm" "$here/hunter/hunter_runtime.mm"
 echo "$out/$name"

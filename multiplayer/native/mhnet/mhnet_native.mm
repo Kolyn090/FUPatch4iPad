@@ -36,6 +36,8 @@
 #include <string>
 
 #include "mhnet_native.h"
+#include "mhnet/hunter_diagnostic.hpp"
+#include "hunter/hunter_runtime.hpp"
 #include "local_network_probe.hpp"
 #include "local_network_probe_apple.h"
 #include "mhnet/native_owner.hpp"
@@ -550,6 +552,9 @@ ConfigStatus Bootstrap::load(NativeConfig& out) {
     }
     runtime->owner.store(thread.release(), std::memory_order_release);   // Process lifetime.
     mhnet_probe::post("backend.owner_started");
+    mhnet_hunter::configure(out.hunter_diagnostic && runtime->diagnostics_available &&
+        runtime->lobby_mode.load() == static_cast<int>(LobbyUdpMode::bidirectional),
+        (runtime->capture_directory + "Hunter").c_str());
     // Stage 4C.2.4B: operator opt-in for the local network diagnostic, decided once (file
     // presence). Stage 4C.3B.3: the probe's evidence is log-only, so it also requires
     // diagnostics; without them the marker is ignored.
@@ -926,6 +931,7 @@ int h_update(id self, SEL cmd) {
     Adapter* a = mhnet_mode();
     if (!a) return o_update(self, cmd);
     const int v = a->update();
+    if (Runtime* r = runtime()) mhnet_hunter::poll(r->clock->now_ms(), a->generation(), a->attempt_state() == AttemptState::matched);
     note_change(g_update, v, "update.result", cUpdate);
     monitor();
     if (Runtime* r = runtime()) if (r->probe) r->probe->poll();      // Probe timeout and cancel grace.
@@ -1429,6 +1435,7 @@ extern "C" MHNetNativeStatus mhnet_native_initialize(const char* documents) {
 extern "C" void mhnet_native_shutdown(void) {
     Runtime* r = runtime();
     if (!r) return;
+    mhnet_hunter::poll(r->clock->now_ms(), 0, false);
     OwnerThread* owner = nullptr;
     bool first = false;
     {

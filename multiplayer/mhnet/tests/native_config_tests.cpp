@@ -21,6 +21,11 @@ std::string with(const std::string& from, const std::string& to) {
 ConfigStatus parse(const std::string& text) { NativeConfig out; return parse_native_config(text, out); }
 
 void valid() {
+    NativeConfig hunter; CHECK(!hunter.hunter_diagnostic);
+    CHECK(parse_native_config(with("\"schema\": 1", "\"schema\": 1, \"hunter_diagnostic\": true"),hunter)==ConfigStatus::ok && hunter.hunter_diagnostic);
+    CHECK(parse_native_config(with("\"schema\": 1", "\"schema\": 1, \"hunter_diagnostic\": false"),hunter)==ConfigStatus::ok && !hunter.hunter_diagnostic);
+    for(const char* bad:{"1","null","\"true\"","[]","{}"}) CHECK(parse(with("\"schema\": 1",std::string("\"schema\": 1, \"hunter_diagnostic\": ")+bad))==ConfigStatus::wrong_type);
+    CHECK(parse(with("\"schema\": 1", "\"schema\": 1, \"hunter_diagnostic\": true, \"hunter_diagnostic\": false"))==ConfigStatus::duplicate_key);
     NativeConfig send; CHECK(!send.lobby_send_fidelity);
     CHECK(parse_native_config(with("\"schema\": 1", "\"schema\": 1, \"lobby_send_fidelity\": true"),send)==ConfigStatus::ok && send.lobby_send_fidelity);
     CHECK(parse(with("\"schema\": 1", "\"schema\": 1, \"lobby_send_fidelity\": 1"))==ConfigStatus::wrong_type);
