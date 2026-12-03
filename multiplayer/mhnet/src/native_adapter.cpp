@@ -159,6 +159,7 @@ void Adapter::clear_roster_locked() {
     invalidate_receive_locked();
     std::memset(&roster_, 0, sizeof(roster_));       // Alias and remotes cleared; count 0.
     session_active_ = false;
+    presence_ = {};
     backend_peers_ = {}; backend_peer_count_ = 0;    // Every incarnation ends with the session.
 }
 void Adapter::end_attempt_locked() {
@@ -268,9 +269,23 @@ void Adapter::get_match_players(MatchingInfo* out) {
     ++stats_.roster_reads; if (!session_active_) ++stats_.roster_reads_outside_session;
     std::memcpy(out, &roster_, sizeof(roster_));
 }
-void Adapter::delete_player(const char* name16) {
+void Adapter::delete_player(const char* name16, bool roster_timeout) {
     if (!name16) return;
     std::lock_guard<std::mutex> l(state_mutex_);
+    NativePeerAlias alias{}; std::memcpy(alias.data(),name16,alias.size());
+    for (auto& p:presence_) {
+        NativePeerAlias peer{};
+        if (!p.ticket.incarnation || encode_unicast(p.ticket.mac,peer)!=Status::ok || peer!=alias) continue;
+        if (roster_timeout && outbound_mode_==LobbyUdpMode::bidirectional && receive_eligible_locked() &&
+            receive_acknowledged_ && ticket_valid_locked(p.ticket) && same_receive_token(p.lifetime,receive_token_locked()) &&
+            p.credited && !p.departed && !p.retired && p.silent_ticks<kPresenceTimeoutTicks) {
+            p.watching=true; ++stats_.presence_retained; return;
+        }
+        p.pending=p.credited=p.watching=false; p.retired=true;
+    }
+    erase_player_locked(name16);
+}
+void Adapter::erase_player_locked(const char* name16) {
     // CONFIRMED original semantics (0x100455B3C): search remote entries 1..count-1 by 16-byte
     // memcmp, move later entries down, decrement count. Entry 0 is never removed.
     if (roster_.count < 2 || roster_.count > 4) return;
@@ -283,6 +298,7 @@ void Adapter::delete_player(const char* name16) {
 }
 void Adapter::delete_all_player_person() {
     std::lock_guard<std::mutex> l(state_mutex_);
+    for (auto& p:presence_) { p.pending=p.credited=p.watching=false; p.retired=true; }
     roster_.count = 1;   // CONFIRMED (0x100455C68): count = 1 unconditionally, entries kept.
 }
 
@@ -293,6 +309,9 @@ void Adapter::advance_udp_epoch_locked() {
     invalidate_receive_locked();
 }
 void Adapter::invalidate_receive_locked() {
+    // No credit crosses an activation barrier/UDP lifetime. Departure tombstones survive
+    // until the peer incarnation/session ends; old traffic cannot revive a departed peer.
+    for (auto& p:presence_) {p.pending=p.credited=p.watching=p.sequence_seen=false;p.silent_ticks=kPresenceTimeoutTicks;p.sequence=0;p.transaction=0;}
     if (fidelity_) fidelity_->abandon();
     receive_acknowledged_ = false;
     if (receive_revision_ == std::numeric_limits<std::uint64_t>::max()) receive_exhausted_ = true;
@@ -355,6 +374,7 @@ bool Adapter::receive_ready(const ReceiveContext& c) const {
 }
 InboundPush Adapter::admit_receive(const ReceiveContext& c, const PeerTicket& source, std::uint16_t port,
                                  bool critical, const std::uint8_t* bytes, std::size_t size, const LobbyReceiveEvidence* evidence, std::uint64_t now) {
+    const auto presence_now=clock_.now_ms(); // Clock stays outside Adapter state/queue locks.
     std::lock_guard<std::mutex> l(state_mutex_);
     ++receive_admission_.attempts;
     if (!receive_eligible_locked() || !receive_acknowledged_) {
@@ -389,6 +409,8 @@ InboundPush Adapter::admit_receive(const ReceiveContext& c, const PeerTicket& so
             fidelity_->input_copies.fetch_add(1); fidelity_->state.store(FidelityState::candidate, std::memory_order_release);
         }
     }
+    if (port==kLobbyPort && outbound_mode_==LobbyUdpMode::bidirectional)
+        presence_receive_locked(source,bytes,size,presence_now,result==InboundPush::ok || result==InboundPush::evicted_oldest_normal);
     if (result == InboundPush::ok || result == InboundPush::evicted_oldest_normal) ++receive_admission_.admitted;
     else if (result == InboundPush::dropped_full_critical) ++receive_admission_.full;
     else ++receive_admission_.invalid;
@@ -469,6 +491,108 @@ int Adapter::deliver_receive(InboundLobbyQueue& queue, void* buffer, int max_len
         ++stats.values_.delivered; return static_cast<int>(n);
     }
     return 0;
+}
+// The PSP has no native type-22 roster-list acknowledgment. Only already validated/admitted
+// status-2 participant minidata supplies compatibility liveness; keepalive/movement do not.
+void Adapter::presence_receive_locked(const PeerTicket& source,const std::uint8_t* bytes,
+                                     std::size_t size,std::uint64_t now,bool admitted) {
+    if (source.broadcast || !bytes || size<34 || size>kLobbyEntryBytes) return;
+    enum Kind { none, active, inactive, departure }; Kind kind=none;
+    const auto sequence=(static_cast<std::uint32_t>(bytes[0])<<24U)|(static_cast<std::uint32_t>(bytes[1])<<16U)|
+        (static_cast<std::uint32_t>(bytes[2])<<8U)|bytes[3];
+    std::uint16_t transaction=0; bool has_transaction=false, ambiguous=false;
+    for (std::size_t off=4;off<size;) {
+        if (size-off<30) return;
+        const auto* r=bytes+off;
+        const auto body=(static_cast<unsigned>(r[4])<<8U)|r[5];
+        if (body>size-off-30 || r[28]!=255 || r[29]!=255) return;
+        const auto key=(static_cast<unsigned>(r[2])<<8U)|r[3];
+        if (key==0x6205) {
+            if (r[0]!=2 || r[1]!=0x10 || body!=0) return;
+            kind=departure;
+        } else if (key==0x6101) {
+            if (r[0]!=2 || r[1]!=0x10 || body!=188 || r[26]!=5 || r[8]!=0 || r[9]!=0 ||
+                !std::equal(kBroadcastAlias.begin(),kBroadcastAlias.end(),r+10) || r[30]!=0 || r[31]!=186) return;
+            const auto next=static_cast<std::uint16_t>((static_cast<unsigned>(r[6])<<8U)|r[7]);
+            // Production PSP constructors emit one record. For a coalesced datagram, select
+            // its newest minidata transaction; an older trailing record cannot replace it.
+            const auto delta=static_cast<std::uint16_t>(next-transaction);
+            if(has_transaction && delta==0x8000U) ambiguous=true; // No credit, but departure must still win.
+            if(!has_transaction || (delta!=0 && delta<0x8000U)) {
+                transaction=next;has_transaction=true;
+                if (kind!=departure) kind=r[32+0xb9]==2?active:inactive;
+            }
+        }
+        off+=30+body;
+    }
+    if (kind==none || (!admitted && kind!=departure) || (ambiguous && kind!=departure)) return;
+    PresencePeer* p=nullptr;
+    for (auto& candidate:presence_) if (candidate.ticket.generation==source.generation &&
+        candidate.ticket.incarnation==source.incarnation && candidate.ticket.mac==source.mac) {p=&candidate;break;}
+    if (!p) for (auto& candidate:presence_) if (!candidate.ticket.incarnation || !ticket_valid_locked(candidate.ticket)) {
+        candidate={};candidate.ticket=source;p=&candidate;break;
+    }
+    if (!p) return;
+    if (kind==departure) {p->departed=true;p->pending=false;return;}
+    if (p->departed || p->retired) return;
+    // These are independently generated PSP counters, not payload hashes or a required stride.
+    // Serial half-range ordering supports natural 16/32-bit wrap and rejects old/equal values.
+    // Ineligibility affects liveness ONLY: the queue/delivery result is already fixed.
+    if(p->sequence_seen) {
+        const auto step=static_cast<std::uint32_t>(sequence-p->sequence);
+        const auto tx_step=static_cast<std::uint16_t>(transaction-p->transaction);
+        if(step==0 || step>=0x80000000U || tx_step==0 || tx_step>=0x8000U) return;
+    }
+    p->sequence_seen=true;p->sequence=sequence;p->transaction=transaction;
+    p->lifetime=receive_token_locked();
+    if (kind==inactive) {p->pending=false;return;}
+    p->received_ms=now;p->pending=true;
+}
+void Adapter::presence_tick(const PresenceTick& game) {
+    const auto now=clock_.now_ms();
+    std::lock_guard<std::mutex> l(state_mutex_);
+    if (outbound_mode_!=LobbyUdpMode::bidirectional || !receive_eligible_locked() || !receive_acknowledged_) return;
+    if (!game.valid || game.count>game.peers.size()) {
+        for(auto& p:presence_) {
+            p.pending=p.credited=false;
+            // The original 601-update deletion was already positively attributed before
+            // watching became true. Restore that deferred decision on observation loss;
+            // never invent eligibility for an unreadable game update or wait another cycle.
+            if(!p.watching || p.retired || !ticket_valid_locked(p.ticket) ||
+                !same_receive_token(p.lifetime,receive_token_locked())) continue;
+            NativePeerAlias alias{};
+            if(encode_unicast(p.ticket.mac,alias)!=Status::ok) continue;
+            bool present=false;
+            if(roster_.count>=2 && roster_.count<=4)
+                for(std::uint32_t i=1;i<roster_.count;++i)
+                    if(std::memcmp(roster_.persons[i].name,alias.data(),alias.size())==0) present=true;
+            if(!present) continue;
+            erase_player_locked(reinterpret_cast<const char*>(alias.data()));
+            p.watching=false;p.retired=true;++stats_.presence_expired;
+        }
+        return;
+    }
+    for (auto& p:presence_) {
+        NativePeerAlias alias{};
+        if (encode_unicast(p.ticket.mac,alias)!=Status::ok ||
+            std::find(game.peers.begin(),game.peers.begin()+static_cast<std::ptrdiff_t>(game.count),alias)==game.peers.begin()+static_cast<std::ptrdiff_t>(game.count)) continue;
+        if (!p.ticket.incarnation || !ticket_valid_locked(p.ticket) ||
+            !same_receive_token(p.lifetime,receive_token_locked()) || p.retired) continue;
+        if (p.pending) {
+            p.pending=false;
+            if (!p.departed && now>=p.received_ms && now-p.received_ms<=kPresenceCreditMaxAgeMs) {
+                p.credited=true;p.silent_ticks=0;++stats_.presence_refreshes;continue;
+            }
+        }
+        if (p.silent_ticks<kPresenceTimeoutTicks) ++p.silent_ticks;
+        // The watchdog starts only after a positively attributed original timeout was retained.
+        // It preserves the original 601-update silence budget even between original timer checks.
+        if (p.watching && p.silent_ticks>=kPresenceTimeoutTicks) {
+            NativePeerAlias alias{};
+            if (encode_unicast(p.ticket.mac,alias)==Status::ok) erase_player_locked(reinterpret_cast<const char*>(alias.data()));
+            p.watching=p.credited=false;p.retired=true;++stats_.presence_expired;
+        }
+    }
 }
 void Adapter::configure_outbound(OutboundLobbyQueue& queue, LobbyUdpMode effective) {
     std::lock_guard<std::mutex> lock(state_mutex_);

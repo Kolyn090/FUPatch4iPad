@@ -18,6 +18,8 @@
 // sockets live on the owner's worker thread. Built with -fno-objc-arc.
 #import <Foundation/Foundation.h>
 #include <objc/runtime.h>
+#include <mach-o/dyld.h>
+#include <mach/mach.h>
 #include <os/log.h>
 #include <stdlib.h>
 #include <unistd.h>
@@ -577,6 +579,44 @@ void wake_owner() noexcept {
     if (OwnerThread* o = r->owner.load(std::memory_order_acquire)) o->wake();
 }
 
+// Both facades restore their incoming LR and tail-branch to objc_msgSend in the exact
+// target. Inspect only immutable dyld metadata; never walk the stack or infer a caller by name.
+bool presence_caller(const void* address, PresenceCall call) noexcept {
+    struct Target {std::uintptr_t base{};std::array<std::uint8_t,16> uuid{};};
+    static const Target target=[] {
+        Target t{};const auto* h=_dyld_get_image_header(0);
+        if (!h || h->magic!=MH_MAGIC_64 || h->cputype!=CPU_TYPE_ARM64) return t;
+        const auto* mh=reinterpret_cast<const mach_header_64*>(h);
+        if (mh->sizeofcmds>65536 || mh->ncmds>256) return t;
+        const auto* p=reinterpret_cast<const std::uint8_t*>(mh+1);const auto* end=p+mh->sizeofcmds;
+        for (unsigned i=0;i<mh->ncmds;++i) {
+            if (end-p<8) return Target{};
+            const auto* c=reinterpret_cast<const load_command*>(p);
+            if (c->cmdsize<8 || c->cmdsize>static_cast<std::size_t>(end-p)) return Target{};
+            if (c->cmd==LC_UUID && c->cmdsize==sizeof(uuid_command)) {
+                const auto* u=reinterpret_cast<const uuid_command*>(p);std::copy_n(u->uuid,16,t.uuid.begin());
+                t.base=reinterpret_cast<std::uintptr_t>(h);
+            }
+            p+=c->cmdsize;
+        }
+        return t;
+    }();
+    return native_presence_callsite(target.uuid,target.base,reinterpret_cast<std::uintptr_t>(address),call);
+}
+
+PresenceTick game_presence_tick() noexcept {
+    struct Memory final:HunterMemory {
+        bool read(std::uint64_t a,void* out,std::size_t n) noexcept override {
+            if(a<4096||a>UINT64_MAX-n||n>16)return false;
+            vm_size_t size=0;
+            return vm_read_overwrite(mach_task_self(),static_cast<vm_address_t>(a),static_cast<vm_size_t>(n),
+                reinterpret_cast<vm_address_t>(out),&size)==KERN_SUCCESS&&size==n;
+        }
+    } memory;
+    const auto base=reinterpret_cast<std::uintptr_t>(_dyld_get_image_header(0));
+    return base>=0x100000000ULL?native_presence_tick(memory,base-0x100000000ULL):PresenceTick{};
+}
+
 // ------------------------------------------------------------------------------- diagnostics
 constexpr int kUnset = 0x7fffffff;
 struct StateTrack { std::atomic<int> recorded{kUnset}; std::atomic<bool> gap{false}; };
@@ -607,6 +647,7 @@ struct Monitor {
     long long refused_blocked = -1, refused_busy = -1, refused_create = -1, refused_start = -1;
     unsigned long long start_records = 0;
     long long graceful = -1, forced = -1, closes = -1, uncertain_closes = -1, terminal = -1, lost = -1, unknown = -1;
+    std::array<long long,3> presence_state{};bool presence_recorded{};
     std::array<long long, 9> lobby_send_state{};
     std::array<long long, 8> lobby_owner_state{};
     std::array<long long, 10> lobby_receive_state{};
@@ -645,6 +686,11 @@ void monitor() noexcept {
         mhnet_probe::post("adapter", f, 6);
         m.attempt = attempt; m.gen = gen; m.roster = roster; m.matching = matching; m.outstanding = outstanding;
     }
+    const auto ps=a.stats();
+    const Field presence[]={{"refreshes",static_cast<long long>(ps.presence_refreshes)},
+        {"retained",static_cast<long long>(ps.presence_retained)}, {"expired",static_cast<long long>(ps.presence_expired)}};
+    if ((r->lobby_mode.load()==static_cast<int>(LobbyUdpMode::bidirectional) || ps.presence_refreshes || ps.presence_retained || ps.presence_expired) &&
+        lobby_changed(m.presence_state,m.presence_recorded,presence)) mhnet_probe::post("lobby.presence",presence,3);
     OwnerThread* o = r->owner.load(std::memory_order_acquire);
     if (!o) return;
     const OwnerView v = o->view();
@@ -931,6 +977,8 @@ int h_update(id self, SEL cmd) {
     Adapter* a = mhnet_mode();
     if (!a) return o_update(self, cmd);
     const int v = a->update();
+    if (Runtime* r=runtime(); r && r->lobby_mode.load()==static_cast<int>(LobbyUdpMode::bidirectional) &&
+        presence_caller(__builtin_extract_return_addr(__builtin_return_address(0)),PresenceCall::update)) a->presence_tick(game_presence_tick());
     if (Runtime* r = runtime()) mhnet_hunter::poll(r->clock->now_ms(), a->generation(), a->attempt_state() == AttemptState::matched);
     note_change(g_update, v, "update.result", cUpdate);
     monitor();
@@ -981,7 +1029,12 @@ void h_didFail(id self, SEL cmd, id match, id error) {
 void (*o_deletePlayer)(id, SEL, const char*);                           // v24@0:8r*16
 void h_deletePlayer(id self, SEL cmd, const char* name) {
     COUNT(cDeletePlayer);
-    if (Adapter* a = mhnet_mode()) a->delete_player(name); else o_deletePlayer(self, cmd, name);
+    if (Adapter* a = mhnet_mode()) {
+        Runtime* r=runtime();
+        const bool timeout=r && r->lobby_mode.load()==static_cast<int>(LobbyUdpMode::bidirectional) &&
+            presence_caller(__builtin_extract_return_addr(__builtin_return_address(0)),PresenceCall::timeout);
+        a->delete_player(name,timeout);
+    } else o_deletePlayer(self, cmd, name);
 }
 
 void (*o_deleteAllPlayerPerson)(id, SEL);                               // v16@0:8

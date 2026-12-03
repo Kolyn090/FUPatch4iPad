@@ -26,6 +26,7 @@
 //    terminal result. The ledger itself may issue join{B} before closed{A} arrives.
 #include "mhnet/native_config.hpp"
 #include "mhnet/identity.hpp"
+#include "mhnet/native_presence.hpp"
 #include "mhnet/transport_types.hpp"
 #include <array>
 #include <atomic>
@@ -89,6 +90,7 @@ public:
 };
 
 struct AdapterStats {
+    std::uint64_t presence_refreshes{}, presence_retained{}, presence_expired{};
     std::uint64_t joins_issued{}, leaves_issued{}, joins_withdrawn{}, retirements{}, ledger_full{};
     std::uint64_t results_accepted{}, results_stale{}, results_rejected{}, config_loads{};
     std::uint64_t attempts{}, refusals{}, deadline_failures{}, udp_dropped{}, tcp_unsupported{};
@@ -202,7 +204,10 @@ public:
     void disconnect();                   // Only reached from the original state machine: inert.
     void set_force_disconnect_flg(bool value);
     void get_match_players(MatchingInfo* out);
-    void delete_player(const char* name16);
+    // Only the verified original game-roster timeout caller may request compatibility handling.
+    // All other removal callers retain the original unconditional semantics.
+    void delete_player(const char* name16, bool roster_timeout = false);
+    void presence_tick(const PresenceTick& game); // Once per original LobbyNet update, not per arbitrary selector call.
     void delete_all_player_person();
     bool matching_flg() const;
     int udp_open();
@@ -292,6 +297,15 @@ private:
     void invalidate_receive_locked();
     void fidelity_activate_locked(const ReceiveContext&, std::uint64_t now);
     void advance_udp_epoch_locked();
+    void erase_player_locked(const char* name16);
+    void presence_receive_locked(const PeerTicket&, const std::uint8_t*, std::size_t, std::uint64_t, bool);
+    struct PresencePeer {
+        PeerTicket ticket{}; ReceiveToken lifetime{}; std::uint64_t received_ms{};
+        std::uint32_t sequence{}; std::uint16_t transaction{}; bool sequence_seen{};
+        unsigned silent_ticks{kPresenceTimeoutTicks};
+        bool pending{}, credited{}, watching{}, departed{}, retired{};
+    };
+    std::array<PresencePeer,kMaxPeers-1> presence_{};
 
     ConfigSource& config_source_; Clock& clock_;
     // Single-flight initialization.
