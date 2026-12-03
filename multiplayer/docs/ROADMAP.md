@@ -387,3 +387,19 @@ Each step is separately authorized.
 **1A focused follow-up:** synchronization was accepted in principle; the post-activation transport-failure correction is implemented and awaiting independent re-review. Terminal pump failures now revoke/flush and settle; unconsumed API failures are not datagrams. L1 diagnostic change-signature, statistics snapshots and closed-receive cardinality remain deferred to 1B. See [M1 and L1 record](STAGE4C3C1A_UDP_LIFETIME_SYNC.md#post-activation-transport-failure-m1).
 
 **M1 ordering follow-up:** the native-only pump now separates terminal recv detection from cleanup. Adapter readiness revocation/queue flush is the failure linearization point, before failed-endpoint invalidation or close. Concurrent receiving-thread regressions check the failed descriptor itself for both ports and uncertain cleanup. Legacy Stage 4B pump behavior is unchanged. Awaiting focused re-review; see [precise ordering](STAGE4C3C1A_UDP_LIFETIME_SYNC.md#m1-failure-ordering-correction). L1 and the specified 1B items remain deferred.
+
+
+### Gathering hall physical checkpoint — presence-correction-2
+
+Operator confirms mutual rendered/sustained hunters, movement/animation in both directions,
+normal departures/rejoin and native Wi-Fi-loss removal on PSP; eight retained logs no longer
+block logging. Offline captures corroborate1514/188 native packets received by PPSSPP in two
+separate windows; canonical outgoing fidelity checker PASS. Native presence refresh/retention
+and expiry records are reconciled. Missing hunter JSONL/earlier native log and incomplete capture
+windows limit attribution; unexpected PSP disconnect on native remains untested.
+False native departure history remains OPEN: separate Cockpit producer10022AAA4 precedes
+internal removal, but its relationship to the reported retained-timeout message is unproven;
+no speculative suppression was implemented. Preserve this functional hall baseline. Quest work
+next targets one proven posting/joining exchange, then transition/session and native20001 PDP/PTP
+integration; gameplay remains restricted. Full findings and actionable proposal:
+[Stage4C.3D](STAGE4C3D_BIDIRECTIONAL_LOBBY_UDP.md#presence-correction-2-physical-gathering-hall-checkpoint-december-3-2026).
