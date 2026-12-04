@@ -1012,6 +1012,12 @@ OPEN until the bounded observation correlates actual producer/kind/identity/rete
 with the displayed false message and a subsequent legitimate departure.
 
 
+### Stage4D.0 shared protocol decision
+
+Retain MHNet; reuse shared header/D/B/X/body-grammar translation with explicit schema exceptions,
+not universal opaque forwarding. Next Stage4D.1 targets one quest-post/join workflow; native
+20001 and real native PTP remain later required integration, not already working transport.
 Latest notification experiment is operator-reported **inconclusive**, with no false notification
 reproduced despite repeated timeout retention. Notification defect stays OPEN/low priority;
 retain the optional uncommitted observer and proceed toward quest posting. Gifting stays deferred.
+See [shared protocol assessment](STAGE4D0_SHARED_PROTOCOL.md) for evidence and concrete next steps.
