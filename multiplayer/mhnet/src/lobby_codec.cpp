@@ -359,7 +359,8 @@ bool finite_f32(const std::uint8_t* bytes) noexcept {
 }
 
 // Shared 0x6101/participant minidata conversion; source points at the BE16 length.
-Status convert_minidata(const LobbyContext& context, const std::uint8_t* source, std::uint8_t* target) noexcept {
+Status convert_minidata(const PeerRegistry& registry, const LobbyContext& context,
+                        const std::uint8_t* source, std::uint8_t* target) noexcept {
     const bool psp = from_psp(context);
     const std::size_t source_size = psp ? kPspMinidata : kNativeMinidata;
     const std::size_t target_size = psp ? kNativeMinidata : kPspMinidata;
@@ -367,15 +368,26 @@ Status convert_minidata(const LobbyContext& context, const std::uint8_t* source,
     const auto* in = source + 2;
     auto* out = target + 2;
     const std::size_t flag = psp ? kPspFlag : kNativeFlag, status = psp ? kPspStatus : kNativeStatus;
-    // Gap between unwritten caller bytes and lobby-owned bytes must be zero; PSP seat excepted.
+    // LobbyNet's room byte and room-owner identity are ABI fields, not padding.
+    // PSP setters 0889D008/0889D318; native 10022D254/10022D0CC.
+    const std::size_t room_byte = psp ? 0x93 : 0xA3, room_id = psp ? 0x98 : 0xA8;
+    const std::size_t room_width = psp ? 6 : 16;
     for (std::size_t i = kMinidataCallerEnd; i < flag; ++i) {
-        if (psp && i == kPspSeat) continue;
+        if ((psp && i == kPspSeat) || i == room_byte || (i >= room_id && i < room_id + room_width)) continue;
         if (in[i] != 0) return Status::malformed_record;
     }
     if (in[status] > kMaxLobbyStatus) return Status::malformed_record;
     put_be16(target, target_size);
     std::fill(out, out + target_size, std::uint8_t{0}); // Includes 0x79..0x7B and PSP seat = 0 (no claim).
     std::copy_n(in, kMinidataGame, out);                 // Game fields incl. the 64-bit save ID at 0x71.
+    out[psp ? 0xA3 : 0x93] = in[room_byte];
+    // An unset room is all zero. A set room must reference a current unicast member;
+    // never treat this nested reference as a routing destination or a presence source.
+    if (std::any_of(in + room_id, in + room_id + room_width, [](std::uint8_t b) { return b != 0; })) {
+        if (is_broadcast_destination(context, in + room_id)) return Status::malformed_record;
+        const auto mapped = map_header_identity(registry, context, in + room_id, out + (psp ? 0xA8 : 0x98));
+        if (mapped != Status::ok) return mapped;
+    }
     out[psp ? kNativeFlag : kPspFlag] = in[flag];
     out[psp ? kNativeStatus : kPspStatus] = in[status];
     return Status::ok;
@@ -410,7 +422,7 @@ LobbyResult convert_quest_record(const PeerRegistry& registry, const LobbyContex
         auto st = check_descriptor(context, in + 2);
         if (st != Status::ok) return st;
         copy(20);
-        st = convert_minidata(context, in, target);
+        st = convert_minidata(registry, context, in, target);
         if (st != Status::ok) return st;
         in += 2 + (psp ? kPspMinidata : kNativeMinidata);
         target += 2 + (psp ? kNativeMinidata : kPspMinidata); return Status::ok;
@@ -484,7 +496,7 @@ LobbyResult convert_hall_record(const PeerRegistry& registry, const LobbyContext
     const auto* in = input.data + sh;
     auto* body = result.data() + th;
     if (hall.body == HallBody::minidata) {
-        status = convert_minidata(context, in, body);
+        status = convert_minidata(registry, context, in, body);
         if (status != Status::ok) return error(status, sh);
         out = std::move(result);
         return {Status::ok, info.source_size, 1};
@@ -498,7 +510,7 @@ LobbyResult convert_hall_record(const PeerRegistry& registry, const LobbyContext
     body += 2 + kDescriptorBytes;
     const std::size_t read_at = sh + 2 + kDescriptorBytes;
     if (hall.body == HallBody::participant) {
-        status = convert_minidata(context, in, body);
+        status = convert_minidata(registry, context, in, body);
         if (status != Status::ok) return error(status, read_at);
         out = std::move(result);
         return {Status::ok, info.source_size, 1};

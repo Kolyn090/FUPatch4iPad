@@ -58,7 +58,7 @@ void ordinary_departure(){
  F retired;retired.credit();retired.remove();CHECK(retired.adapter.deliver(retired.result(ResultKind::roster,{}))==Status::ok);retired.pulse();CHECK(retired.adapter.roster_count()==1);
 }
 void admission_and_freshness(){
- for(unsigned status:{0U,1U,3U,4U,5U}){F f;CHECK(f.send(packet(0x6101,status))==InboundPush::ok);f.tick();f.remove();CHECK(f.adapter.roster_count()==1);}
+ for(unsigned status:{0U,1U,4U,5U}){F f;CHECK(f.send(packet(0x6101,status))==InboundPush::ok);f.tick();f.remove();CHECK(f.adapter.roster_count()==1);}
  for(unsigned key:{0x6003U,0x6005U,0x6201U,0x6402U}){F f;CHECK(f.send(packet(key))==InboundPush::ok);f.tick();f.remove();CHECK(f.adapter.roster_count()==1);}
  for(auto mode:{LobbyUdpMode::disabled,LobbyUdpMode::dry_run,LobbyUdpMode::receive_only}){F f;f.adapter.configure_outbound(f.out,mode);f.credit();f.remove();CHECK(f.adapter.roster_count()==1);}
  for(unsigned age:{1000U,1001U}){F f;CHECK(f.send(packet())==InboundPush::ok);f.clock.value+=age;f.pulse();f.remove();CHECK(f.adapter.roster_count()==(age==1000?2U:1U));}
@@ -196,6 +196,28 @@ void diagnostic_observation(){
  std::thread observer([&]{while(!go.load())std::this_thread::yield();for(unsigned i=0;i<200;++i){HunterRecord v{};v.identity=identity;concurrent.adapter.observe_presence(v);}});
  go=true;CHECK(concurrent.adapter.deliver(concurrent.result(ResultKind::roster,{}))==Status::ok);observer.join();
 }
-void suite(){active_silent();ordinary_departure();admission_and_freshness();identities_reconnection();lifetimes_teardown();callsites();paused_and_failed_observation();replay_progress_and_wrap();outstanding_expiry();concurrency();}
+void quest_presence(){
+ F f;f.credit();f.remove();
+ // Post / participate, then cancel to ordinary hall. Each announcement still
+ // needs independent sequence AND transaction progress, within the same lifetime.
+ for(unsigned phase=0;phase<3;++phase){const auto status=phase<2?3U:2U;
+  for(unsigned i=0;i<650;++i){if(i%8==0){auto p=f.progress();p[36+0xb9]=static_cast<std::uint8_t>(status);p[36+0xb8]=phase==0?1:0;
+    CHECK(f.send(p)==InboundPush::ok);}f.tick();CHECK(f.adapter.roster_count()==2);}
+  f.remove();CHECK(f.adapter.roster_count()==2);
+ }
+ for(unsigned departure=0;departure<3;++departure){F gone;CHECK(gone.send(packet(0x6101,3))==InboundPush::ok);gone.tick();gone.remove();CHECK(gone.adapter.roster_count()==2);
+  if(departure==0){CHECK(gone.send(packet(0x6205))==InboundPush::ok);gone.remove();}
+  if(departure==1){CHECK(gone.adapter.deliver(gone.result(ResultKind::roster,{}))==Status::ok);}
+  if(departure==2){for(unsigned i=0;i<601;++i)gone.tick();}
+  CHECK(gone.adapter.roster_count()==1);
+ }
+ F replay;auto room=packet(0x6101,3,100,10);CHECK(replay.send(room)==InboundPush::ok);replay.tick();replay.remove();
+ for(unsigned i=0;i<601;++i){CHECK(replay.send(room)==InboundPush::ok);CHECK(replay.send(packet(0x6101,2,99,9))==InboundPush::ok);replay.tick();}
+ CHECK(replay.adapter.roster_count()==1&&replay.adapter.stats().presence_refreshes==1);
+ F stale;const auto old=stale.context;stale.adapter.udp_close();stale.adapter.udp_open();stale.activate();
+ CHECK(stale.adapter.admit_receive(old,old.peers[0],kLobbyPort,false,room.data(),room.size())==InboundPush::udp_closed_epoch);
+ stale.tick();stale.remove();CHECK(stale.adapter.roster_count()==1);
+}
+void suite(){active_silent();ordinary_departure();admission_and_freshness();identities_reconnection();lifetimes_teardown();callsites();paused_and_failed_observation();replay_progress_and_wrap();outstanding_expiry();concurrency();quest_presence();}
 }
 int main(int argc,char** argv){return test::run("native_presence",argc==2&&std::strcmp(argv[1],"--diagnostic")==0?diagnostic_observation:suite);}

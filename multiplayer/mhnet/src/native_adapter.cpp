@@ -493,7 +493,7 @@ int Adapter::deliver_receive(InboundLobbyQueue& queue, void* buffer, int max_len
     return 0;
 }
 // The PSP has no native type-22 roster-list acknowledgment. Only already validated/admitted
-// status-2 participant minidata supplies compatibility liveness; keepalive/movement do not.
+// hall (2) / quest-room (3) minidata supplies compatibility liveness; keepalive/movement do not.
 void Adapter::presence_receive_locked(const PeerTicket& source,const std::uint8_t* bytes,
                                      std::size_t size,std::uint64_t now,bool admitted) {
     if (source.broadcast || !bytes || size<34 || size>kLobbyEntryBytes) return;
@@ -520,7 +520,8 @@ void Adapter::presence_receive_locked(const PeerTicket& source,const std::uint8_
             if(has_transaction && delta==0x8000U) ambiguous=true; // No credit, but departure must still win.
             if(!has_transaction || (delta!=0 && delta<0x8000U)) {
                 transaction=next;has_transaction=true;
-                if (kind!=departure) kind=r[32+0xb9]==2?active:inactive;
+                const auto status=r[32+0xb9];
+                if (kind!=departure) kind=(status==2 || status==3)?active:inactive;
             }
         }
         off+=30+body;

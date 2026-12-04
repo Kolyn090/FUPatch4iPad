@@ -1312,7 +1312,7 @@ static void test_quest_workflow(GameCenterSupport* g) {
         { std::lock_guard<std::mutex> lock(udp.m); CHECK(udp.sent[0]==expected); }
         // PSP join reaches native intact after structural conversion.
         std::vector<std::uint8_t> pbody{0x12,0x34,0,0}, nbody=pbody;
-        const auto pp=quest_test_participant(true), np=quest_test_participant(false);
+        auto pp=quest_test_participant(true), np=quest_test_participant(false);
         pbody.insert(pbody.end(),pp.begin(),pp.end()); nbody.insert(nbody.end(),np.begin(),np.end());
         udp.inject(10000,remote().ipv4,10000,quest_test_wire(true,0x6603,1,local,pbody));
         CHECK(wait_for([&] { return owner->stats().lobby_rx_enqueued==1; }));
@@ -1320,6 +1320,12 @@ static void test_quest_workflow(GameCenterSupport* g) {
         const auto joined=quest_test_wire(false,0x6603,1,local,nbody);
         CHECK([g receiveUDP:buffer.data() maxLength:1024 sender:sender recvPort:&port]==static_cast<int>(joined.size()));
         CHECK(port==10000 && std::memcmp(buffer.data(),joined.data(),joined.size())==0);
+        // The accepted room roster carries status-3 participants and a nested owner.
+        pp[22+0x9f]=np[22+0xb9]=3;
+        pp[22+0x93]=np[22+0xa3]=4;
+        std::copy(local.begin(),local.end(),pp.begin()+22+0x98);
+        NativePeerAlias room_owner{}; CHECK(encode_unicast(local,room_owner)==Status::ok);
+        std::copy(room_owner.begin(),room_owner.end(),np.begin()+22+0xa8);
         // Native acknowledges, supplies the game-owned member order, then cancels posting.
         const auto result=quest_test_wire(false,0x6603,2,remote().mac,{});
         CHECK([g sendUDP:envelope(result) playerID:@"024d48000002"]==0);
@@ -1346,6 +1352,28 @@ static void test_quest_workflow(GameCenterSupport* g) {
           CHECK(udp.sent[2]==quest_test_wire(true,0x6605,2,remote().mac,pb));
           CHECK(udp.sent[3]==quest_test_wire(true,0x6605,2,remote().mac,one_psp));
           CHECK(udp.sent[4]==quest_test_wire(true,0x6507,0x10,kBroadcastMac,quest_test_identity(true,local))); }
+        const auto quest_refreshes=adapter->stats().presence_refreshes;
+        for(unsigned phase=0;phase<3;++phase) {
+            const auto announcement=[&](bool psp) {
+                const auto& participant=psp?pp:np;
+                std::vector<std::uint8_t> body(participant.begin()+20,participant.end());
+                body[2+(psp?0x9f:0xb9)]=phase==2?2:3;
+                body[2+(psp?0x9e:0xb8)]=phase==0?1:0;
+                auto p=quest_test_wire(psp,0x6101,0x10,kBroadcastMac,body);
+                p[4]=2;p[psp?20:30]=5;p[3]=static_cast<std::uint8_t>(0x45+phase);p[11]=static_cast<std::uint8_t>(0x35+phase);
+                return p;
+            };
+            const auto native=announcement(false), psp=announcement(true);
+            CHECK([g sendUDPALL:envelope(native)]==0);
+            CHECK(wait_for([&] { std::lock_guard<std::mutex> lock(udp.m); return udp.sent.size()==6+phase; }));
+            {std::lock_guard<std::mutex> lock(udp.m);CHECK(udp.sent[5+phase]==psp);}
+            udp.inject(10000,remote().ipv4,10000,psp);
+            CHECK(wait_for([&] {return owner->stats().lobby_rx_enqueued==2+phase;}));
+            CHECK([g receiveUDP:buffer.data() maxLength:1024 sender:sender recvPort:&port]==static_cast<int>(native.size()));
+            CHECK(std::memcmp(buffer.data(),native.data(),native.size())==0);
+            PresenceTick game;game.valid=true;game.count=1;CHECK(encode_unicast(remote().mac,game.peers[0])==Status::ok);
+            adapter->presence_tick(game);CHECK(adapter->stats().presence_refreshes==quest_refreshes+phase+1);
+        }
         CHECK([g sendUDPALL:envelope(advertisement,0,20001)]==1);
         [g UdpClose:0]; CHECK([g sendUDPALL:envelope(advertisement)]==1);
         cancel_wrapper(g,false); CHECK(wait_for([&] { return adapter->outstanding()==0&&pro.live()==0; }));

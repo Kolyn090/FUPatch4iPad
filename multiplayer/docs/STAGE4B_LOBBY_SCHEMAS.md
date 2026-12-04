@@ -710,7 +710,10 @@ All other X types stay rejected. Use golden fixtures from both local corpora. Th
   - PSP 0x8C (seat claim) is dropped toward native and synthesized as 0 toward PSP.
   - Flag 0x9E ↔ 0xB8 and status 0x9F ↔ 0xB9 are relocated.
   - Status must be ≤ 5.
-  - Any other nonzero byte between 0x7C and the flag is **rejected**.
+  - Stage4D.1.2 identifies the room byte0x93 ↔ 0xA3 and room-owner MAC0x98–0x9D ↔
+    registered alias0xA8–0xB7. These are converted by the common B codec; unset identity stays
+    zero, broadcast/unknown owner fails. All remaining unknown gap bytes are **rejected**.
+    See [hunter quest-state correction](STAGE4D1_2_HUNTER_QUEST_STATE.md).
 - **Nested X:**
   - The BE16 length must match the type: PSP 12+payload, native 20+payload.
   - The type is little-endian 32-bit: 10 or 14 in 0x6402, 15 in 0x6404.

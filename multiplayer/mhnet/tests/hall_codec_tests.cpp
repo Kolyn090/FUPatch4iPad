@@ -64,7 +64,7 @@ LobbyBytes descriptor(const std::u16string& units) {
 struct Minidata {
     std::array<std::uint8_t, 0x79> game{};
     std::array<std::uint8_t, 3> caller_tail{}; // 0x79..0x7B: unwritten caller bytes.
-    std::uint8_t seat{}, flag{}, status{2};
+    std::uint8_t seat{}, flag{}, status{2}, room_byte{}, room_owner{};
 };
 Minidata sample_minidata() {
     Minidata m;
@@ -78,6 +78,11 @@ LobbyBytes minidata(bool psp_form, const Minidata& m) {
     std::copy(m.game.begin(), m.game.end(), out.begin() + 2);
     std::copy(m.caller_tail.begin(), m.caller_tail.end(), out.begin() + 2 + 0x79);
     if (psp_form) out[2 + 0x8C] = m.seat;
+    out[2 + (psp_form ? 0x93 : 0xA3)] = m.room_byte;
+    if (m.room_owner) {
+        const auto owner = identity(psp_form, m.room_owner);
+        std::copy(owner.begin(), owner.end(), out.begin() + 2 + (psp_form ? 0x98 : 0xA8));
+    }
     out[2 + (psp_form ? 0x9E : 0xB8)] = m.flag;
     out[2 + (psp_form ? 0x9F : 0xB9)] = m.status;
     return out;
@@ -243,9 +248,38 @@ void minidata_rules() {
     // Unknown nonzero gap bytes are rejected, not copied or dropped.
     auto gap = md_record(true, m); gap[22 + 0x80] = 1; fails(f, f.context(P2N), gap, Status::malformed_record);
     gap = md_record(false, m); gap[32 + 0x8C] = 1; fails(f, f.context(N2P), gap, Status::malformed_record);
-    gap = md_record(false, m); gap[32 + 0xB7] = 1; fails(f, f.context(N2P), gap, Status::malformed_record);
+    gap = md_record(false, m); gap[32 + 0xA7] = 1; fails(f, f.context(N2P), gap, Status::malformed_record);
     // Embedded participant minidata uses the same routine.
     ok(f, P2N, participant(true, 0x6201, 0, lossy), participant(false, 0x6201, 0, canonical(lossy)));
+}
+void quest_minidata_transitions() {
+    Fixture f;
+    auto m = sample_minidata();
+    // Actual create/enter-room callbacks set status 3, host flag 1/0, the room
+    // byte and owner before resending B. Exit-room returns to 2 with flag 0;
+    // its producer retains the last room reference, so do not invent clearing.
+    for (unsigned phase = 0; phase < 4; ++phase) {
+        m.status = phase == 0 || phase == 3 ? 2 : 3;
+        m.flag = phase == 1 ? 1 : 0;
+        m.room_owner = phase ? 1 : 0; m.room_byte = phase ? 4 : 0;
+        for (bool form : {true, false}) {
+            const auto direction = form ? P2N : N2P;
+            const auto input = md_record(form, m), expected = md_record(!form, m);
+            CHECK(datagram(input).size() == (form ? 186U : 222U));
+            ok(f, direction, input, expected);
+            ok(f, direction, participant(form, 0x6201, 0, m), participant(!form, 0x6201, 0, m));
+            auto bad = input;
+            const auto offset = (form ? 22U : 32U) + (form ? 0x98U : 0xA8U);
+            const auto broadcast = identity(form, 0);
+            std::copy(broadcast.begin(), broadcast.end(), bad.begin() + offset);
+            fails(f, f.context(direction), bad, Status::malformed_record);
+            const auto unknown = identity(form, 9);
+            std::copy(unknown.begin(), unknown.end(), bad.begin() + offset);
+            fails(f, f.context(direction), bad, Status::missing_membership);
+            bad = input; bad[(form ? 22U : 32U) + (form ? 0x97U : 0xA7U)] = 1;
+            fails(f, f.context(direction), bad, Status::malformed_record);
+        }
+    }
 }
 void movement_messages() {
     Fixture f;
@@ -482,6 +516,7 @@ void suite() {
     participant_records();
     hunter_names();
     minidata_rules();
+    quest_minidata_transitions();
     movement_messages();
     atomicity_and_context();
 }
