@@ -3,8 +3,8 @@
 #include <cstdint>
 namespace mhnet_hunter {
 inline constexpr std::uintptr_t kCave = 0x100001800ULL, kCell = 0x10074c990ULL;
-inline constexpr unsigned kCodeSize = 5652;
-inline constexpr std::uint64_t kCodeHash = 0xe1c87cb0d1c2427ULL;
+inline constexpr unsigned kCodeSize = 6052;
+inline constexpr std::uint64_t kCodeHash = 0x8d3f270c016e5e2cULL;
 struct Site { unsigned event; std::uintptr_t address; std::uint32_t instruction; };
 inline constexpr Site kSites[] = {
     {1, 0x100220640ULL, 0x17f78480},
@@ -21,5 +21,6 @@ inline constexpr Site kSites[] = {
     {12, 0x100457164ULL, 0x17eeae03},
     {13, 0x10022b168ULL, 0x17f75e66},
     {14, 0x10022d7f0ULL, 0x17f75528},
+    {15, 0x10038598cULL, 0x17f1f525},
 };
 }

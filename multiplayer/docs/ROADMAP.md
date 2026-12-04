@@ -403,3 +403,28 @@ no speculative suppression was implemented. Preserve this functional hall baseli
 next targets one proven posting/joining exchange, then transition/session and native20001 PDP/PTP
 integration; gameplay remains restricted. Full findings and actionable proposal:
 [Stage4C.3D](STAGE4C3D_BIDIRECTIONAL_LOBBY_UDP.md#presence-correction-2-physical-gathering-hall-checkpoint-december-3-2026).
+
+
+False departure-history follow-up (74d11da): exact Cockpit enqueue stores18 name bytes/event
+kind but no peer alias. Separate kind3 removal-callback and kind2 status5-exit producers remain
+possible; the observed false producer is unproven. No speculative suppression or production
+change was made. One bounded extension of the existing hunter observer at10038598C is proposed
+to correlate actual caller/kind/full identity and current retention state with a false display
+and normal departure. It is not implemented/run. See the Stage4C.3D false-departure follow-up.
+Native-to-PSP item gifting is OPEN/deferred; no investigation here. Quest posting/joining remains
+next, after notification attribution/correction; no Stage4D implementation began.
+
+
+Notification attribution diagnostic is now implemented (4C.3D-notification-attribution-1):
+existing bounded observer, one verified common enqueue hook, explicit full-identity resolution
+and nonblocking current presence snapshot; NO notification suppression. Normal/ASan/UBSan/TSan
+focused tests169/config and60 hook machine-state cases pass; arm64 -Werror build and unsigned
+IPA audit pass. Existing in-place identity/config retained. Physical attribution is pending;
+see Stage4C.3D and local/stage4c3d/notification-attribution-1/OPERATOR_PROTOCOL.md.
+Operator confirms equipment rendering on both platforms; native accepted quest is absent on
+PSP quest board (OPEN, uninvestigated). Item gifting remains OPEN/deferred. No quest work began.
+
+
+Latest notification experiment is operator-reported **inconclusive**, with no false notification
+reproduced despite repeated timeout retention. Notification defect stays OPEN/low priority;
+retain the optional uncommitted observer and proceed toward quest posting. Gifting stays deferred.

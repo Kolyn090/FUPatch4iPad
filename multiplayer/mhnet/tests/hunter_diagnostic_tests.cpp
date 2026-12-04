@@ -74,6 +74,23 @@ void capacity_concurrency(){Memory m;HunterDiagnostic c;start(c);auto r=regs();r
  CHECK(c.count==HunterDiagnostic::capacity&&c.finish_reason==3);c.observe(HunterEvent::timeout,r,m,0,2000);CHECK(c.count==HunterDiagnostic::capacity);
  HunterDiagnostic q;start(q);m.block=true;std::thread t([&]{q.observe(HunterEvent::timeout,r,m,0,1001);});while(!m.entered.load())std::this_thread::yield();q.observe(HunterEvent::timeout,r,m,0,1002);CHECK(q.collisions.load()==1);m.release=true;t.join();CHECK(q.count==1);
 }
-void suite(){defaults_bounds();identities();for(unsigned k=0;k<5;++k)binding(k);allocation_resources();presence();sustained_departure();capacity_concurrency();}
+void notifications(){
+ Memory m;HunterDiagnostic c;start(c);auto r=regs();r.x[30]=0x10022aaa8ULL;r.x[2]=3;r.x[21]=roster;r.x[1]=roster+16;
+ constexpr std::uint64_t lobby=roster-0x740;m.singleton(0x1006183c0ULL,lobby);m.put(lobby+0x1477,std::uint8_t{1});
+ std::array<std::uint8_t,18> name{};name[0]=0xff;name[17]=0x80;m.put(roster+16,name);
+ unsigned observed=0;c.presence_context=&observed;c.presence_observer=[](void* p,HunterRecord& v) noexcept {++*static_cast<unsigned*>(p);v.presence_observation=1;v.incarnation=77;};
+ c.observe(HunterEvent::notification,r,m,0,91000);CHECK(c.count==1&&c.records[0].identity_resolution==1&&c.records[0].identity[0]==42);
+ CHECK(c.records[0].notification_lr==r.x[30]&&c.records[0].notification_name==name&&c.records[0].notification_kind==3&&c.records[0].caller==0x10022aaa8ULL);CHECK(observed==1&&c.records[0].incarnation==77);
+ // Same display name on another identity cannot substitute for the verified producer record.
+ m.put(lobby+0x1477,std::uint8_t{2});std::array<std::uint8_t,16> other{};other[0]=43;m.put(roster+0x130,other);m.put(roster+0x140,name);
+ r.x[30]=0x10022b8dcULL;r.x[2]=2;r.x[19]=roster+0x130;r.x[1]=roster+0x140;
+ c.observe(HunterEvent::notification,r,m,0,91001);CHECK(c.records[1].identity[0]==43&&c.records[1].identity_resolution==1);
+ m.put(roster+0x130,c.records[0].identity);c.observe(HunterEvent::notification,r,m,0,91002);CHECK(c.records[2].identity_resolution==3&&observed==2);
+ r.x[30]=0x10000801cULL;c.observe(HunterEvent::notification,r,m,0,91003);CHECK(c.records[3].identity_resolution==0&&observed==2);
+ r.x[30]=0x10022aaa8ULL;r.x[2]=3;r.x[1]=roster+17;c.observe(HunterEvent::notification,r,m,0,91004);CHECK(c.records[4].identity_resolution==2&&observed==2);
+ m.bytes.erase(roster+16);r.x[1]=roster+16;c.observe(HunterEvent::notification,r,m,0,91005);CHECK(!(c.records[5].reads&1024U));
+ c.poll(121000,7,true);CHECK(c.state.load()==HunterDiagnostic::complete);c.observe(HunterEvent::notification,r,m,0,121001);CHECK(c.count==6);
+}
+void suite(){defaults_bounds();identities();for(unsigned k=0;k<5;++k)binding(k);allocation_resources();presence();notifications();sustained_departure();capacity_concurrency();}
 }
 int main(){return test::run("hunter_diagnostic",suite);}

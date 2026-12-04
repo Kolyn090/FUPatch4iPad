@@ -30,7 +30,7 @@ void HunterDiagnostic::observe(HunterEvent event,const HunterRegisters& r,Hunter
     if(state.load(std::memory_order_relaxed)!=acquiring)return;
     if(now<start)return; // Checked clock comparison; no unsigned underflow.
     if(now-start>=window_ms){finish(1);return;}
-    const auto e=static_cast<unsigned>(event);if(e<1||e>14)return;
+    const auto e=static_cast<unsigned>(event);if(e<1||e>15)return;
     struct Reads final:HunterMemory {
         HunterMemory& source;std::atomic<unsigned>& failures;
         Reads(HunterMemory& s,std::atomic<unsigned>& f):source(s),failures(f){}
@@ -41,6 +41,33 @@ void HunterDiagnostic::observe(HunterEvent event,const HunterRegisters& r,Hunter
         }
     } m(memory,read_failures);
     HunterRecord v{};v.ms=now;v.generation=generation;v.event=e;
+    if(event==HunterEvent::notification){
+        v.notification_lr=r.x[30];v.caller=r.x[30]>=slide?r.x[30]-slide:0;v.notification_kind=static_cast<std::uint32_t>(r.x[2]);
+        if(get(m,r.x[1],v.notification_name))v.reads|=1024;
+        std::uint64_t producer=0;
+        if(v.caller==0x10022aaa8ULL&&v.notification_kind==3)producer=r.x[21];
+        else if((v.caller==0x10022b8bcULL&&v.notification_kind==1)||
+                (v.caller==0x10022b8dcULL&&v.notification_kind==2))producer=r.x[19];
+        if(producer){
+            v.identity_resolution=2;
+            const auto lobby=singleton(m,0x1006183c0ULL,slide);std::uint8_t count=0;
+            if(lobby&&get(m,lobby+0x1477,count)&&count<=4&&producer<=UINT64_MAX-16&&r.x[1]==producer+16){
+                unsigned matches=0;bool found=false;std::array<std::uint8_t,16> id{};
+                for(unsigned i=0;i<count;++i)if(lobby+0x740+i*0x130==producer){found=get(m,producer,id);v.slot=i;}
+                if(found&&nonzero(id)){
+                    bool complete=true;
+                    for(unsigned i=0;i<count;++i){std::array<std::uint8_t,16> other{};
+                        if(!get(m,lobby+0x740+i*0x130,other)){complete=false;break;}
+                        if(other==id)++matches;
+                    }
+                    if(complete&&matches==1){v.identity=id;v.record=producer;v.identity_resolution=1;}
+                    else if(complete&&matches>1)v.identity_resolution=3;
+                }
+            }
+        }
+        if(v.identity_resolution==1&&presence_observer)presence_observer(presence_context,v);
+        v.sequence=count+1;records[count++]=v;if(count==capacity)finish(3);return;
+    }
     std::uint64_t roster=0;std::uint32_t slot=0xffffffffU,phase=0;
     if(event==HunterEvent::visit||event==HunterEvent::visit_end){
         const auto task=event==HunterEvent::visit?r.x[0]:r.x[19];

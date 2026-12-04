@@ -64,14 +64,14 @@ private:
     if(n<0||static_cast<std::size_t>(n)>=sizeof path)return false;
     // Bound each record plus header/footer; allocate only on the asynchronous writer,
     // avoiding a larger dispatch-thread stack and preserving immutable capture ownership.
-    constexpr std::size_t byte_limit=2048*(HunterDiagnostic::capacity+2);
+    constexpr std::size_t byte_limit=4096*(HunterDiagnostic::capacity+2);
     std::unique_ptr<char[]> bytes(new(std::nothrow) char[byte_limit]);if(!bytes)return false;
     int fd=::open(path,O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0600);if(fd<0)return false;
     std::size_t size=0;
     auto append=[&](const char* line,int length){if(length<0||static_cast<std::size_t>(length)>=2048||size+static_cast<std::size_t>(length)>byte_limit)return false;
         std::memcpy(bytes.get()+size,line,static_cast<std::size_t>(length));size+=static_cast<std::size_t>(length);return true;};
     char line[2048];
-    n=std::snprintf(line,sizeof line,"{\"format\":\"MHNHUNT1\",\"version\":\"4C.3D-presence-correction-2\",\"generation\":%llu,\"start_ms\":%llu,\"records\":%zu,\"finish_reason\":%u,\"collisions\":%u,\"read_failures\":%u}\n",
+    n=std::snprintf(line,sizeof line,"{\"format\":\"MHNHUNT1\",\"version\":\"4C.3D-notification-attribution-1\",\"generation\":%llu,\"start_ms\":%llu,\"records\":%zu,\"finish_reason\":%u,\"collisions\":%u,\"read_failures\":%u}\n",
         static_cast<unsigned long long>(capture.generation),static_cast<unsigned long long>(capture.start),capture.count,capture.finish_reason,capture.collisions.load(),capture.read_failures.load());
     bool ok=append(line,n);
     for(std::size_t i=0;ok&&i<capture.count;++i){const auto& r=capture.records[i];
@@ -83,6 +83,12 @@ private:
             U(sequence),U(ms),r.event,r.slot,identity,source,r.phase,r.resource_phase,r.ready,U(object),U(resource),U(bound),U(store),U(caller),U(record),r.counter,r.status,r.flags,r.reads,hunter_result_name(r.result),ack);
 #undef U
         ok=append(line,n);
+        if(ok&&r.event==15){
+            char name[37]{};for(unsigned j=0;j<18;++j){name[j*2]=hex[r.notification_name[j]>>4];name[j*2+1]=hex[r.notification_name[j]&15];}
+            n=std::snprintf(line,sizeof line,"{\"notification_sequence\":%llu,\"caller_runtime\":\"0x%llx\",\"name18_hex\":\"%s\",\"kind\":%u,\"identity_resolution\":%u,\"presence_observation\":%u,\"presence_flags\":%u,\"silence\":%u,\"peer_generation\":%llu,\"incarnation\":%llu,\"receive_generation\":%llu,\"receive_epoch\":%llu,\"receive_revision\":%llu}\n",
+                static_cast<unsigned long long>(r.sequence),static_cast<unsigned long long>(r.notification_lr),name,r.notification_kind,r.identity_resolution,r.presence_observation,r.presence_flags,r.silence,
+                static_cast<unsigned long long>(r.peer_generation),static_cast<unsigned long long>(r.incarnation),static_cast<unsigned long long>(r.receive_generation),static_cast<unsigned long long>(r.receive_epoch),static_cast<unsigned long long>(r.receive_revision));ok=append(line,n);
+        }
     }
     if(ok){n=std::snprintf(line,sizeof line,"{\"complete\":true,\"records\":%zu}\n",capture.count);ok=append(line,n);}
     std::size_t at=0;unsigned attempts=0;
@@ -135,10 +141,11 @@ bool validate(Writer& w) noexcept {
  std::uintptr_t cell=1;return w.memory.read(w.slide+kCell,&cell,sizeof cell)&&cell==0;
 }
 }
-void configure(bool enabled,const char* directory) noexcept {
+void configure(bool enabled,const char* directory,void (*observer)(void*,HunterRecord&) noexcept,void* context) noexcept {
  if(!enabled||configured.exchange(true))return;
  try {auto* w=new Writer(directory);
     if(!w->available()||!validate(*w)){delete w;mhnet_probe::post("hunter.diagnostic","target validation failed; disabled");return;}
+    w->capture.presence_observer=observer;w->capture.presence_context=context;
     w->capture.arm(true);writer.store(w,std::memory_order_release);
     mhnet_probe::post("hunter.diagnostic","armed; verified static hooks; 120 seconds");
  }catch(...){mhnet_probe::post("hunter.diagnostic","initialization failed; disabled");}
@@ -167,7 +174,7 @@ void poll(std::uint64_t now,std::uint64_t generation,bool matched) noexcept {
 #ifdef MHNET_HUNTER_TESTING
 namespace {Writer* test_writer=nullptr;}
 void test_write(const char* directory,bool fill){auto* w=new Writer(directory);test_writer=w;w->capture.arm(true);w->capture.poll(10,7,true);
- if(fill){w->capture.count=HunterDiagnostic::capacity;for(auto& r:w->capture.records){r.event=8;r.result=static_cast<unsigned>(HunterResult::binding_matches_store);}}
+ if(fill){w->capture.count=HunterDiagnostic::capacity;for(auto& r:w->capture.records){r.event=15;r.notification_name[0]=0xab;r.notification_kind=3;r.result=static_cast<unsigned>(HunterResult::binding_matches_store);}}
  w->capture.poll(10+HunterDiagnostic::window_ms,7,true);w->publish();}
 bool test_success(){return test_writer&&test_writer->success.load();}
 bool test_late_callback(){

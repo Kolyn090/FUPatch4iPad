@@ -900,3 +900,118 @@ open/listen/connect/accept/send/receive/close sequence and buffer ownership are 
 Do not conflate working hall UDP with working quest transport. The smallest eventual physical
 goal is one fixed quest, two hunters joining and entering it; no quest implementation or broader
 family enablement is authorized by this checkpoint. Preserve the current hall as baseline.
+
+
+### False departure-history follow-up — committed baseline74d11da
+
+Baseline verified:74d11dac841f337ed98dfe66a72ea45e3aa31490; clean working tree before
+this follow-up. Production correction remains BLOCKED on notification attribution, not on
+transport or presence validity. No production source, hook, timer or codec was changed.
+
+A bounded additional disassembly of the exact presence-correction-2 executable establishes:
+Cockpit10038598C is a five-entry queue;100385A04..A10 copies18 name bytes from actual x1,
+100385A14 stores the actual w2 event kind, and100385A18..A20 sets the pending flag0x80.
+It does not store the participant's16-byte alias, inspect Adapter presence or decide whether
+removal was retained. Thus name-only matching in that queue would be unsafe for reincarnation
+or slot reuse. This confirms an enqueue mechanism, not which event produced the operator's
+reported text or its exact localized wording.
+
+-10022AAA4 calls it with kind3, name=matched internal roster record+0x10; the callback obtains
+ its16-byte identity through10000F930 (a copy from100755B44), searches the current internal
+ roster, enqueues only if found, then calls10022D7F0. Its Cockpit return site is10022AAA8.
+-10022B814 handles a participant update. After identity matching, it compares existing status
+ at record+0xE1 with the incoming status at stack+0xD1. New status5 emits kind1 at10022B8B8;
+ old status5 changing to another value emits kind2 at10022B8D8. Equal status emits neither.
+ These paths retain the matched record in x19 and then copy the incoming participant state.
+-The join producer10022A9B0 emits kind0. These sites are not interchangeable with the
+601-update deletion facade100228EE0/returnEE4. No direct static timeout-to-history edge has
+been established. The exact false producer, localized event meaning and relationship to the
+retention decision remain unconfirmed; none is silently promoted from candidate to root cause.
+
+Evidence locations were rechecked: the native36695 log and fidelity binary are now under
+`local/archive/native-diagnostics/`. Only the earlier36580 hunter JSONLs were found there;
+211315/36695 was not found in archive, stage4c3d, Desktop or Downloads. Existing runtime
+records do not observe the Cockpit enqueue arguments, so re-running their analyzers cannot
+resolve this missing attribution. No historical evidence was deleted or overwritten.
+
+**One proposed diagnostic experiment (not implemented or run):** extend the existing default-off
+hunter observer at the common enqueue entry10038598C, using the established exact-target static
+trampoline/complete register-preservation approach. Observe without filtering or suppressing
+messages: actual caller LR, w2 kind,18 name bytes from x1, generation and timestamp. For the
+verified callers recover the actual16-byte alias from x21 at return10022AAA8 and x19 at
+10022B8BC/B8DC; unknown callers stay unattributed. Capture the corresponding native status,
+slot and current identity-bound ticket/incarnation/receive lifetime, credited/watching/departed/
+retired flags and silence count through a bounded nonblocking Adapter observation. An unavailable
+read/lock must mark attribution incomplete, never change notification or networking behavior.
+Use the existing120-second/1024-record immutable capture/writer; preserve existing hooks and
+accepted diagnostic infrastructure rather than add a second logger. Verify the new site's
+instruction/ABI and machine-state cases before any separately authorized artifact preparation.
+In one natural hall session record the false message's visual time while peers remain active,
+then one normal PSP departure within the same window. Accept attribution only when the actual
+enqueue caller/kind/name/full identity and retention state correlate with the false display;
+compare the genuine departure event. Missing critical reads, collisions or early completion make
+that observation inconclusive. This could accompany a separately authorized later build; no
+repeat of the accepted transport experiment or request for a standalone IPA is made here.
+
+**Verification/status:** focused static analysis only; production code is unchanged, so no
+regression suite or ARM64 compilation was justified. Hook/ABI/sanitizer verification becomes
+necessary if the proposed observer or a proven correction is implemented. Physical notification
+acceptance remains pending. Existing gathering-hall/presence functionality is preserved.
+**OPEN, deferred:** an item gifted from native iPad cannot be received by PSP; recorded only,
+not investigated. Quest posting/joining remains the next major stage; no Stage4D work started.
+
+
+### Implemented notification attribution observer — physical observation pending
+
+The previously proposed common-enqueue observer is implemented, without suppression, as
+`4C.3D-notification-attribution-1`. It adds event15 at10038598C, displacing only verified
+`mov x8,#0`. Actual LR/kind/raw18-byte name and monotonic time are captured. Caller/kind
+and x1==record+16 must match verified producer context, an exact current LobbyNet roster
+address and a unique16-byte identity; no display-name matching occurs. Unmapped, unavailable
+and duplicate-identity events are explicitly recorded. Notification events bypass the loader's
+one-identity filter so an unresolved/other-identity message is not lost.
+
+A diagnostic-only Adapter try-lock snapshot records current peer generation/incarnation,
+receive generation/epoch/revision, silence and pending/credited/watching/departed/retired/
+receive-eligibility flags. It never mutates presence or networking state; busy/stale contexts
+are explicit. Producer/current Adapter observations do not establish the original incarnation
+of a previously queued game callback. No expiration reason is fabricated from a retired flag.
+The existing120-second/1024-event window covers a false event followed by normal PSP leave
+at60–90s; capacity/session/error completion can shorten it. There is no automatic rearm.
+The async writer adds a supplemental object keyed by notification_sequence, preserving the
+existing event record and exposing raw name bytes as hex. Header/footer counts exclude
+supplemental objects. Fixed writer heap bound4,202,496 bytes; no allocation/I/O/wait is added
+to the observer. Capture-lock -> Adapter try-lock cannot wait for Adapter state; no inverse
+Adapter -> capture path is introduced. Existing process-lifetime callback/Writer publication,
+errno preservation and callback-revocation protection remain intact.
+
+Focused normal, ASan/UBSan and TSan each pass96 hunter observer +50 diagnostic presence
+snapshot +23 writer checks (169/config), zero final failures/skips/compiler warnings/sanitizer
+findings. Covers same-name distinct identities, duplicate alias ambiguity, unknown callers,
+wrong producer pointers, unavailable name reads, post-window immutability, current/retired/
+reincarnated peers, lifetime/session invalidation, concurrent retirement and full-capacity
+supplemental serialization. The15-hook machine-state model passes60 disabled/enabled/revocation
+cases. Production arm64 iOS12 build passes -Werror. Accepted transport/presence matrices were
+not repeated; original logic is unchanged except the additive read-only diagnostic snapshot.
+
+Unsigned IPA/config/report/protocol/hashes are under ignored `local/stage4c3d/notification-attribution-1/`;
+the IPA itself is `local/stage4c3d/MHFU_mhnet_notification_attribution_1_update_uuid_ipad.ipa`.
+Info.plist/app identity and load commands/UUID remain unchanged; all42 production patches
+and original14 hook instructions/trampoline bodies are preserved. The added400-byte RX cave
+extent, hook-count metadata14->15 and new notification branch account for every executable
+difference. Only executable and MHNet dylib archive members change; all CRCs/member comparisons
+pass. Previous accepted presence-correction-2 artifact is preserved. Existing configuration is
+byte-identical and needs no replacement. Native logging/UDP independence is unchanged; optional
+evidence storage can fail without affecting gameplay. No signing/installation/physical test done.
+
+**Operator-confirmed additions:** equipment renders correctly on both iPad and PSP. Native
+hunter can accept a quest, but PSP quest board does not show it (OPEN; not investigated).
+Native-to-PSP item gifting remains OPEN/deferred. No individual quest packets were investigated
+and no quest implementation began. False-notification root cause and any suppression remain
+OPEN until the bounded observation correlates actual producer/kind/identity/retention state
+with the displayed false message and a subsequent legitimate departure.
+
+
+Latest notification experiment is operator-reported **inconclusive**, with no false notification
+reproduced despite repeated timeout retention. Notification defect stays OPEN/low priority;
+retain the optional uncommitted observer and proceed toward quest posting. Gifting stays deferred.

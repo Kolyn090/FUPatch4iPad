@@ -183,6 +183,19 @@ void outstanding_expiry(){
 }
 void concurrency(){F f;std::atomic<bool> go{false};std::thread producer([&]{while(!go.load())std::this_thread::yield();for(unsigned i=0;i<200;++i){auto p=packet(0x6101,2,1+186*i,static_cast<std::uint16_t>(1+i));f.adapter.admit_receive(f.context,f.context.peers[0],kLobbyPort,false,p.data(),p.size());}});
  go=true;for(unsigned i=0;i<200;++i)f.tick();producer.join();CHECK(f.adapter.deliver(f.result(ResultKind::roster,{}))==Status::ok);for(unsigned i=0;i<602;++i)f.tick();CHECK(f.adapter.roster_count()==1);}
+void diagnostic_observation(){
+ F f;f.credit();f.remove();HunterRecord r{};r.identity=f.alias();f.adapter.observe_presence(r);
+ CHECK(r.presence_observation==1&&r.incarnation==f.context.peers[0].incarnation);CHECK((r.presence_flags&6U)==6U&&r.silence==0);
+ const auto previous=r.incarnation;f.tick();f.adapter.observe_presence(r);CHECK(r.silence==1);
+ CHECK(f.adapter.deliver(f.result(ResultKind::roster,{}))==Status::ok);CHECK(f.adapter.deliver(f.result(ResultKind::roster))==Status::ok);f.activate();
+ r={};r.identity=f.alias();f.adapter.observe_presence(r);CHECK(r.presence_observation==2);f.credit();f.adapter.observe_presence(r);CHECK(r.incarnation!=previous&&!(r.presence_flags&4U));
+ CHECK(f.send(packet(0x6205))==InboundPush::ok);f.adapter.observe_presence(r);CHECK(r.presence_flags&8U);f.remove();f.adapter.observe_presence(r);CHECK(r.presence_flags&16U);
+ f.adapter.udp_close();r={};r.identity=f.alias();f.adapter.observe_presence(r);CHECK(r.presence_observation==2);
+ f.adapter.match_end();f.adapter.observe_presence(r);CHECK(r.presence_observation==2&&r.incarnation==0);
+ F concurrent;concurrent.credit();const auto identity=concurrent.alias();std::atomic<bool> go{false};
+ std::thread observer([&]{while(!go.load())std::this_thread::yield();for(unsigned i=0;i<200;++i){HunterRecord v{};v.identity=identity;concurrent.adapter.observe_presence(v);}});
+ go=true;CHECK(concurrent.adapter.deliver(concurrent.result(ResultKind::roster,{}))==Status::ok);observer.join();
+}
 void suite(){active_silent();ordinary_departure();admission_and_freshness();identities_reconnection();lifetimes_teardown();callsites();paused_and_failed_observation();replay_progress_and_wrap();outstanding_expiry();concurrency();}
 }
-int main(){return test::run("native_presence",suite);}
+int main(int argc,char** argv){return test::run("native_presence",argc==2&&std::strcmp(argv[1],"--diagnostic")==0?diagnostic_observation:suite);}

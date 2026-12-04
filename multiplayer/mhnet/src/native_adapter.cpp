@@ -548,6 +548,24 @@ void Adapter::presence_receive_locked(const PeerTicket& source,const std::uint8_
     if (kind==inactive) {p->pending=false;return;}
     p->received_ms=now;p->pending=true;
 }
+void Adapter::observe_presence(HunterRecord& out) noexcept {
+    out.presence_observation=0;out.presence_flags=out.silence=0;
+    out.peer_generation=out.incarnation=out.receive_generation=out.receive_epoch=out.receive_revision=0;
+    std::unique_lock<std::mutex> lock(state_mutex_,std::try_to_lock);
+    if(!lock.owns_lock())return;
+    out.presence_observation=2;
+    for(const auto& p:presence_){NativePeerAlias alias{};
+        if(!p.ticket.incarnation||!ticket_valid_locked(p.ticket)||
+           !same_receive_token(p.lifetime,receive_token_locked())||
+           encode_unicast(p.ticket.mac,alias)!=Status::ok||alias!=out.identity)continue;
+        out.presence_observation=1;out.peer_generation=p.ticket.generation;out.incarnation=p.ticket.incarnation;
+        out.receive_generation=p.lifetime.generation;out.receive_epoch=p.lifetime.epoch;out.receive_revision=p.lifetime.revision;
+        out.silence=p.silent_ticks;
+        out.presence_flags=(p.pending?1U:0U)|(p.credited?2U:0U)|(p.watching?4U:0U)|
+            (p.departed?8U:0U)|(p.retired?16U:0U)|(receive_eligible_locked()&&receive_acknowledged_?32U:0U);
+        return;
+    }
+}
 void Adapter::presence_tick(const PresenceTick& game) {
     const auto now=clock_.now_ms();
     std::lock_guard<std::mutex> l(state_mutex_);

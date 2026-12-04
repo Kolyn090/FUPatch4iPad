@@ -62,7 +62,7 @@ using namespace mhnet::native;
 
 namespace {
 
-constexpr const char* kVersion = "4C.3D-presence-correction-2";
+constexpr const char* kVersion = "4C.3D-notification-attribution-1";
 constexpr const char* kExpectedBundleId = "local.fupatch.mhfu.mhnet";   // Compared only; never logged.
 
 // Diagnostic channels (rate limiting and call summaries); at most mhnet_probe::kChannels.
@@ -549,7 +549,8 @@ ConfigStatus Bootstrap::load(NativeConfig& out) {
     mhnet_probe::post("backend.owner_started");
     mhnet_hunter::configure(out.hunter_diagnostic && runtime->diagnostics_available &&
         runtime->lobby_mode.load() == static_cast<int>(LobbyUdpMode::bidirectional),
-        (runtime->capture_directory + "Hunter").c_str());
+        (runtime->capture_directory + "Hunter").c_str(),
+        [](void* context,HunterRecord& record) noexcept {static_cast<Adapter*>(context)->observe_presence(record);}, &runtime->adapter);
     // Stage 4C.2.4B: operator opt-in for the local network diagnostic, decided once (file
     // presence). Stage 4C.3B.3: the probe's evidence is log-only, so it also requires
     // diagnostics; without them the marker is ignored.

@@ -11,7 +11,7 @@ struct HunterMemory {
     virtual bool read(std::uint64_t address, void* out, std::size_t size) noexcept = 0;
 };
 enum class HunterEvent : unsigned { visit=1, visit_end, resources, equipment, allocation,
-    binding_input, binding_store, initialized, timeout, deletion, acknowledgment, deletion_all, acknowledgment_dispatch, game_removal };
+    binding_input, binding_store, initialized, timeout, deletion, acknowledgment, deletion_all, acknowledgment_dispatch, game_removal, notification };
 enum class HunterResult : unsigned { observation, resource_pending, resource_ready, allocation_failed,
     allocated, binding_missing, binding_matches_store, binding_differs, binding_unattributed, timeout_deletion, other_deletion };
 struct HunterRecord {
@@ -21,6 +21,12 @@ struct HunterRecord {
     std::uint32_t event{}, result{}, slot{0xffffffffU}, phase{}, resource_phase{}, ready{}, flags{}, reads{};
     std::int32_t counter{};
     std::uint32_t status{};
+    std::array<std::uint8_t,18> notification_name{};
+    std::uint32_t notification_kind{}, identity_resolution{}, presence_observation{}, presence_flags{}, silence{};
+    std::uint64_t notification_lr{}, peer_generation{}, incarnation{}, receive_generation{}, receive_epoch{}, receive_revision{};
+    // identity_resolution:0 unknown caller,1 unique verified producer roster,2 unavailable/invalid,3 ambiguous.
+    // presence_observation:0 unavailable/lock busy,1 current peer,2 no current identity/lifetime.
+
 };
 // Captures at most one remote slot/identity, once per launch. try-lock only; a collision is
 // counted and makes the evidence incomplete. No heap allocation, I/O or waits in observe().
@@ -33,6 +39,8 @@ public:
     void poll(std::uint64_t now, std::uint64_t generation, bool matched) noexcept;
     void observe(HunterEvent event, const HunterRegisters& regs, HunterMemory& memory,
                  std::uint64_t slide, std::uint64_t now) noexcept;
+    void (*presence_observer)(void*,HunterRecord&) noexcept = nullptr;
+    void* presence_context{};
     std::atomic<unsigned> state{disabled};
     std::atomic<unsigned> collisions{0}, read_failures{0};
     std::array<HunterRecord,capacity> records{}; // Immutable after complete is release-published.

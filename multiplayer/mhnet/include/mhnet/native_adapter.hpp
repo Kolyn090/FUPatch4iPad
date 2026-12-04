@@ -27,6 +27,7 @@
 #include "mhnet/native_config.hpp"
 #include "mhnet/identity.hpp"
 #include "mhnet/native_presence.hpp"
+#include "mhnet/hunter_diagnostic.hpp"
 #include "mhnet/transport_types.hpp"
 #include <array>
 #include <atomic>
@@ -207,6 +208,7 @@ public:
     // Only the verified original game-roster timeout caller may request compatibility handling.
     // All other removal callers retain the original unconditional semantics.
     void delete_player(const char* name16, bool roster_timeout = false);
+    void observe_presence(HunterRecord&) noexcept; // Diagnostic try-lock; never changes state.
     void presence_tick(const PresenceTick& game); // Once per original LobbyNet update, not per arbitrary selector call.
     void delete_all_player_person();
     bool matching_flg() const;
