@@ -46,13 +46,14 @@ inline Bytes bssid(){return {6,2,0x4d,0x48,9,9,9};}
 inline Bytes scan(const GroupName& g){Bytes b{4};b.insert(b.end(),g.begin(),g.end());b.insert(b.end(),{2,0x4d,0x48,9,9,9});return b;}
 inline Bytes hex(const char* text){Bytes b;int high=-1;for(const char* c=text;*c;++c){if(*c==' '||*c=='\n')continue;const int v=*c<='9'?*c-'0':*c-'a'+10;CHECK(v>=0&&v<16);if(high<0)high=v;else{b.push_back(static_cast<std::uint8_t>(16*high+v));high=-1;}}CHECK(high<0);return b;}
 struct Row{unsigned row{};std::uint8_t family{},kind{};std::uint16_t key{};unsigned identities{};bool count{};};
-inline constexpr std::array<Row,17> supported{{
+inline constexpr std::array<Row,15> supported{{
     {0,2,16,0x6001,0,false},{1,2,16,0x6002,0,false},{2,2,16,0x6003,0,false},{3,2,16,0x6004,0,false},
-    {7,2,16,0x6205,0,false},{13,1,16,0x6601,0,false},{14,1,16,0x6602,0,false},{16,1,2,0x6603,0,false},
-    {18,1,2,0x6604,0,false},{19,1,1,0x6605,0,false},{21,1,16,0x6606,0,false},{29,1,2,0x6701,0,false},
+    {7,2,16,0x6205,0,false},{13,1,16,0x6601,0,false},{16,1,2,0x6603,0,false},
+    {18,1,2,0x6604,0,false},{19,1,1,0x6605,0,false},{29,1,2,0x6701,0,false},
     {31,1,16,0x6703,0,false},{37,1,16,0x6708,0,false},{22,1,16,0x6507,1,false},{24,1,16,0x6609,2,false},{27,1,16,0x660b,1,true}
 }};
-inline constexpr std::array<Row,21> unsupported{{
+inline constexpr std::array<Row,23> unsupported{{
+    {14,1,16,0x6602,0,false},{21,1,16,0x6606,0,false},
     {4,2,16,0x6005,0,false},{5,2,16,0x6201,0,false},{6,2,16,0x6202,0,false},{8,2,16,0x6101,0,false},
     {9,1,16,0x6401,0,false},{10,1,16,0x6402,0,false},{11,1,16,0x6403,0,false},{12,1,16,0x6404,0,false},
     {15,1,1,0x6603,0,false},{17,1,1,0x6604,0,false},{20,1,2,0x6605,0,false},{23,1,16,0x6608,0,false},

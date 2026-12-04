@@ -35,14 +35,15 @@ constexpr Row enabled[]{
     {0,2,0x10,0x6001,0,false}, {1,2,0x10,0x6002,0,false},
     {2,2,0x10,0x6003,0,false}, {3,2,0x10,0x6004,0,false},
     {7,2,0x10,0x6205,0,false}, {13,1,0x10,0x6601,0,false},
-    {14,1,0x10,0x6602,0,false}, {16,1,2,0x6603,0,false},
+    {16,1,2,0x6603,0,false},
     {18,1,2,0x6604,0,false}, {19,1,1,0x6605,0,false},
-    {21,1,0x10,0x6606,0,false}, {29,1,2,0x6701,0,false},
+    {29,1,2,0x6701,0,false},
     {31,1,0x10,0x6703,0,false}, {37,1,0x10,0x6708,0,false},
     {22,1,0x10,0x6507,1,false}, {24,1,0x10,0x6609,2,false},
     {27,1,0x10,0x660b,1,true},
 };
 constexpr Row unsupported[]{
+    {14,1,0x10,0x6602,0,false}, {21,1,0x10,0x6606,0,false},
     {4,2,0x10,0x6005,0,false}, {5,2,0x10,0x6201,0,false},
     {6,2,0x10,0x6202,0,false}, {8,2,0x10,0x6101,0,false},
     {9,1,0x10,0x6401,0,false}, {10,1,0x10,0x6402,0,false},
@@ -223,7 +224,7 @@ void golden_vectors() {
 }
 void identity_and_policy() {
     Fixture f;
-    for (const auto row_index : {14U,15U,16U}) {
+    for (const auto row_index : {12U,13U,14U}) {
         const auto& row = enabled[row_index];
         const auto canonical = record(row, directions[0], true);
         auto noncanonical = canonical;
@@ -239,10 +240,10 @@ void identity_and_policy() {
     }
     for (const auto direction : directions) {
         auto context = f.context(direction);
-        auto input = record(enabled[14], direction, true);
+        auto input = record(enabled[12], direction, true);
         LobbyBytes out;
         CHECK(translate_lobby_record(*f.registry, context, view(input), out).status == Status::ok);
-        CHECK(out == record(enabled[14], opposite(direction), true));
+        CHECK(out == record(enabled[12], opposite(direction), true));
         for (const auto width : (direction == directions[0] ? std::initializer_list<unsigned>{6,7,9} :
                                                               std::initializer_list<unsigned>{15,17})) {
             auto bad = input; write16(bad, header(direction), width);
@@ -275,7 +276,7 @@ void identity_and_policy() {
             bad = input; bad[nested + 15] = 1; failure(f, context, view(bad), Status::invalid_alias);
             bad = input; bad[25] = 1; failure(f, context, view(bad), Status::invalid_alias);
         }
-        auto count = record(enabled[16], direction);
+        auto count = record(enabled[14], direction);
         for (std::uint8_t value = 0; value <= 4; ++value) {
             count.back() = value;
             CHECK(translate_lobby_record(*f.registry, context, view(count), out).status == Status::ok && out.back() == value);
@@ -296,7 +297,7 @@ void identity_and_policy() {
     CHECK(f.registry->remove(f.generation, peer(3).mac) == Status::ok);
     for (const auto direction : directions) {
         auto context = f.context(direction);
-        auto input = record(enabled[14], direction, true);
+        auto input = record(enabled[12], direction, true);
         const auto offset = header(direction) + 2;
         if (direction == directions[0]) {
             const auto mac = peer(3).mac;
@@ -336,13 +337,13 @@ void identity_and_policy() {
         context.retiring_permits[0].mac = kBroadcastMac;
         failure(f, context, view(input), Status::invalid_argument);
         // The second identity of row24 can be permitted independently of the first.
-        auto pair = record(enabled[15], direction, true);
+        auto pair = record(enabled[13], direction, true);
         context.retiring_permits[0] = {0x6609, 0, peer(3).mac};
         failure(f, context, view(pair), Status::missing_membership);
         context.retiring_permits[0].identity_slot = 1;
         CHECK(translate_lobby_record(*f.registry, context, view(pair), out).status == Status::ok);
-        CHECK(out == record(enabled[15], opposite(direction), true));
-        auto counted = record(enabled[16], direction, true);
+        CHECK(out == record(enabled[13], opposite(direction), true));
+        auto counted = record(enabled[14], direction, true);
         std::copy_n(input.data() + header(direction), counted.size() - header(direction) - 1,
                     counted.begin() + static_cast<std::ptrdiff_t>(header(direction)));
         context.retiring_permits[0] = {0x660b, 0, peer(3).mac};
@@ -378,7 +379,7 @@ void bounds_and_transactions() {
         auto invalid_context = context; invalid_context.direction = static_cast<LobbyDirection>(255);
         failure(f, invalid_context, view(input), Status::invalid_argument);
         for (const std::uint32_t sequence : {0U, 1U, 0x80000000U, 0xfffffffeU, 0xffffffffU, 0U}) {
-            const auto packet = datagram(record(enabled[14], direction), sequence);
+            const auto packet = datagram(record(enabled[12], direction), sequence);
             LobbyBytes out, repeat;
             CHECK(translate_lobby_datagram(*f.registry, context, view(packet), out).status == Status::ok);
             CHECK(translate_lobby_datagram(*f.registry, context, view(packet), repeat).status == Status::ok);
@@ -388,8 +389,8 @@ void bounds_and_transactions() {
     // Exactly8192 target bytes:260 empty +4 identity +4 identity/count records.
     LobbyBytes psp = datagram({});
     for (unsigned i = 0; i < 260; ++i) append(psp, record(enabled[0], directions[0]));
+    for (unsigned i = 0; i < 4; ++i) append(psp, record(enabled[12], directions[0]));
     for (unsigned i = 0; i < 4; ++i) append(psp, record(enabled[14], directions[0]));
-    for (unsigned i = 0; i < 4; ++i) append(psp, record(enabled[16], directions[0]));
     LobbyBytes native;
     auto result = translate_lobby_datagram(*f.registry, f.context(directions[0]), view(psp), native);
     CHECK(result.status == Status::ok && result.records == 268 && native.size() == 8192);
@@ -400,9 +401,9 @@ void bounds_and_transactions() {
     failure(f, f.context(directions[0]), view(expanded), Status::too_large, true);
     native.push_back(0); failure(f, f.context(directions[1]), view(native), Status::too_large, true);
     // In-place caller storage remains safe: input is borrowed until final publish.
-    auto in_place = datagram(record(enabled[14], directions[0]));
+    auto in_place = datagram(record(enabled[12], directions[0]));
     CHECK(translate_lobby_datagram(*f.registry, f.context(directions[0]), view(in_place), in_place).status == Status::ok);
-    CHECK(in_place == datagram(record(enabled[14], directions[1])));
+    CHECK(in_place == datagram(record(enabled[12], directions[1])));
     const auto context = f.context(directions[0]);
     const auto valid = record(enabled[0], directions[0]);
     const auto before = f.snapshot();
@@ -436,7 +437,7 @@ void stream_harness() {
     Fixture f;
     for (const auto direction : directions) {
         const auto context = f.context(direction);
-        for (const auto row_index : {0U,14U,15U,16U}) {
+        for (const auto row_index : {0U,12U,13U,14U}) {
             const auto input = record(enabled[row_index], direction);
             const auto expected = record(enabled[row_index], opposite(direction));
             for (std::size_t split = 0; split <= input.size(); ++split) {
@@ -466,10 +467,10 @@ void stream_harness() {
             }
             CHECK(all == expected);
         }
-        const auto one = record(enabled[14], direction);
-        const auto two = record(enabled[15], direction);
-        const auto target_one = record(enabled[14], opposite(direction));
-        const auto target_two = record(enabled[15], opposite(direction));
+        const auto one = record(enabled[12], direction);
+        const auto two = record(enabled[13], direction);
+        const auto target_one = record(enabled[12], opposite(direction));
+        const auto target_two = record(enabled[13], opposite(direction));
         auto combined = one; append(combined, two); combined.push_back(one[0]);
         SyntheticLobbyRecordStream stream(*f.registry);
         LobbyBytes out;
@@ -501,8 +502,8 @@ void stream_harness() {
     const auto a = f.context(directions[0]);
     auto b = a; b.source = peer(3).mac;
     auto c = f.context(directions[1]);
-    const auto pa = record(enabled[14], a.direction);
-    const auto pc = record(enabled[15], c.direction);
+    const auto pa = record(enabled[12], a.direction);
+    const auto pc = record(enabled[13], c.direction);
     SyntheticLobbyRecordStream isolated(*f.registry);
     LobbyBytes out;
     CHECK(isolated.feed(a, {pa.data(), 1}, out).status == Status::ok && out.empty());
@@ -510,11 +511,11 @@ void stream_harness() {
     CHECK(isolated.feed(c, {pc.data(), 3}, out).status == Status::ok && out.empty());
     CHECK(isolated.stream_count() == 3 && isolated.buffered_bytes() == 6);
     CHECK(isolated.feed(b, {pa.data() + 2, pa.size() - 2}, out).status == Status::ok);
-    CHECK(out == record(enabled[14], opposite(b.direction)));
+    CHECK(out == record(enabled[12], opposite(b.direction)));
     CHECK(isolated.feed(c, {pc.data() + 3, pc.size() - 3}, out).status == Status::ok);
-    CHECK(out == record(enabled[15], opposite(c.direction)));
+    CHECK(out == record(enabled[13], opposite(c.direction)));
     CHECK(isolated.feed(a, {pa.data() + 1, pa.size() - 1}, out).status == Status::ok);
-    CHECK(out == record(enabled[14], opposite(a.direction)));
+    CHECK(out == record(enabled[12], opposite(a.direction)));
     SyntheticLobbyRecordStream limited(*f.registry, 1);
     CHECK(limited.feed(a, {pa.data(), 1}, out).status == Status::ok);
     out = sentinel;
@@ -540,7 +541,7 @@ void stream_harness() {
     CHECK(f.registry->connect(f.generation, peer(3)) == Status::ok);
     limited.reset(fresh);
     CHECK(limited.feed(fresh, view(pa), out).status == Status::ok);
-    CHECK(out == record(enabled[14], directions[1]));
+    CHECK(out == record(enabled[12], directions[1]));
     // Aggregate expansion is also bounded for one synthetic feed.
     limited.reset();
     LobbyBytes many;

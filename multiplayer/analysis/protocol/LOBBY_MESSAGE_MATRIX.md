@@ -1,5 +1,11 @@
 # Stage 3D lobby message matrix
 
+**Stage 4D.1 correction:** rows 14 and 21 are not HEADER_ONLY on success. Their constructors
+call PSP `088B63A4` / native `100012B18` to append a structured room advertisement. Row 14
+has an empty `0x8000` response; row 21 requires the body. The historical classifications, totals
+and default 17-row claims below are superseded by the [current bounded quest schemas](../../docs/STAGE4D1_QUEST_ADVERTISEMENT_JOINING.md).
+The corrected default table has 15 rows; quest schemas require `experimental_hall`.
+
 All addresses are **virtual addresses**: PSP `0x088...` MIPS; native `0x100...` ARM64. Original symbols were not recovered. CONFIRMED denotes static constructor/decoder/dispatch evidence; interpretation is INFERRED, new adapter policy PROPOSED, missing facts UNKNOWN. No interoperability is VERIFIED. Inputs and processor limits remain those in [PSP identity](../psp/BINARY_IDENTITY.md) and [native identity](../ios/BINARY_IDENTITY.md).
 
 ## Scope and classification

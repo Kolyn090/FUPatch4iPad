@@ -44,13 +44,13 @@ void scenario_c(Network& n){n.setup();const auto a=n.acquire(0,10000);const auto
         n.psp_datagram(0,10000,incoming);n.deliver();r=n.session(0).receive_lobby(a,out);CHECK(r.status==Status::ok&&r.consumed&&out.bytes==expected_native);
         CHECK(out.source==mac(4)&&out.source_port==10000&&out.destination_port==10000);
     }
-    n.step("C actual native-to-native virtual PDP and targeted inner broadcast");const auto inner=record(supported[14],true,mac(2));const auto psp_inner=record(supported[14],false,mac(2));
+    n.step("C actual native-to-native virtual PDP and targeted inner broadcast");const auto inner=record(supported[12],true,mac(2));const auto psp_inner=record(supported[12],false,mac(2));
     operations=n.send_lobby(0,a,test::broadcast_mac,datagram(inner));CHECK(operations.size()==2);
     for(const auto op:operations)n.send_datagram(0,op);CHECK(n.snapshot(1).pdp.received==0);n.deliver();
     CHECK(n.psp_received.back()==datagram(psp_inner));CHECK(n.session(1).receive_lobby(*n.node(1).udp[0],out).status==Status::ok&&out.bytes==datagram(inner)&&out.source==mac(1));
-    Bytes combined=record(supported[0],true,mac(4));append(combined,record(supported[15],true,mac(4)));Bytes expected=record(supported[0],false,mac(4));append(expected,record(supported[15],false,mac(4)));
+    Bytes combined=record(supported[0],true,mac(4));append(combined,record(supported[13],true,mac(4)));Bytes expected=record(supported[0],false,mac(4));append(expected,record(supported[13],false,mac(4)));
     operations=n.send_lobby(0,a,mac(4),datagram(combined,{0,0,0,0}));n.send_datagram(0,operations[0]);n.deliver();CHECK(n.psp_received.back()==datagram(expected,{0,0,0,0}));
-    n.step("C all 21 unsupported rows remain rejected");
+    n.step("C all 23 default-disabled rows remain rejected");
     for(const auto& row:unsupported){const auto native=datagram(record(row,true,mac(4)));std::vector<TransportOperation> unchanged{{{99,99},99}};
         CHECK(n.session(0).send_lobby(a,mac(4),lobby_input(native),unchanged)==Status::unsupported_schema&&unchanged[0].id==99&&n.snapshot(0).pdp.pending==0);
         n.psp_datagram(0,10000,datagram(record(row,false,mac(1))));n.deliver();out.bytes={99};r=n.session(0).receive_lobby(a,out);CHECK(r.status==Status::unsupported_schema&&r.consumed&&out.bytes==Bytes{99});
@@ -175,7 +175,7 @@ void extra_boundaries(Totals& totals,const Schedule& schedule){
             CHECK(n.session(0).health().last_failure==(timer==5?Status::cancelled:Status::timeout));n.deliver_control();
         },config);
     }
-    run(totals,schedule,"allocation-and-publication-retry",2,[](Network& n){n.setup();const auto h=n.acquire(0,10000);const auto data=datagram(record(supported[15],true,mac(4)));
+    run(totals,schedule,"allocation-and-publication-retry",2,[](Network& n){n.setup();const auto h=n.acquire(0,10000);const auto data=datagram(record(supported[13],true,mac(4)));
         for(int fault=0;fault<14;++fault){std::vector<TransportOperation> ops{{{99,99},99}};test::fail_allocation_after=fault;const auto status=n.session(0).send_lobby(h,test::broadcast_mac,lobby_input(data),ops);test::fail_allocation_after=-1;
             CHECK(status==Status::ok||status==Status::resource_exhausted);if(status==Status::ok){CHECK(ops.size()==2);for(auto op:ops){n.expect(0,op,false);CHECK(n.session(0).pdp_cancel(op)==Status::ok);}n.collect(0);}else CHECK(ops[0].id==99&&n.snapshot(0).pdp.pending==0);}
         n.session(0).invalidate();n.collect(0);n.reset_control(0);n.log_in(0);n.join_room(0,false);Bytes all;

@@ -2,6 +2,7 @@
 // layouts follow STAGE4B_LOBBY_SCHEMAS.md; no captured payload, real name, save ID or device id.
 #include "mhnet/lobby_codec.hpp"
 #include "mhnet/identity.hpp"
+#include "mhnet/native_lobby.hpp"
 #include "test_support.hpp"
 
 #include <algorithm>
@@ -349,7 +350,133 @@ void atomicity_and_context() {
     CHECK(f.registry->remove(f.generation, peer(2).mac) == Status::ok);
     fails(f, f.context(P2N), md_record(true, m), Status::missing_membership);
 }
+// Quest fixtures are assembled independently in the two wire layouts.
+LobbyBytes quest_identity(bool form, unsigned id) {
+    LobbyBytes out(2, 0); put16(out, 0, form ? 8 : 16);
+    append(out, identity(form, static_cast<std::uint8_t>(id)));
+    if (form) append(out, {0, 0});
+    return out;
+}
+LobbyBytes quest_record(bool form, unsigned key, unsigned kind, unsigned dest, const LobbyBytes& body,
+                        unsigned status = 0) {
+    Header h; h.family = 1; h.key = static_cast<std::uint16_t>(key); h.kind = static_cast<std::uint8_t>(kind);
+    h.repeat = (key == 0x6603 || key == 0x6604 || key == 0x6605) ? 5 : 0;
+    h.destination = static_cast<std::uint8_t>(dest); h.status = static_cast<std::uint16_t>(status);
+    return record(form, h, body);
+}
+LobbyBytes quest_ad(bool form, unsigned key = 0x6606, unsigned owner = 2) {
+    auto body = quest_identity(form, owner);
+    append(body, {0, 66});
+    LobbyBytes text(66, 0); text[0] = 'Q'; text[1] = 0; append(body, text);
+    append(body, {0, 0, 0x27, 0x11, 0, 1, 4, 0x12, 0x34, 0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88});
+    return quest_record(form, key, 0x10, key == 0x6606 ? 0 : 1, body);
+}
+LobbyBytes quest_join(bool form, bool password = false) {
+    LobbyBytes body{0x12, 0x34};
+    if (password) append(body, descriptor(u"1234")); else append(body, {0, 0});
+    append(body, descriptor(u"AB")); append(body, minidata(form, canonical(sample_minidata())));
+    return quest_record(form, 0x6603, 1, 1, body);
+}
+LobbyBytes quest_member(bool form, unsigned id, bool flag = false) {
+    auto body = quest_identity(form, id); append(body, descriptor(u"AB"));
+    append(body, minidata(form, canonical(sample_minidata())));
+    if (flag) body.push_back(0xa5);
+    return body;
+}
+LobbyBytes quest_roster(bool form, std::initializer_list<unsigned> ids = {2, 1}) {
+    LobbyBytes body{static_cast<std::uint8_t>(ids.size())};
+    for (auto id : ids) append(body, quest_member(form, id, true));
+    return quest_record(form, 0x6605, 2, 1, body);
+}
+void quest_workflow() {
+    Fixture f;
+    for (const auto d : {P2N, N2P}) {
+        const bool form = psp(d);
+        std::vector<std::pair<LobbyBytes, LobbyBytes>> cases;
+        for (unsigned key : {0x6602U, 0x6606U}) cases.push_back({quest_ad(form, key), quest_ad(!form, key)});
+        for (bool password : {false, true}) cases.push_back({quest_join(form, password), quest_join(!form, password)});
+        cases.push_back({quest_roster(form), quest_roster(!form)});
+        cases.push_back({quest_roster(form, {2, 3, 1}), quest_roster(!form, {2, 3, 1})});
+        cases.push_back({quest_record(form, 0x6608, 0x10, 0, quest_member(form, 3)), quest_record(!form, 0x6608, 0x10, 0, quest_member(!form, 3))});
+        cases.push_back({quest_record(form, 0x6604, 1, 1, {0x12, 0x34}), quest_record(!form, 0x6604, 1, 1, {0x12, 0x34})});
+        cases.push_back({quest_record(form, 0x6602, 0x10, 1, {}, 0x8000), quest_record(!form, 0x6602, 0x10, 1, {}, 0x8000)});
+        cases.push_back({quest_record(form, 0x6605, 2, 1, {}, 0x8014), quest_record(!form, 0x6605, 2, 1, {}, 0x8014)});
+        // Existing control/identity grammars required for discovery, join result, cancellation.
+        for (const auto key : {0x6601U, 0x6603U, 0x6604U, 0x6605U}) {
+            const auto kind = key == 0x6603 || key == 0x6604 ? 2U : key == 0x6605 ? 1U : 0x10U;
+            cases.push_back({quest_record(form, key, kind, key == 0x6601 ? 0 : 1, {}), quest_record(!form, key, kind, key == 0x6601 ? 0 : 1, {})});
+        }
+        cases.push_back({quest_record(form, 0x6507, 0x10, 0, quest_identity(form, 2)), quest_record(!form, 0x6507, 0x10, 0, quest_identity(!form, 2))});
+        auto changed = quest_identity(form, 2); append(changed, quest_identity(form, 3));
+        auto changed_other = quest_identity(!form, 2); append(changed_other, quest_identity(!form, 3));
+        cases.push_back({quest_record(form, 0x6609, 0x10, 0, changed), quest_record(!form, 0x6609, 0x10, 0, changed_other)});
+        auto n = quest_identity(form, 2); n.push_back(2);
+        auto other = quest_identity(!form, 2); other.push_back(2);
+        cases.push_back({quest_record(form, 0x660b, 0x10, 0, n), quest_record(!form, 0x660b, 0x10, 0, other)});
+        for (const auto& pair : cases) {
+            ok(f, d, pair.first, pair.second);
+            if (!form) {
+                const auto packet = datagram(pair.first);
+                CHECK(native::outbound_lobby_eligible(packet.data(), packet.size()));
+            }
+        }
+        for (std::size_t i = 0; i < 10; ++i) fails(f, f.context(d, false), cases[i].first, Status::unsupported_schema);
+        const auto ad = quest_ad(form);
+        fails(f, f.context(d, false), ad, Status::unsupported_schema);
+        const std::size_t sh = form ? 20U : 30U, iw = form ? 10U : 18U;
+        auto bad = ad; bad[sh] = 1; fails(f, f.context(d), bad, Status::malformed_record);
+        bad = quest_ad(form, 0x6606, 3); fails(f, f.context(d), bad, Status::malformed_record);
+        bad = ad; put16(bad, sh + iw, 65); fails(f, f.context(d), bad, Status::malformed_record);
+        for (const auto field : {4U, 5U, 6U}) {
+            bad = ad; bad[sh + iw + 68 + field] = 5; fails(f, f.context(d), bad, Status::malformed_record);
+        }
+        bad = ad; bad[sh - 4] = 5; fails(f, f.context(d), bad, Status::malformed_record);
+        bad = ad; bad[8] = 0x80; fails(f, f.context(d), bad, Status::malformed_record);
+        bad = quest_join(form); put16(bad, sh + 2, 18); fails(f, f.context(d), bad, Status::malformed_record);
+        bad = quest_join(form); put16(bad, sh + 4, 17); fails(f, f.context(d), bad, Status::malformed_record);
+        bad = quest_join(form); bad[sh + 4 + 20 + 2 + 0x7c] = 1; fails(f, f.context(d), bad, Status::malformed_record);
+        bad = quest_roster(form); bad[8] = 0x80; fails(f, f.context(d), bad, Status::malformed_record);
+        bad = quest_roster(form, {2, 2}); fails(f, f.context(d), bad, Status::malformed_record);
+        bad = quest_roster(form, {3, 1}); fails(f, f.context(d), bad, Status::malformed_record);
+        // Original native/PSP constructor row20 uses repeat5, including a one-member reply.
+        ok(f, d, quest_roster(form, {2}), quest_roster(!form, {2}));
+        bad = quest_roster(form, {2}); bad[sh - 4] = 0;
+        fails(f, f.context(d), bad, Status::malformed_record);
+        // Outer sendUDPALL is not permission to broadcast the inner roster response.
+        bad = quest_roster(form, {2});
+        const auto broadcast = identity(form, 0);
+        std::copy(broadcast.begin(), broadcast.end(), bad.begin() + 10);
+        fails(f, f.context(d), bad, Status::malformed_record);
+        bad = quest_roster(form); bad[sh] = 4; fails(f, f.context(d), bad, Status::malformed_record);
+        // The unchanged 768-byte cap rejects a four-person roster in BOTH layouts.
+        bad = quest_roster(form, {2, 3, 1, 2}); fails(f, f.context(d), bad, Status::too_large);
+        for (const auto& packet : {ad, quest_join(form), quest_roster(form)}) {
+            for (std::size_t nbytes = 0; nbytes < packet.size(); ++nbytes) {
+                LobbyBytes out = sentinel;
+                CHECK(translate_lobby_record(*f.registry, f.context(d), {packet.data(), nbytes}, out).status != Status::ok);
+                CHECK(out == sentinel);
+            }
+            bad = packet; bad.push_back(0);
+            fails(f, f.context(d), bad, Status::malformed_record, Status::truncated);
+        }
+        // A supported advertisement must not make a following opaque X body eligible.
+        auto batch = datagram(ad); append(batch, x_record(form, 0x6402, 2, 0, LobbyBytes(16)));
+        LobbyBytes out = sentinel;
+        CHECK(translate_lobby_datagram(*f.registry, f.context(d), view(batch), out).status == Status::unsupported_schema && out == sentinel);
+        if (!form) CHECK(!native::outbound_lobby_eligible(batch.data(), batch.size()));
+        CHECK(f.registry->remove(f.generation, peer(3).mac) == Status::ok);
+        fails(f, f.context(d), quest_ad(form, 0x6606, 3), Status::missing_membership);
+        CHECK(f.registry->release_retiring(f.generation, peer(3).mac) == Status::ok);
+        CHECK(f.registry->connect(f.generation, peer(3)) == Status::ok);
+        // Fragmented record sizing uses the same quest table.
+        SyntheticLobbyRecordStream stream(*f.registry); out = sentinel;
+        CHECK(stream.feed(f.context(d), {ad.data(), sh}, out).status == Status::ok && out.empty());
+        CHECK(stream.feed(f.context(d), {ad.data() + sh, ad.size() - sh}, out).status == Status::ok);
+        CHECK(out == quest_ad(!form));
+    }
+}
 void suite() {
+    quest_workflow();
     directed_state_request();
     disabled_by_default();
     participant_records();

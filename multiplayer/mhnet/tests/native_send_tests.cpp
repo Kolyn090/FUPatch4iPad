@@ -283,6 +283,19 @@ void initialization_exchange() {
         }
     }
 }
-void suite() { eligibility(); atomic_admission_and_fifo(); revocation_and_consume_once(); gates_errors_and_reuse(); routing_and_bookkeeping(); admission_clock_expiry(); send_fidelity(); initialization_exchange(); }
+void quest_permits() {
+    const auto native = quest_advertisement(false, local.mac);
+    const auto expected = quest_advertisement(true, local.mac);
+    { Rig r; r.submit(native); r.send(); r.send();
+      CHECK(r.calls.sent.size() == 2 && r.calls.sent[0] == expected && r.calls.sent[1] == expected);
+      CHECK(r.calls.targets[0].port == 10000 && r.calls.targets[1].port == 10000); }
+    { Rig r; r.submit(native); SendPermit permit;
+      CHECK(r.bridge->prepare_native_send(permit) == Status::ok);
+      r.adapter.udp_close(); CHECK(!r.adapter.commit_send(permit));
+      CHECK(r.bridge->finish_native_send(permit, false) == Status::refused && r.calls.sent.empty()); }
+    { Rig r; const auto request = quest_join_request(false, a.mac); r.submit(request, a.mac); r.send();
+      CHECK(r.calls.sent.size() == 1 && r.calls.sent[0] == quest_join_request(true, a.mac)); }
+}
+void suite() { quest_permits(); eligibility(); atomic_admission_and_fifo(); revocation_and_consume_once(); gates_errors_and_reuse(); routing_and_bookkeeping(); admission_clock_expiry(); send_fidelity(); initialization_exchange(); }
 }
 int main() { return test::run("native_send",suite); }

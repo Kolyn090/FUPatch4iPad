@@ -62,7 +62,7 @@ using namespace mhnet::native;
 
 namespace {
 
-constexpr const char* kVersion = "4C.3D-notification-attribution-1";
+constexpr const char* kVersion = "4D.1.1-quest-details-confirmation-1";
 constexpr const char* kExpectedBundleId = "local.fupatch.mhfu.mhnet";   // Compared only; never logged.
 
 // Diagnostic channels (rate limiting and call summaries); at most mhnet_probe::kChannels.

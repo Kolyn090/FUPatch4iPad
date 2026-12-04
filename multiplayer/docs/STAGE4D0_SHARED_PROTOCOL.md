@@ -89,3 +89,12 @@ No new Ghidra run, packet enumeration, evidence reconciliation, regression tests
 IPA or experiment was needed. Shared framing is confirmed; universal payload/gameplay
 compatibility and the quest-posting root cause are not. This is a strategy, not Stage4D.1
 implementation or authorization to loosen current gates.
+
+## Stage 4D.1 outcome
+
+The authorized implementation follows this decision. A representative native/PSP quest acceptance
+trace identifies structured room advertisement `0x6606`, with `0x6602` discovery replies, rather
+than an added X type. The previously missed shared room-writer helper corrects the older
+HEADER_ONLY classification for those two rows. Bounded joining/member-list/cancellation support
+and offline verification are recorded in [Stage 4D.1](STAGE4D1_QUEST_ADVERTISEMENT_JOINING.md).
+Physical quest-board/join/cancel acceptance remains pending; gameplay/PTP remain restricted.

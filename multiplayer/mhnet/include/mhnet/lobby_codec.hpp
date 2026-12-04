@@ -31,6 +31,7 @@ struct LobbyContext {
     bool allow_local_source{}; // Explicit outbound/synthetic opt-in; default remote-only.
     // Stage 4B.5 experimental opt-in, disabled by default: minimum Gathering Hall schemas
     // 0x6005/0x6201/0x6202, 0x6101, 0x6402 nested types 10/14 and 0x6404 nested type 15.
+    // Also admits the bounded Stage 4D.1 room advertisement/join/cancel schemas.
     // Codec-only: grants no transport send, native delivery or game synchronization.
     bool experimental_hall{};
     std::array<LobbyRetiringPermit, 2> retiring_permits{};
@@ -68,6 +69,10 @@ LobbyResult inspect_lobby_route(const LobbyContext& context, LobbyInput input, L
 // and health checks remain each caller's own admission rules.
 Status preflight_outbound_lobby_route(const LobbyContext& context, const MacAddress& outer_destination,
                                       LobbyInput input, LobbyRoute& route) noexcept;
+
+// Stage 4D.1 transmission shape gate for one complete native quest record. Uses the
+// same bounded schema table as translation. Identity/body semantics still require the codec.
+bool quest_lobby_record_eligible(LobbyInput input) noexcept;
 
 // Complete input only. On failure out is unchanged; registry is never mutated.
 LobbyResult translate_lobby_record(const PeerRegistry& registry, const LobbyContext& context,

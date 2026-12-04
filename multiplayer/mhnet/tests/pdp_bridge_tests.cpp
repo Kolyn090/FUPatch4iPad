@@ -422,7 +422,26 @@ void directed_state_request_receive() {
     CHECK(r.bridge->receive_lobby(received)==Status::invalid_endpoint);
     CHECK(r.calls.sent.empty());
 }
+void quest_exchange() {
+    Rig r; CHECK(r.bridge->open() == Status::ok);
+    const auto ad = quest_advertisement(false, local.mac);
+    PdpBridgeSubmit submitted;
+    CHECK(r.bridge->submit_lobby(kBroadcastMac, {ad.data(), ad.size()}, submitted) == Status::ok);
+    CHECK(r.bridge->pump() == Status::ok && r.calls.sent.size() == 2);
+    CHECK(r.calls.sent[0].bytes == quest_advertisement(true, local.mac));
+    const auto request = quest_join_request(true, local.mac);
+    r.calls.inject(10000, psp_a.ipv4, 10000, request);
+    CHECK(r.bridge->pump() == Status::ok); NativeLobbyDatagram received;
+    CHECK(r.bridge->receive_lobby(received) == Status::ok);
+    CHECK(received.bytes == quest_join_request(false, local.mac) && received.source == psp_a.mac);
+    // A correctly structured room advertisement cannot redirect another hunter's identity.
+    r.calls.inject(10000, psp_a.ipv4, 10000, quest_advertisement(true, psp_b.mac));
+    CHECK(r.bridge->pump() == Status::ok);
+    CHECK(r.bridge->receive_lobby(received) == Status::malformed_record);
+    CHECK(r.bridge->close() == Status::ok && r.io.stats().live == 0);
+}
 void suite() {
+    quest_exchange();
     directed_state_request_receive();
     ownership_and_gate(); bind_failures(); inbound(); receive_consumption_and_full_staging_barrier(); native_receive_failure_handoff(); outbound(); bounds_and_lifecycle();
     input_validation_and_routing(); receive_only_transport_gate(); bounded_completions(); closure_and_failures(); deadline_and_generation();

@@ -1263,6 +1263,96 @@ static void test_lobby_bidirectional(GameCenterSupport* g) {
     CHECK(calls_total()==0); mhnet_native_shutdown();
 }
 
+// Stage 4D.1: independent synthetic layouts exercise the installed hook/owner/permit path.
+static std::vector<std::uint8_t> quest_test_wire(bool psp, unsigned key, unsigned kind,
+        const MacAddress& destination, const std::vector<std::uint8_t>& body) {
+    std::vector<std::uint8_t> packet{0x11,0x22,0x33,0x44,1,static_cast<std::uint8_t>(kind),
+        static_cast<std::uint8_t>(key >> 8),static_cast<std::uint8_t>(key),
+        static_cast<std::uint8_t>(body.size() >> 8),static_cast<std::uint8_t>(body.size()),0x12,0x34,0,0};
+    if (psp) packet.insert(packet.end(), destination.begin(), destination.end());
+    else {
+        NativePeerAlias alias{};
+        CHECK((destination == kBroadcastMac ? encode_broadcast(destination, alias) : encode_unicast(destination, alias)) == Status::ok);
+        packet.insert(packet.end(), alias.begin(), alias.end());
+    }
+    const bool retry = key == 0x6603 || key == 0x6604 || key == 0x6605;
+    packet.insert(packet.end(), {static_cast<std::uint8_t>(retry ? 5 : 0),0,255,255});
+    packet.insert(packet.end(), body.begin(), body.end()); return packet;
+}
+static std::vector<std::uint8_t> quest_test_identity(bool psp, const MacAddress& mac) {
+    std::vector<std::uint8_t> body{0,static_cast<std::uint8_t>(psp ? 8 : 16)};
+    if (psp) { body.insert(body.end(),mac.begin(),mac.end()); body.insert(body.end(),{0,0}); }
+    else { NativePeerAlias a{}; CHECK(encode_unicast(mac,a)==Status::ok); body.insert(body.end(),a.begin(),a.end()); }
+    return body;
+}
+static std::vector<std::uint8_t> quest_test_ad(bool psp, const MacAddress& owner) {
+    auto body=quest_test_identity(psp,owner); body.insert(body.end(),{0,66}); body.resize(body.size()+66,0);
+    body.insert(body.end(),{0,0,0x27,0x11,0,1,4,0x12,0x34,1,2,3,4,5,6,7,8});
+    return quest_test_wire(psp,0x6606,0x10,kBroadcastMac,body);
+}
+static std::vector<std::uint8_t> quest_test_participant(bool psp) {
+    std::vector<std::uint8_t> body(20,0); body[1]=18; body[2]='A'; body[4]='B';
+    const std::size_t n=psp?0xa0:0xba;
+    body.push_back(0); body.push_back(static_cast<std::uint8_t>(n)); body.resize(body.size()+n,0);
+    body[22+(psp?0x9f:0xb9)]=2; return body;
+}
+static void test_quest_workflow(GameCenterSupport* g) {
+    const MacAddress local{2,0x4d,0x48,0,0,1};
+    for (bool writer_failure : {false,true}) {
+        FakePro pro; pro.members={remote()}; FakeUdp udp;
+        reset_lobby(pro,write_config("quest.json",config_with("\"lobby_udp\": \"bidirectional\"").c_str()),
+                    {},0,nullptr,LobbyUdpMode::bidirectional,&udp);
+        [g authenticatePlayer]; enter(g); CHECK(poll_first(g,kFlagSuccess)==kFlagSuccess); CHECK([g UdpOpen]==1);
+        auto* adapter=mhnet_native_test_adapter(); auto* owner=mhnet_native_test_owner();
+        CHECK(wait_for([&] { ReceiveContext c; return adapter->receive_request(c)&&adapter->receive_ready(c); }));
+        mhnet_probe::test_inject_write_failure(writer_failure);
+        const auto advertisement=quest_test_ad(false,local), expected=quest_test_ad(true,local);
+        CHECK([g sendUDPALL:envelope(advertisement)]==0);
+        CHECK(wait_for([&] { std::lock_guard<std::mutex> lock(udp.m); return udp.sent.size()==1; }));
+        { std::lock_guard<std::mutex> lock(udp.m); CHECK(udp.sent[0]==expected); }
+        // PSP join reaches native intact after structural conversion.
+        std::vector<std::uint8_t> pbody{0x12,0x34,0,0}, nbody=pbody;
+        const auto pp=quest_test_participant(true), np=quest_test_participant(false);
+        pbody.insert(pbody.end(),pp.begin(),pp.end()); nbody.insert(nbody.end(),np.begin(),np.end());
+        udp.inject(10000,remote().ipv4,10000,quest_test_wire(true,0x6603,1,local,pbody));
+        CHECK(wait_for([&] { return owner->stats().lobby_rx_enqueued==1; }));
+        std::vector<char> buffer(1024); char sender[16]{}; unsigned short port{};
+        const auto joined=quest_test_wire(false,0x6603,1,local,nbody);
+        CHECK([g receiveUDP:buffer.data() maxLength:1024 sender:sender recvPort:&port]==static_cast<int>(joined.size()));
+        CHECK(port==10000 && std::memcmp(buffer.data(),joined.data(),joined.size())==0);
+        // Native acknowledges, supplies the game-owned member order, then cancels posting.
+        const auto result=quest_test_wire(false,0x6603,2,remote().mac,{});
+        CHECK([g sendUDP:envelope(result) playerID:@"024d48000002"]==0);
+        std::vector<std::uint8_t> nb{2},pb{2};
+        for(const auto& mac:{local,remote().mac}) {
+            const auto ni=quest_test_identity(false,mac), pi=quest_test_identity(true,mac);
+            nb.insert(nb.end(),ni.begin(),ni.end()); nb.insert(nb.end(),np.begin(),np.end()); nb.push_back(0);
+            pb.insert(pb.end(),pi.begin(),pi.end()); pb.insert(pb.end(),pp.begin(),pp.end()); pb.push_back(0);
+        }
+        const auto roster=quest_test_wire(false,0x6605,2,remote().mac,nb);
+        CHECK([g sendUDPALL:envelope(roster)]==0); // Broadcast API, explicit inner recipient.
+        auto one_native=quest_test_identity(false,local), one_psp=quest_test_identity(true,local);
+        one_native.insert(one_native.end(),np.begin(),np.end()); one_native.push_back(0);
+        one_psp.insert(one_psp.end(),pp.begin(),pp.end()); one_psp.push_back(0);
+        one_native.insert(one_native.begin(),1); one_psp.insert(one_psp.begin(),1);
+        const auto details=quest_test_wire(false,0x6605,2,remote().mac,one_native);
+        CHECK(details.size()==262 && details[30]==5);
+        CHECK([g sendUDPALL:envelope(details)]==0);
+        const auto cancel=quest_test_wire(false,0x6507,0x10,kBroadcastMac,quest_test_identity(false,local));
+        CHECK([g sendUDPALL:envelope(cancel)]==0);
+        CHECK(wait_for([&] { std::lock_guard<std::mutex> lock(udp.m); return udp.sent.size()==5; }));
+        { std::lock_guard<std::mutex> lock(udp.m);
+          CHECK(udp.sent[1]==quest_test_wire(true,0x6603,2,remote().mac,{}));
+          CHECK(udp.sent[2]==quest_test_wire(true,0x6605,2,remote().mac,pb));
+          CHECK(udp.sent[3]==quest_test_wire(true,0x6605,2,remote().mac,one_psp));
+          CHECK(udp.sent[4]==quest_test_wire(true,0x6507,0x10,kBroadcastMac,quest_test_identity(true,local))); }
+        CHECK([g sendUDPALL:envelope(advertisement,0,20001)]==1);
+        [g UdpClose:0]; CHECK([g sendUDPALL:envelope(advertisement)]==1);
+        cancel_wrapper(g,false); CHECK(wait_for([&] { return adapter->outstanding()==0&&pro.live()==0; }));
+        mhnet_probe::flush(); mhnet_probe::test_inject_write_failure(false); mhnet_native_shutdown();
+    }
+}
+
 static void test_lobby_modes(GameCenterSupport* g) {
     const auto rec = lobby_record(0x6003, 2, "024d48000002\0\0\0\0");
     // Absent field (4C.2 config) and disabled:
@@ -1742,8 +1832,10 @@ int main(int argc, char** argv) {
     const bool send_only = argc == 2 && std::strcmp(argv[1], "--send-fidelity") == 0;
     const bool transport_only = argc == 2 && std::strcmp(argv[1], "--lobby-transport") == 0;
     @autoreleasepool {
-        char templ[] = "/tmp/mhnet-native-test-XXXXXX";
-        const char* dir = mkdtemp(templ);
+        const char* artifact_root = std::getenv("MHNET_TEST_ARTIFACTS");
+        const auto pattern = std::string(artifact_root ? artifact_root : "/tmp") + "/mhnet-native-test-XXXXXX";
+        std::vector<char> templ(pattern.begin(),pattern.end()); templ.push_back(0);
+        const char* dir = mkdtemp(templ.data());
         CHECK(dir != nullptr);
         g_dir = dir;
         Class gcs = objc_getClass("GameCenterSupport");
@@ -1769,6 +1861,7 @@ int main(int argc, char** argv) {
         test_barrier_close_diagnostic(g);
         test_lobby_modes(g);
         test_lobby_bidirectional(g);
+        test_quest_workflow(g);
         test_lobby_dry_run(g, mhnet_probe::log_path());
         test_lobby_capture(g);
         test_lobby_capture_default_limit(g);

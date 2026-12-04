@@ -85,4 +85,18 @@ inline TransportBytes message(bool psp, std::uint16_t key, std::uint32_t type, c
     body.insert(body.end(), length.begin(), length.end()); body.insert(body.end(), x.begin(), x.end());
     return datagram(psp, 1, key, dest, 0, body);
 }
+// Stage 4D.1 synthetic room workflow (independent of the codec).
+inline TransportBytes quest_advertisement(bool psp, const MacAddress& owner, const MacAddress& dest = kBroadcastMac) {
+    TransportBytes body{0, static_cast<std::uint8_t>(psp ? 8 : 16)};
+    const auto id = identity(psp, owner); body.insert(body.end(), id.begin(), id.end());
+    if (psp) body.insert(body.end(), {0, 0});
+    body.insert(body.end(), {0, 66}); body.resize(body.size() + 66, 0);
+    body.insert(body.end(), {0, 0, 0x27, 0x11, 0, 1, 4, 0x12, 0x34, 1, 2, 3, 4, 5, 6, 7, 8});
+    return datagram(psp, 1, dest == kBroadcastMac ? 0x6606 : 0x6602, dest, 0, body);
+}
+inline TransportBytes quest_join_request(bool psp, const MacAddress& owner) {
+    TransportBytes body{0x12, 0x34, 0, 0, 0, 18}; body.resize(24, 0); body[6] = 'A'; body[8] = 'B';
+    const auto md = minidata_body(psp, 2); body.insert(body.end(), md.begin(), md.end());
+    auto out = datagram(psp, 1, 0x6603, owner, 5, body); out[5] = 1; return out;
+}
 } // namespace bridge_test

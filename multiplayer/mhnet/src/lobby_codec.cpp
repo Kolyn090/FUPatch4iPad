@@ -15,13 +15,13 @@ struct Schema {
     std::uint8_t identities;
     bool count;
 };
-constexpr std::array<Schema, 17> schemas{{
+constexpr std::array<Schema, 15> schemas{{
     {2, 0x10, 0x6001, 0, false}, {2, 0x10, 0x6002, 0, false},
     {2, 0x10, 0x6003, 0, false}, {2, 0x10, 0x6004, 0, false},
     {2, 0x10, 0x6205, 0, false}, {1, 0x10, 0x6601, 0, false},
-    {1, 0x10, 0x6602, 0, false}, {1, 0x02, 0x6603, 0, false},
+    {1, 0x02, 0x6603, 0, false},
     {1, 0x02, 0x6604, 0, false}, {1, 0x01, 0x6605, 0, false},
-    {1, 0x10, 0x6606, 0, false}, {1, 0x02, 0x6701, 0, false},
+    {1, 0x02, 0x6701, 0, false},
     {1, 0x10, 0x6703, 0, false}, {1, 0x10, 0x6708, 0, false},
     {1, 0x10, 0x6507, 1, false}, {1, 0x10, 0x6609, 2, false},
     {1, 0x10, 0x660b, 1, true},
@@ -47,6 +47,18 @@ constexpr std::array<HallSchema, 6> hall_schemas{{
     {0x6101, 2, 0x10, 5, HallBody::minidata, HallDestination::broadcast, false},
     {0x6402, 1, 0x10, 0, HallBody::message, HallDestination::broadcast, false},
     {0x6404, 1, 0x10, 0, HallBody::message, HallDestination::unicast, false},
+}};
+// Stage 4D.1: the room advertisement is NOT a sendBinary X type. Both resident
+// room writers emit I + X(66) + 17 shared scalar/free-data bytes. See STAGE4D1.
+enum class QuestBody : std::uint8_t { advertisement, join, leave, roster, participant };
+struct QuestSchema { std::uint16_t key; std::uint8_t kind, repeat; QuestBody body; bool broadcast; };
+constexpr std::array<QuestSchema, 6> quest_schemas{{
+    {0x6602, 0x10, 0, QuestBody::advertisement, false},
+    {0x6606, 0x10, 0, QuestBody::advertisement, true},
+    {0x6603, 1, 5, QuestBody::join, false},
+    {0x6604, 1, 5, QuestBody::leave, false},
+    {0x6605, 2, 5, QuestBody::roster, false},
+    {0x6608, 0x10, 0, QuestBody::participant, true},
 }};
 constexpr std::size_t kDescriptorBytes = 18;
 constexpr std::size_t kPspMinidata = 0xA0;
@@ -136,6 +148,7 @@ struct RecordInfo {
     std::size_t target_body{};
     const HallSchema* hall{};
     std::size_t hall_payload{}; // Nested payload bytes for HallBody::message.
+    const QuestSchema* quest{};
 };
 
 // Experimental header gate: exact family/kind/key, repeat, status and fixed body size.
@@ -164,6 +177,52 @@ LobbyResult inspect_hall_header(const LobbyContext& context, LobbyInput input, s
     return {};
 }
 
+// Header-only sizing is also used by fragment/routing inspection; never read the
+// body here. Counted roster size determines the count before allocation.
+LobbyResult inspect_quest_header(const LobbyContext& context, LobbyInput input, std::size_t header,
+                                 std::size_t body, const QuestSchema& schema, RecordInfo& info) noexcept {
+    const bool psp = from_psp(context);
+    const auto status = be16(input.data + 8);
+    if (input.data[header - 4] != schema.repeat || input.data[header - 2] != 255 ||
+        input.data[header - 1] != 255) return error(Status::malformed_record, header - 4);
+    std::size_t target = body;
+    const std::size_t identity = psp ? 10U : 18U, other_identity = psp ? 18U : 10U;
+    const std::size_t participant = 20 + 2 + (psp ? kPspMinidata : kNativeMinidata);
+    const std::size_t other_participant = 20 + 2 + (psp ? kNativeMinidata : kPspMinidata);
+    if (schema.body == QuestBody::advertisement && schema.key == 0x6602 && status == 0x8000) {
+        if (body != 0) return error(Status::malformed_record, 4);
+    } else if (schema.body == QuestBody::roster && status != 0) {
+        if ((status & 0x8000U) == 0 || body != 0) return error(Status::malformed_record, 8);
+    } else {
+        if (status != 0) return error(Status::malformed_record, 8);
+        switch (schema.body) {
+        case QuestBody::advertisement:
+            if (body != identity + 68 + 17) return error(Status::malformed_record, 4);
+            target = other_identity + 68 + 17; break;
+        case QuestBody::join:
+            // Optional room password is absent or the established 18-byte descriptor.
+            if (body != participant + 4 && body != participant + 22) return error(Status::malformed_record, 4);
+            target = body - participant + other_participant; break;
+        case QuestBody::leave:
+            if (body != 2) return error(Status::malformed_record, 4);
+            break;
+        case QuestBody::roster: {
+            const auto stride = identity + participant + 1;
+            if (body < 1 || (body - 1) % stride != 0) return error(Status::malformed_record, 4);
+            const auto count = (body - 1) / stride;
+            if (count < 1 || count > 4) return error(Status::malformed_record, 4);
+            target = 1 + count * (other_identity + other_participant + 1); break;
+        }
+        case QuestBody::participant:
+            if (body != identity + participant) return error(Status::malformed_record, 4);
+            target = other_identity + other_participant; break;
+        }
+    }
+    if (target > kMaxLobbyBodyBytes) return error(Status::too_large, 4);
+    info = {nullptr, header + body, target, nullptr, 0, &schema};
+    return {};
+}
+
 // Only reads a complete fixed header. Body/schema caps are checked before allocation.
 LobbyResult inspect_header(const LobbyContext& context, LobbyInput input, RecordInfo& info) noexcept {
     const auto header = source_header(context);
@@ -171,6 +230,13 @@ LobbyResult inspect_header(const LobbyContext& context, LobbyInput input, Record
     const auto body = be16(input.data + 4);
     if (body > kMaxLobbyBodyBytes) return error(Status::too_large, 4);
     const auto key = be16(input.data + 2);
+    const auto quest = std::find_if(quest_schemas.begin(), quest_schemas.end(), [&](const QuestSchema& q) {
+        return input.data[0] == 1 && input.data[1] == q.kind && key == q.key;
+    });
+    if (quest != quest_schemas.end()) {
+        if (!context.experimental_hall) return error(Status::unsupported_schema);
+        return inspect_quest_header(context, input, header, body, *quest, info);
+    }
     const auto schema = std::find_if(schemas.begin(), schemas.end(), [&](const Schema& candidate) {
         return candidate.family == input.data[0] && candidate.kind == input.data[1] && candidate.key == key;
     });
@@ -236,6 +302,28 @@ Status nested_member(const PeerRegistry& registry, const LobbyContext& context, 
     return Status::missing_membership;
 }
 
+// Shared I-field conversion for the original identity-list and quest grammars.
+// Caller has proved a complete field and zero-initialized target storage.
+LobbyResult convert_identity_field(const PeerRegistry& registry, const LobbyContext& context,
+                                  const std::uint8_t* source, std::uint8_t* target,
+                                  std::uint16_t key, std::uint8_t slot, std::size_t offset,
+                                  MacAddress& mac) {
+    const std::size_t width = from_psp(context) ? 8 : 16;
+    if (be16(source) != width) return error(Status::malformed_record, offset);
+    NativePeerAlias alias{};
+    if (from_psp(context)) std::copy_n(source + 2, mac.size(), mac.begin());
+    else {
+        const auto status = decode_unicast(source + 2, 16, mac);
+        if (status != Status::ok) return error(status, offset + 2);
+    }
+    const auto status = nested_member(registry, context, key, slot, mac, alias);
+    if (status != Status::ok) return error(status, offset + 2);
+    put_be16(target, from_psp(context) ? 16 : 8);
+    if (from_psp(context)) std::copy(alias.begin(), alias.end(), target + 2);
+    else std::copy(mac.begin(), mac.end(), target + 2); // Canonical PSP residue stays zero.
+    return {};
+}
+
 bool is_broadcast_destination(const LobbyContext& context, const std::uint8_t* destination) noexcept {
     if (from_psp(context)) return std::equal(kBroadcastMac.begin(), kBroadcastMac.end(), destination);
     return std::equal(kBroadcastAlias.begin(), kBroadcastAlias.end(), destination);
@@ -291,6 +379,91 @@ Status convert_minidata(const LobbyContext& context, const std::uint8_t* source,
     out[psp ? kNativeFlag : kPspFlag] = in[flag];
     out[psp ? kNativeStatus : kPspStatus] = in[status];
     return Status::ok;
+}
+
+// Table-proved shared blocks are copied once. Only I and B need ABI conversion.
+// All body accesses below follow exact header sizing and complete-record validation.
+LobbyResult convert_quest_record(const PeerRegistry& registry, const LobbyContext& context,
+                                 LobbyInput input, const RecordInfo& info, LobbyBytes& out) {
+    const auto sh = source_header(context), th = target_header(context);
+    if (input.size < info.source_size) return error(Status::truncated, input.size);
+    const auto& q = *info.quest;
+    if (is_broadcast_destination(context, input.data + 10) != q.broadcast) return error(Status::malformed_record, 10);
+    LobbyBytes result(th + info.target_body, 0);
+    std::copy_n(input.data, 10, result.data()); put_be16(result.data() + 4, info.target_body);
+    auto status = map_header_identity(registry, context, input.data + 10, result.data() + 10);
+    if (status != Status::ok) return error(status, 10);
+    std::copy_n(input.data + sh - 4, 4, result.data() + th - 4);
+    const bool psp = from_psp(context);
+    const auto* in = input.data + sh;
+    auto* target = result.data() + th;
+    const auto copy = [&](std::size_t n) { std::copy_n(in, n, target); in += n; target += n; };
+    const auto identity = [&](MacAddress& mac) -> Status {
+        const std::size_t source_width = psp ? 8U : 16U, target_width = psp ? 16U : 8U;
+        const auto converted = convert_identity_field(registry, context, in, target, q.key, 0,
+                                                       static_cast<std::size_t>(in - input.data), mac);
+        if (converted.status != Status::ok) return converted.status;
+        in += source_width + 2; target += target_width + 2; return Status::ok;
+    };
+    const auto participant = [&]() -> Status {
+        if (be16(in) != 18) return Status::malformed_record;
+        auto st = check_descriptor(context, in + 2);
+        if (st != Status::ok) return st;
+        copy(20);
+        st = convert_minidata(context, in, target);
+        if (st != Status::ok) return st;
+        in += 2 + (psp ? kPspMinidata : kNativeMinidata);
+        target += 2 + (psp ? kNativeMinidata : kPspMinidata); return Status::ok;
+    };
+    if (info.target_body != 0) switch (q.body) {
+    case QuestBody::advertisement: {
+        MacAddress owner{}; status = identity(owner);
+        if (status != Status::ok) return error(status, sh);
+        if (owner != context.source) return error(Status::malformed_record, sh);
+        if (be16(in) != 66) return error(Status::malformed_record, static_cast<std::size_t>(in - input.data));
+        copy(68);
+        // BE32 composite quest/state value, lock byte, current/max membership, BE16 room token,
+        // eight bytes of quest options/seed. No identities/pointers in this block.
+        if (in[4] > 1 || in[5] < 1 || in[5] > in[6] || in[6] > 4) return error(Status::malformed_record, static_cast<std::size_t>(in - input.data));
+        copy(17); break;
+    }
+    case QuestBody::join: {
+        copy(2); // Room token is preserved, never assigned by MHNet.
+        const auto n = be16(in);
+        if (n != 0 && n != 18) return error(Status::malformed_record, static_cast<std::size_t>(in - input.data));
+        const auto expected = info.source_size - sh - (20 + 2 + (psp ? kPspMinidata : kNativeMinidata)) - 4;
+        if (n != expected) return error(Status::malformed_record, static_cast<std::size_t>(in - input.data));
+        copy(2 + n); status = participant(); break;
+    }
+    case QuestBody::leave: copy(2); break;
+    case QuestBody::participant: {
+        MacAddress member{}; status = identity(member);
+        if (status == Status::ok) status = participant();
+        break;
+    }
+    case QuestBody::roster: {
+        const auto count = *in;
+        const auto stride = (psp ? 10U : 18U) + 20 + 2 + (psp ? kPspMinidata : kNativeMinidata) + 1;
+        if (count < 1 || count > 4 || info.source_size - sh != 1 + count * stride) return error(Status::malformed_record, sh);
+        copy(1);
+        std::array<MacAddress, 4> members{};
+        bool has_source = false;
+        for (std::size_t i = 0; i < count; ++i) {
+            status = identity(members[i]);
+            if (status != Status::ok) break;
+            if (std::find(members.begin(), members.begin() + static_cast<std::ptrdiff_t>(i), members[i]) != members.begin() + static_cast<std::ptrdiff_t>(i)) return error(Status::malformed_record, sh);
+            has_source = has_source || members[i] == context.source;
+            status = participant();
+            if (status != Status::ok) break;
+            copy(1); // Game-owned per-member flag and order are preserved.
+        }
+        if (status == Status::ok && !has_source) return error(Status::malformed_record, sh);
+        break;
+    }
+    }
+    if (status != Status::ok) return error(status, static_cast<std::size_t>(in - input.data));
+    if (in != input.data + info.source_size || target != result.data() + result.size()) return error(Status::malformed_record, sh);
+    out = std::move(result); return {Status::ok, info.source_size, 1};
 }
 
 LobbyResult convert_hall_record(const PeerRegistry& registry, const LobbyContext& context,
@@ -370,6 +543,7 @@ LobbyResult convert_hall_record(const PeerRegistry& registry, const LobbyContext
 
 LobbyResult convert_record(const PeerRegistry& registry, const LobbyContext& context,
                             LobbyInput input, const RecordInfo& info, LobbyBytes& out) {
+    if (info.quest != nullptr) return convert_quest_record(registry, context, input, info, out);
     if (info.hall != nullptr) return convert_hall_record(registry, context, input, info, out);
     const auto sh = source_header(context);
     const auto th = target_header(context);
@@ -384,24 +558,10 @@ LobbyResult convert_record(const PeerRegistry& registry, const LobbyContext& con
     std::size_t write = th;
     for (std::uint8_t slot = 0; slot < info.schema->identities; ++slot) {
         const std::size_t width = from_psp(context) ? 8 : 16;
-        if (be16(input.data + read) != width) return error(Status::malformed_record, read);
         MacAddress mac{};
-        NativePeerAlias alias{};
-        if (from_psp(context)) {
-            std::copy_n(input.data + read + 2, mac.size(), mac.begin());
-        } else {
-            status = decode_unicast(input.data + read + 2, 16, mac);
-            if (status != Status::ok) return error(status, read + 2);
-        }
-        status = nested_member(registry, context, info.schema->key, slot, mac, alias);
-        if (status != Status::ok) return error(status, read + 2);
-        put_be16(result.data() + write, from_psp(context) ? 16 : 8);
-        if (from_psp(context)) {
-            std::copy(alias.begin(), alias.end(), result.begin() + static_cast<std::ptrdiff_t>(write + 2));
-        } else {
-            std::copy(mac.begin(), mac.end(), result.begin() + static_cast<std::ptrdiff_t>(write + 2));
-            // Result is zero initialized: canonical PSP auxiliary tail is two zero bytes.
-        }
+        const auto converted = convert_identity_field(registry, context, input.data + read,
+                                                      result.data() + write, info.schema->key, slot, read, mac);
+        if (converted.status != Status::ok) return converted;
         read += 2 + width;
         write += from_psp(context) ? 18 : 10;
     }
@@ -413,6 +573,26 @@ LobbyResult convert_record(const PeerRegistry& registry, const LobbyContext& con
     return {Status::ok, info.source_size, 1};
 }
 } // namespace
+
+bool quest_lobby_record_eligible(LobbyInput input) noexcept {
+    if (!input.data || input.size < 30 || input.size > 30 + kMaxLobbyBodyBytes) return false;
+    LobbyContext context; context.direction = LobbyDirection::native_to_psp; context.experimental_hall = true;
+    RecordInfo info{};
+    if (inspect_header(context, input, info).status != Status::ok || info.source_size != input.size) return false;
+    if (info.quest) return true;
+    // The related empty/identity messages were already supported by the codec.
+    // Do not open matching/start/transition families with this room workflow.
+    const auto key = be16(input.data + 2);
+    if (input.data[0] != 1 || input.data[30 - 2] != 255 || input.data[30 - 1] != 255) return false;
+    const auto kind = input.data[1], repeat = input.data[26];
+    switch (key) {
+    case 0x6601: case 0x6507: case 0x6609: case 0x660b:
+        return kind == 0x10 && repeat == 0 && be16(input.data + 8) == 0;
+    case 0x6603: case 0x6604: return kind == 2 && repeat == 5;
+    case 0x6605: return kind == 1 && repeat == 5 && be16(input.data + 8) == 0;
+    default: return false;
+    }
+}
 
 LobbyResult translate_lobby_record(const PeerRegistry& registry, const LobbyContext& context,
                                    LobbyInput input, LobbyBytes& out) noexcept {
