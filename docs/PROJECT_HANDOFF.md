@@ -1,5 +1,30 @@
 # FUPatch4iPad / MHPatch — Project Handoff
 
+**Stage4D.1.2 corrected, offline PASS:** Stage4D.1.1 details confirmation physically PASSed;
+PSP accepted the quest but hunter status stayed stale and the hunter expired. PID37071 evidence
+is recovered and verified. Corrected minidata room-byte/owner conversion and admitted status3
+presence credit; safeguards and observer retained. Separate unsigned runtime
+`4D.1.2-hunter-quest-state-1` IPA prepared; physical panels/member-list acceptance pending.
+[Canonical evidence, correction and delivery](<../multiplayer/docs/STAGE4D1_2_HUNTER_QUEST_STATE.md>).
+
+
+**Stage 4D.1.1 correction:** hall/post/PSP discovery passed physically; details confirmation failed.
+Original `6605/02` repeat5 was wrongly required to be0. Corrected and focused offline checks PASS;
+separate unsigned IPA prepared, physical retest pending. Destination and lifetime safeguards,
+observer and configuration preserved. [Canonical correction record](../multiplayer/docs/STAGE4D1_1_QUEST_DETAILS_CONFIRMATION.md).
+
+
+**Stage 4D.1 implemented — offline verified, physical acceptance pending.**
+Bounded room advertisement, joining/member lists and cancellation are supported in the existing
+codec and outbound eligibility policy. The post carrier is `0x6606`, not an assumed X type;
+shared blocks are copied and identity/minidata differences reuse structural converters. Existing
+768-byte body limits retain a maximum of three roster entries. Hall functionality and observer
+production sources are preserved; notification remains OPEN/low priority and gifting deferred.
+No gameplay 20001/PTP activation, IPA, physical experiment, commit or push. See the
+[canonical Stage 4D.1 record](../multiplayer/docs/STAGE4D1_QUEST_ADVERTISEMENT_JOINING.md) for evidence, checks and the next two-hunter acceptance step.
+Earlier checkpoint banners below are historical and superseded by this checkpoint.
+
+
 **Stage 4C.3D implementation checkpoint:** [bidirectional lobby UDP](../multiplayer/docs/STAGE4C3D_BIDIRECTIONAL_LOBBY_UDP.md)
 adds atomic outbound identity stamps, frozen recipient routing, consume-once final-send permits,
 independent bridge/socket enforcement, one-shot send accounting and native bidirectional mode.

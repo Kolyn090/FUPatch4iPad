@@ -1,5 +1,9 @@
 # Stage 4D.1 — Quest advertisement and joining
 
+Current result: hall, advertisement and details confirmation physically PASS; PSP accepts quest.
+Hunter status/presence follow-up corrected offline in [Stage4D.1.2](STAGE4D1_2_HUNTER_QUEST_STATE.md);
+new unsigned IPA prepared. Member-list and panel physical acceptance remain pending.
+
 **Implemented; focused offline verification PASS; physical acceptance PENDING.** Baseline
 `220f2d266ba16a2157f28e467a661d91356304e1`, branch `experimental/ppsspp-multiplayer`.
 This increment follows [Stage 4D.0](STAGE4D0_SHARED_PROTOCOL.md). No commit, push, IPA,
