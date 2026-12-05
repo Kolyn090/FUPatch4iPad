@@ -2047,3 +2047,313 @@ Deferred: damage, death, carving and rewards. They need monster authority workin
 - **Next objective after physical acceptance: iPhone 12 compatibility.** Reuse the shared MHNet
   implementation unchanged and first investigate the existing iPhone patch profiles in
   `patches/mhfu-ios.json` before any device-specific change.
+
+## 25. Legacy Capcom reachability gate (iPhone 12 finding, corrected in the shared dylib)
+
+- **Finding (V, native).** In the Online Gathering Hall entry state machine (`0x100217D18`,
+  substate 0), the game calls `0x100457198` before `initMatchMaking` and `authenticatePlayer`
+  (`0x100217E50`). That function runs `SCNetworkReachabilityCreateWithName("www.capcom.co.jp")` and
+  `SCNetworkReachabilityGetFlags`, and returns 1 (reachable over Wi-Fi), 2 (cellular) or 0. Only 1
+  continues; 2 and 0 set error substates 2 and 1. MHNet loads its configuration at the first
+  `authenticatePlayer`, so on a network that cannot reach that host (for example a LAN without
+  Internet) neither the configuration, the backend nor the local-network permission is ever
+  reached. The iPhone 12 log (`4D.3B-monster-sync-1`, 9 lines, no `authenticatePlayer`) matches.
+  This is not device-specific: the gate is unpatched code shared by every profile.
+- **Correction (authorized, `4D.3B-reachability-gate-1`).** After the hooks install on the
+  UUID-verified executable, the dylib rebinds the executable's two lazy symbol pointers
+  (`__DATA,__la_symbol_ptr` `0x1006187D0` CreateWithName, `0x1006187D8` GetFlags). The wrappers
+  call the real functions. A reference created for exactly `www.capcom.co.jp` is remembered. When
+  its flags are queried, the adapter makes the same single-flight configuration decision that
+  `authenticatePlayer` makes. Only if MHNet is selected are the flags reported as Reachable (so the
+  gate returns 1). Otherwise, and for every other host, the real result is returned. Normal
+  behavior without a usable configuration, PRO connection errors and iOS local-network permission
+  handling are unchanged. No executable, layout or protocol change.
+- **Tests:** host `test_reachability_gate`: valid configuration means MHNet, flags 2 and the owner
+  started, and the later `authenticatePlayer` reuses the decision (one load, original not called).
+  Another host keeps its real result and leaves the mode undecided. A missing configuration gives
+  the real result, pass-through and the original `authenticatePlayer`. Native host 2045 checks
+  (normal and ASan); hunter runtime 24. Dylib audit: no exports, no test symbols, no new
+  framework dependency (`dlsym`).
+- **IPA:** `multiplayer/local/iphone12_13_14_gate/MHFU_mhnet_iphone12_13_14.ipa`, SHA-256
+  `14c733eb7a464e6d9772f850a9e98a67859006607414a214f199c3d28d6b6dbf`. The executable is unchanged from
+  the first iPhone IPA (`e21c2085…`, 37 steps, 15 hooks); only the dylib was replaced. The earlier
+  iPhone and iPad IPAs are preserved. Physical acceptance pending.
+
+## 26. Automatic network configuration (runtime `4D.3B-auto-network-1`)
+
+Finding that motivated it: copying one device's `mhnet.json` to another reproduces its `local`
+address (owner preflight `not_found`, status 16, when no interface has it) and its `mac` (the PRO
+server refuses the second login with "Already Existing MAC"), and the static `peers` list excludes
+every player not written into it. Implemented without a new protocol, reusing PRO membership:
+
+- **Required keys:** only `schema` and `server`. Every other key is optional; explicit values keep
+  their previous meaning and validation (backward compatible).
+- **Local IPv4** (`local` absent or `"auto"`): resolved by the owner at every session start
+  (`select_local_interface`): the source address the OS routes toward the PRO server (UDP
+  `connect` + `getsockname`, no traffic) when it is an active LAN interface and not the server;
+  otherwise the unique active LAN interface sharing the longest prefix with the server. A tie fails
+  (`endpoint_conflict`), none fails (`not_found`), both as a preflight start failure. Because it is
+  per session, a network change is followed by the next join. Counted as `local_auto_selected`.
+- **Virtual MAC** (`mac` absent or `"auto"`): `MHNetConfig/mhnet-mac`, generated once per
+  installation (random, locally administered, unicast), written with exclusive create (0600, fsync;
+  a failed write removes it), then reused. An existing invalid file is never overwritten; the
+  configuration is refused (`invalid_mac`, pass-through). The config probe record reports only
+  `local_auto` and `mac_auto` (2 = created now), never the address or MAC.
+- **Peers** (`peers` absent or `[]`): discovery. PRO CONNECT/DISCONNECT membership is the source;
+  any LAN unicast peer is admitted except this device's own address. Non-LAN, loopback and
+  broadcast addresses are still refused, and identity checks (own MAC = `local_identity`,
+  duplicates, session lifetime) are unchanged. A non-empty `peers` list keeps the allow-list.
+- **Defaults:** `port` 27312, `nickname` "MHNet", `halls` {24000: MHP2Q000}, `lobby_udp`
+  bidirectional, `questnet` true when lobby UDP is bidirectional (explicit `false` still disables).
+- **Unchanged:** packet validation and filters, reachability gate, UI profiles, unrestricted
+  diagnostic retention. Without a configuration file (or without `schema`/`server`) MHNet stays
+  pass-through. No server-selection UI yet.
+- **Verification:** core 31/31 (normal and sanitizer), native host 2101 checks (normal and ASan),
+  hunter runtime 24. Physical acceptance pending.
+
+## 27. Stage 4D.3C — native-to-native hall reentry (investigation)
+
+Physical run, runtime `4D.3B-auto-network-1` (PPSSPP log
+`multiplayer/local/auto_network_r1/ppsspp-mhnet-auto-network-20261205-162530.txt`; no native device
+logs were supplied). PASS: automatic configuration, iPad + iPhone + PSP in one hall, both natives
+staying after the PSP leaves, native-to-native quest. Defect: with PPSSPP only as the PRO server,
+one native leaves the hall and returns; afterwards the hunters cannot see each other.
+
+**PRO server timeline (verified):**
+
+| Time | Event |
+|---|---|
+| 26:27 / 27:09 | iPad (.181, MAC 96:2e:…) and iPhone (.213, MAC 9e:f3:…) join `MHP2Q000`; the iPhone's join does not disturb the iPad |
+| 28:00 | PSP leaves the group and stops playing (never returns) |
+| 31:09 | iPad leaves group, closes PRO (hall exit) |
+| 31:14.580 | iPad reconnects with the **same persistent MAC** and joins |
+| 31:14.661 | **iPhone leaves and stops playing, 81 ms later**, with no user action |
+| 31:32.130 | iPhone reconnects (same MAC) and joins |
+| 31:32.165 | **iPad leaves and stops playing, 35 ms later** |
+
+Each rejoin makes the device that stayed in the hall close its own PRO session. The game on that
+device is then alone, so each hunter catalog shows a single name.
+
+**Cause: MHNet identity management (`PeerRegistry` retiring list), not PRO, packet eligibility or
+LobbyNet.** On the PRO DISCONNECT the staying device's session calls `PeerRegistry::remove`, which
+moves the peer from `active_` to `retiring_` (`registry.cpp:143`). `release_retiring` exists but
+has no production caller (only `registry_tests`/`hall_codec_tests`), so the entry stays for the
+whole PRO session. The returning peer's CONNECT carries the same MAC, so `PeerRegistry::connect`
+returns `retiring_identity` (`registry.cpp:116`). `Session` treats any non-ok connect as fatal:
+`cleanup(status, membership, true)` (`session.cpp:135`) closes the control connection. That is the
+leave seen on the server. The persistent MAC makes it reproducible every time; the explicit MACs
+used before automatic configuration were just as persistent, so the defect predates 4D.3B-auto
+and also applies to a PSP leaving and returning while a native stays. A related limit:
+`kMaxRetiringPeers = 3`, so a fourth departure in one session makes `remove` return
+`capacity_reached`, which is also fatal.
+
+Not reached, so not implicated: 6101 presence, 6004/6005 identification, 6201/6202/6205 hall entry
+and exit, and native participant table rebuilding. The session ends before any lobby traffic from
+the returning peer is admitted. PRO membership itself behaves correctly: a clean DISCONNECT, a new
+CONNECT with the same identity, and no "Already Existing MAC". Session generation and presence
+sequence handling are per session and unaffected on the device that returns (it starts a new
+session). Expected native evidence on the staying device: membership diagnostic
+`retiring_identity`, followed by session closure (to be confirmed if the device logs are pulled).
+
+**Minimum proposed correction (not implemented):** allow reconnection of a retiring identity.
+- In `Session`'s CONNECT path, when the registry reports `retiring_identity` for the same MAC, call
+  `registry_->release_retiring(membership_, mac)` and then `connect` again.
+- Removal has already run `refresh_transports` and advanced `routing_revision`, so PDP/PTP stamps
+  from the old incarnation are rejected as before, and the returning peer is published as a new
+  member (`publish_member_`, since it is not in `active_`).
+- A different MAC on the same IP still meets the existing `endpoint_conflict` check, which needs
+  the same treatment only if the retiring entry holds that IP: release the retiring entry with a
+  matching IP before connecting.
+- To remove the capacity failure, release the oldest retiring entry when `retiring_` is full,
+  instead of failing the session.
+- Tests: core session/registry tests for depart, rejoin and admit (with an old-incarnation stamp
+  rejected), a fourth departure, and one native host scenario. No protocol change.
+
+**Correction (authorized, runtime `4D.3C-peer-rejoin-1`).** Implemented in `Session`'s membership
+path (`session.cpp`). The existing `PeerRegistry::release_retiring` is reused, and registry
+semantics are unchanged:
+- **Reconnection:** on PRO CONNECT, if no active remote entry matches by MAC, IP or the last five MAC
+  bytes, every retiring entry that matches by MAC, IP or last five bytes is released first. Then the
+  normal `connect` runs. This covers a peer returning with the same MAC and IP, and a new MAC
+  reusing a departed peer's IP. Any clash with an *active* identity is not released and still
+  fails closed (`identity_conflict`, `endpoint_conflict`, or `retiring_identity` when a retiring
+  MAC claims an active IP).
+- **Capacity:** on DISCONNECT, a full retiring list (3) releases its oldest entry before `remove`,
+  so capacity never ends a healthy session.
+- **No inheritance:** removal still runs `refresh_transports`, and both removal and release advance
+  `routing_revision`. The old incarnation's PTP connection stays terminal with no resources, its
+  outbound tickets stay invalid (queued entries count as `lobby_stale_peer` and are never
+  translated), and its receive context stays invalid. The returning peer gets a fresh ticket and is
+  published as a new member.
+- **Diagnostics:** `SessionHealth::released_retiring`.
+- **Tests:**
+  - `session_tests`: rejoin with an old PTP handle and lobby encoding.
+  - `lan_policy_tests`: IP reuse, five leave/rejoin cycles with the unaffected peer kept,
+    active-clash fail-closed, and seven consecutive departures (`retiring_capacity`).
+  - `native_owner_tests`: stale ticket and receive context after rejoin.
+- **Results:** core 31/31 (normal and sanitizer), native host 2101 checks (normal and ASan), hunter
+  runtime 24.
+- **IPAs:** `multiplayer/local/peer_rejoin_r1/`.
+  - iPad `MHFU_mhnet_ipad_peer_rejoin_r1.ipa`
+    (`ef88e9492d9579208b8d6afd69682143631c6270bfef9a83e1f94f9cfb46ef4a`).
+  - iPhone `MHFU_mhnet_iphone12_13_14_peer_rejoin_r1.ipa`
+    (`80555f5e6806bef0bade36efaf15c2b99aff4034e7220bb5ebc5c9b04f683236`).
+  - The same dylib in both (`3d3ebae203da3f2269e0af092525cbcd90b8f3213518fdb3b0fca64c538b5c05`).
+  - Shared automatic configuration `mhnet.json` (`e50f2f41…`).
+  - Physical acceptance pending.
+
+**Reported regression after `4D.3C-peer-rejoin-1` ("natives lose each other when the PSP leaves"):
+not a regression, the PRO server exited.** Log
+`multiplayer/local/peer_rejoin_r1/ppsspp-mhnet-peer-rejoin-20261205-165409.txt` (no device logs
+supplied):
+
+| Time | Event |
+|---|---|
+| 56:37.882 / 56:38.220 | PSP leaves group, `sceNetTerm` (the game's normal hall exit) |
+| 56:38 to 56:41 | Both natives stay connected; no MHNet-initiated leave |
+| 56:41.648 | Both natives "left/stopped" **in the same millisecond** as `AdhocServer: Shutdown complete`, then `UPnPService` end and `Leaving main` |
+
+So PPSSPP itself quit, taking the built-in PRO server with it, and the server closed both native
+sockets. In the accepted 4D.3B-auto run, PPSSPP kept running after the PSP's identical
+`sceNetTerm` (28:01) and the natives stayed connected until 32:47.
+
+The 4D.3C code was not even exercised. A single DISCONNECT with an empty retiring list runs the
+previous `remove` path unchanged. Release-on-CONNECT runs only on a CONNECT, and oldest-entry
+eviction only when 3 entries are already retiring. Neither happened. The unaffected-peer tests
+pass because no MHNet defect exists to reproduce, and server shutdown is outside `Session`.
+
+**Follow-up check (macOS unified log, operator reports PPSSPP was not deliberately closed):**
+- **Correct log:** the only PPSSPP process after the 4D.3C IPAs were built (16:47) is pid 670. It
+  ran 16:54:09–16:56:42 (kernel: runtime 2:31), which matches this log exactly. No PPSSPP process
+  ran after it. The previous process (pid 99787, 16:42–16:46) predates the 4D.3C build.
+- **What triggered shutdown:** at 16:56:41.579 PPSSPP's AppKit logged `trackMouse send action on
+  mouseUp` and `SDLWindow … windowShouldClose: prevented close`. The window's close control
+  received a mouse click; SDL turns that into its quit event. 69 ms later came the orderly
+  shutdown: AdhocServer teardown, then `Leaving main`, then `proc_exit`.
+- **No crash and no preceding error:** there is no crash report, and the only error after 54:20 is
+  the PSP game's own `PdpSend(-1)` on its already-deleted socket during `sceNetTerm`, which is
+  harmless. Universal Control activated a Mac screen edge at 16:56:36, so the click may well have
+  been inadvertent.
+- **Both earlier runs ended the same way:** the accepted 4D.3B-auto run (16:32:47) and pid 99787
+  (16:46:44) were also closed through the window's close control.
+
+Conclusion unchanged and verified: the natives were disconnected by the PRO server process ending,
+not by MHNet.
+
+Operating note: the PPSSPP instance acting as PRO server must stay open for the whole session.
+When the PSP player wants to leave, they leave the hall in game rather than quitting PPSSPP. No
+correction proposed.
+
+**Reproduction 2 (17:10 run, `ppsspp-mhnet-peer-rejoin-20261205-171051.txt`):**
+- **PRO server:** stays up. The PSP leaves at 11:57.468; the iPhone and iPad stay in the PRO group
+  until 12:40.230 and 12:43.094 (their own leaves, about 43 s later); the server shuts down at
+  12:58. Neither native disconnected from PRO when the PSP left.
+- **Device logs:** the logs for this run are `mhnet-native-20261205T220925Z-38675` (iPad, MAC 96:2e)
+  and `…221004Z-30948` (iPhone, MAC 9e:f3). Both recorded through the whole session. The pair
+  `…215453Z`/`…215542Z` belongs to the 16:54 run.
+- **Join order:** PSP, then iPhone, then iPad. The iPhone is the senior native.
+- **iPhone (the failing side):**
+  - PSP removal at +0: the hall table drops f83c (game 6205 processing) and the adapter roster goes
+    3→2. The owner issued a single roster update; there was no membership event for the iPad
+    (owner `roster=2` total, `rejected_peers=0`, registry untouched).
+  - +0.9 s: the hall table drops 962e (the iPad) and the adapter roster goes 2→1. The summary
+    counts `deletePlayer:=2` in that window (PSP and iPad), so the **game itself called
+    `deletePlayer:` for the surviving iPad**. MHNet's presence retention did not hold it
+    (`retained` stays 3, `expired` 0).
+  - iPad presence refreshes on the iPhone stop at the PSP removal (last refresh 1 s before; none
+    afterwards). The iPhone stays matched and connected to PRO until the user leaves 43 s later.
+- **iPad:** after the PSP removal, roster 3→2, the hall table keeps 9ef3 (the iPhone), and presence
+  refreshes and retention continue. It is unaffected until the iPhone's PRO leave.
+- **Comparison:** in the accepted 4D.3B-auto run and the 16:54 run, the iPad joined before the
+  iPhone. In the 16:54 run the iPhone (junior) kept the iPad and continued refreshing. The
+  failure is on the *senior* surviving native, the one that takes over the hall after the PSP
+  (the original first member) leaves.
+- **Classification:** not PRO, PeerRegistry, retirement or session generation. The deletion
+  comes from the original LobbyNet path on the new senior native, combined with presence crediting
+  that stops for the remaining peer.
+- **Still open (resolved below):** which caller issued the `deletePlayer:`.
+
+### First-member departure: original logic and root cause (static and log trace)
+
+- **The `deletePlayer:` callers:** the C facade `100457120` has exactly three static callers.
+  - `100008018`: QuestNet peer status 6 (section 16). Gameplay only.
+  - `1002C1E54`: the Quest/PlayerManager loop over QuestNet failure and departure bits
+    (+0x179/+0x17B). Gameplay only.
+  - `100228EE0`: the LobbyNet update `100228AF8` roster-acknowledgment watchdog. Each nonlocal
+    status 1–4 record's +0x12C counter reaches 601 and is reset only by a native type-22 roster
+    acknowledgment.
+
+  In the hall, only `100228EE0` applies. The iPhone's two `deletePlayer:` calls in the window are
+  this watchdog firing: one retained (`retained` 2→3) and one, for the iPad, erased.
+- **No hall owner or senior role:** the hall paths (6201/6202 join, 6205 leave, 6101 minidata, slot
+  sync `100229F10` first-free, the type-22 acknowledgment sent by every member every 15 updates)
+  are symmetric. The owner and host fields are quest-room fields (B+0xA8/+0xB8), and room
+  heartbeats are owner-based (section 5). Nothing in the hall makes the earlier-joined hunter take
+  over duties when the first member leaves. The join-order hypothesis is **not supported**.
+- **Packets MHNet does not carry:** native type-22 roster acknowledgments (6402 body 108,
+  translation status 20, 84 on the iPhone) have no PSP equivalent and are rejected by design. So
+  between two natives the watchdog fires periodically for every remote, and MHNet's compatibility
+  presence retention is what keeps each peer alive. 6202 and 6205 suppression only affect joins and
+  voluntary leaves. Nothing else needed for a departure is suppressed.
+- **Root cause (MHNet presence lifetime):**
+  - When the PSP leaves, the owner publishes the new roster. `Adapter::publish_locked` sees
+    `changed` (count and routing revision) and calls `invalidate_receive_locked()`.
+  - That revokes **every** peer's presence: credited/pending/watching cleared,
+    `silent_ticks = 601`, sequence state reset, `receive_acknowledged_ = false`.
+  - The surviving iPad must re-earn credit: the receive barrier re-acknowledges, then a new
+    admitted 6101 arrives, then a presence tick.
+  - If the native watchdog for that peer fires inside that window, the retention test
+    (`credited && silent_ticks < 601`) fails and the peer is erased. On the iPhone it fired 0.9 s
+    after the PSP removal.
+  - On the iPad the iPhone's timer fired later, after credit was restored, so it was retained
+    (`retained` 3→4).
+  - The outcome depends on each record's 601-update phase, not on join order, so earlier passes
+    were favourable timing. The mechanism dates from the 4C.3D/4D.1.2 presence design; it is not
+    introduced by 4D.3C, whose `session.cpp` path was not exercised.
+- **Minimum justified correction (proposed, not implemented):**
+  - In `publish_locked`, when only other peers change (same core generation, UDP epoch and lobby
+    resource, and the surviving peer's MAC and incarnation unchanged), keep that peer's
+    presence credit, silence count and sequence/transaction state, and rebind its `lifetime` to
+    the new receive token.
+  - Keep the receive revision bump and queue flush (stale datagram isolation). Fully invalidate,
+    as today, on a generation, epoch or resource change, or on the peer's own new incarnation.
+  - Departed and retired tombstones stay.
+  - Review whether retention must also tolerate the few frames before the barrier re-acknowledges
+    (`receive_acknowledged_` false).
+  - Tests: three peers, remove one; a watchdog deletion for a surviving credited peer is retained
+    both immediately after removal and after re-acknowledgment; the removed peer's queued and
+    stale traffic stays rejected; a new incarnation still starts without credit.
+  - No PRO, registry or peer-rejoin changes.
+- **Code note:** the 4D.3B-auto → 4D.3C diff (session.cpp) leaves a single PSP DISCONNECT on the
+  previous path, so the desync cannot come from that diff unless a CONNECT or a fourth departure
+  occurred.
+
+### Stage 4D.3C surviving-peer presence correction (authorized, runtime `4D.3C-peer-presence-2`)
+
+- **Change (`native_adapter.cpp`, `publish_locked`):** on a roster change with the same core
+  generation and lobby resource, each presence record whose ticket matches the current session
+  generation and a remaining peer's MAC **and** incarnation is carried over: credit, silence count,
+  sequence/transaction and departed/retired tombstones, rebound to the new receive token. A record
+  whose credit belonged to an older receive token keeps only its tombstones. Departed peers'
+  records are dropped; new or returning incarnations start with an empty record.
+- **Unchanged:** the receive revision bump, receive and outbound queue flush, stale-token and
+  stale-ticket rejection. A UDP lifetime change (`advance_udp_epoch_locked`), a session generation
+  change or a core generation/lobby resource change still clears all credit.
+- **Barrier window:** `presence_carried_` (cleared by every full invalidation and by
+  `flush_receive`) lets the watchdog retention check and the silence counter run for carried
+  records before the receive path re-acknowledges, so a watchdog firing immediately after a
+  departure keeps a credited survivor, and a silent survivor still expires after 601 updates.
+  New stat: `presence_carried`.
+- **Not changed:** the original watchdog, type-22 handling (no fabrication), PRO membership,
+  `session.cpp` peer-rejoin.
+- **Tests (`native_presence_tests.cpp`, `survivor_presence`):** four hunters with C removed (A and B
+  keep credit, silence 50 and incarnation, and are retained by an immediate watchdog call);
+  old-token and departed-ticket traffic rejected; A's replayed announcement does not refresh;
+  C returning (addition) keeps A/B and gives C no credit; a carried silent peer expires after 601
+  updates; three hunters with B removed; UDP reopen and core generation/lobby resource change
+  still reset. Core normal + sanitizer (31/31), native host normal + ASan (2101 checks), hunter
+  runtime (24) pass.
+- **IPAs:** `multiplayer/local/peer_presence_r2/` (same dylib in both).
+- **Physical result (operator report):** three-hunter hall synchronization works and the PSP
+  leaving no longer disrupts the remaining native hunters. Native-to-native re-entry after a
+  departure was not separately reported for this runtime.

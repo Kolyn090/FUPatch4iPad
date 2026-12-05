@@ -9,6 +9,14 @@
 > **Stage4D.2F r2 diagnostic** (`4D.2F-hall-return-diagnostic-2`, `..._diag_uuid_ipad_r2.ipa`) ran;
 > findings in §22. Superseded by the EOF drain fix below.
 
+> **Stage4D.3C — native-to-native hall reentry: corrections implemented: peer rejoin (`4D.3C-peer-rejoin-1`) and surviving-peer presence across roster changes (`4D.3C-peer-presence-2`, IPAs in `multiplayer/local/peer_presence_r2/`; see §27). Physically observed on `4D.3C-peer-presence-2`: three-hunter hall synchronization works and the PSP leaving no longer disrupts the remaining natives.**
+> A native that stays in the hall closes its own PRO session when the other native returns: the peer
+> removed on DISCONNECT stays in `PeerRegistry::retiring_` (no production `release_retiring`), so the
+> same-MAC CONNECT returned `retiring_identity`, which `Session` treated as fatal. Fixed: release the
+> retiring identity (by MAC or IP) on reconnect and evict the oldest when the retiring list is full.
+> See ORIGINAL_MULTIPLAYER_LOGIC §27. Runtime `4D.3B-auto-network-1` passed automatic configuration,
+> three-way hall occupancy, natives staying after the PSP leaves, and native-to-native quests (§26).
+
 > **Current focus: Stage4D.3B — monster sync implemented and observed working.** Family-8
 > subtypes 1–5 (enemy state and authority handover) are forwarded unchanged at exact sizes, with
 > slot < 20 and handover index < participants. Runtime `4D.3B-monster-sync-1`,
