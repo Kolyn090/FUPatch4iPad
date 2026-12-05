@@ -10,6 +10,10 @@ constexpr std::array<std::uint8_t, 16> kPlayerPayload{{0, 0x2C, 0x1C, 0x14, 0x14
                                                        0x10, 0x00, 0x18, 0x18, 0x18, 0x18, 0x10}};
 constexpr std::uint8_t kNativeMovement = 0x14, kPspMovement = 0x18;
 constexpr std::size_t kSupplyPayload = 12;   // Family 7 subtypes 1, 2 (native 1002C1C40, PSP 088AB6D0).
+// Family 8 (enemy) payload sizes per subtype 1..5 (native sender 1001E397C, PSP 09ACD858). Byte
+// compatible on both platforms including bitfields (ORIGINAL_MULTIPLAYER_LOGIC section 24).
+constexpr std::array<std::uint8_t, 6> kEnemyPayload{{0, 0x3C, 0x38, 0x3C, 0x3C, 0x14}};
+constexpr std::uint8_t kEnemySlots = 20;     // Native EM+0x1438 / PSP +0x1220 tables.
 // Family 10 (receiveSystem) subtypes whose receivers match field for field on both platforms.
 // 7 and 10 assert in native receiveSystem (1002C18A0); 0 and >13 are outside both tables.
 constexpr std::array<std::uint8_t, 14> kSystemPayload{{0, 1, 8, 8, 1, 8, 12, 0, 1, 1, 0, 1, 1, 1}};
@@ -91,6 +95,11 @@ Status filter_gameplay_frame(const GameplayFilterContext& c, TransportInput fram
                 // Stage 4D.3A supply box (section 23): take request / host reply with the taken mask.
                 // Identical layout on both platforms; forwarded unchanged at the verified size only.
                 forward = n == 4U + kSupplyPayload;
+            } else if (family == 8 && subtype >= 1 && subtype <= 5) {
+                // Stage 4D.3B monster sync: original state and authority handover records, unchanged.
+                // r[4] is the enemy slot; subtype 4 carries the new controller's player index at +0x3B.
+                forward = r[1] == 0 && n == 4U + kEnemyPayload[subtype] && r[4] < kEnemySlots &&
+                          (subtype != 4 || r[0x3B] < c.participants);
             } else if (family == 10 && subtype < kSystemAllowed.size() && kSystemAllowed[subtype]) {
                 forward = n == 4U + kSystemPayload[subtype];
             }

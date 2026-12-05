@@ -1378,6 +1378,27 @@ static void test_questnet_transport(GameCenterSupport* g) {
         CHECK(wait_for([&] { std::lock_guard<std::mutex> lock(udp.m); return udp.sent.size()==2; }));
         { std::lock_guard<std::mutex> lock(udp.m); CHECK(udp.sent[1] == from_native); }
     }
+    {   // Stage 4D.3B monster sync: family 8 subtypes 1-5 unchanged both ways at exact sizes;
+        // slot >= 20 and handover index >= participants removed.
+        auto enemy = [](std::uint8_t sub, std::size_t payload, std::uint8_t slot) {
+            std::vector<std::uint8_t> r(4 + payload);
+            r[0] = static_cast<std::uint8_t>(4 + payload); r[2] = sub; r[3] = 8; r[4] = slot;
+            for (std::size_t i = 5; i < r.size(); ++i) r[i] = static_cast<std::uint8_t>(0x30 + i);
+            return r;
+        };
+        const auto state = enemy(1, 0x3C, 3), snap = enemy(5, 0x14, 3), bad_slot = enemy(5, 0x14, 20);
+        auto handover = enemy(4, 0x3C, 3); handover[0x3B] = 1;
+        auto bad_handover = enemy(4, 0x3C, 3); bad_handover[0x3B] = 2;
+        const auto from_psp = qn_frame(3, {state, bad_slot, snap}), to_native = qn_frame(3, {state, snap});
+        udp.inject(20001, remote().ipv4, 20001, from_psp);
+        CHECK(wait_for([&] { return owner->stats().gameplay_rx_enqueued==3; }));
+        CHECK([g receiveUDP:data maxLength:256 sender:sender recvPort:&port]==static_cast<int>(to_native.size()) && port==20001);
+        CHECK(std::equal(to_native.begin(), to_native.end(), data));
+        const auto from_native = qn_frame(3, {handover, bad_handover}), to_psp = qn_frame(3, {handover});
+        CHECK([g sendUDPALL:envelope(from_native,0,20001)]==0);
+        CHECK(wait_for([&] { std::lock_guard<std::mutex> lock(udp.m); return udp.sent.size()==3; }));
+        { std::lock_guard<std::mutex> lock(udp.m); CHECK(udp.sent[2] == to_psp); }
+    }
     // Native TcpOpen/Connect -> real TCP connect to the peer at 20000 + index; original return values.
     const int slot = [g TcpOpen:reinterpret_cast<const char*>(alias.data()) port:20001];
     CHECK(slot == 0 && [g TcpConnect:slot] == 0);
@@ -1397,7 +1418,7 @@ static void test_questnet_transport(GameCenterSupport* g) {
     cancel_wrapper(g,false); CHECK(wait_for([&] { return adapter->outstanding()==0 && pro.live()==0; }));
     CHECK(wait_for([&] { std::lock_guard<std::mutex> l(tcp.m); return std::find(tcp.closed.begin(), tcp.closed.end(), 400) != tcp.closed.end(); }));
     CHECK([g TcpConnect:slot] == -1 && [g TcpRecv:slot recvdata:data recvlen:8] == -1);
-    CHECK(owner->stats().stream_connected == 1 && owner->stats().gameplay_tx_sent == 2);   // Movement + supply request.
+    CHECK(owner->stats().stream_connected == 1 && owner->stats().gameplay_tx_sent == 3);   // Movement, supply request, monster handover.
     CHECK(calls_total()==0); mhnet_native_shutdown();
 }
 // Stage 4D.2F: bytes received before the peer's EOF reach the native receive path exactly once,

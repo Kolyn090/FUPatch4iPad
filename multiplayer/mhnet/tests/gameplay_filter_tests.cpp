@@ -80,6 +80,56 @@ void supply_box_family7() {
     }
 }
 
+// Stage 4D.3B (section 24): family 8 subtypes 1-5 pass unchanged both ways at exact sizes, slot < 20,
+// subtype 4 handover index < participants; everything else in family 8 is removed.
+Bytes enemy(unsigned subtype, std::uint8_t slot, std::uint8_t controller = 1, unsigned selector = 0) {
+    static const std::size_t sizes[6]{0, 0x3C, 0x38, 0x3C, 0x3C, 0x14};
+    Bytes r = record(8, subtype, sizes[subtype], selector, 0x71);
+    r[4] = slot;
+    if (subtype == 4) r[0x3B] = controller;
+    if (subtype == 1) { r[0x3D] = 0x12; r[0x3E] = 0xF3; r[0x3F] = 0x2D; }       // Packed bitfield bytes.
+    return r;
+}
+Status run_n(LobbyDirection d, std::uint8_t participants, const Bytes& in, Bytes& out, GameplayFilterStats& s) {
+    GameplayFilterContext c; c.direction = d; c.participants = participants;
+    return filter_gameplay_frame(c, {in.data(), in.size()}, out, s);
+}
+void monster_family8() {
+    for (const auto d : {P2N, N2P}) {
+        for (unsigned sub = 1; sub <= 5; ++sub) for (const std::uint8_t slot : {std::uint8_t{0}, std::uint8_t{7}, std::uint8_t{19}}) {
+            for (const unsigned category : {2U, 3U}) for (const bool vector : {false, true}) {
+                const auto f = frame(category, 1, {enemy(sub, slot)}, vector);
+                CHECK(pass(d, f) == f);                                             // Exact bytes, header, vector.
+            }
+        }
+        // Handover index must name a game participant (0..participants-1; Stage 4D scope is 2 hunters).
+        for (const std::uint8_t p : {std::uint8_t{2}}) for (std::uint8_t idx = 0; idx < 6; ++idx) {
+            const auto f = frame(2, 0, {enemy(4, 3, idx)});
+            Bytes o; GameplayFilterStats st;
+            CHECK(run_n(d, p, f, o, st) == Status::ok);
+            if (idx < p) CHECK(o == f && st.records_forwarded == 1);
+            else CHECK(o.empty() && st.records_dropped == 1);
+        }
+        // Invalid slots, wrong sizes, unsupported subtypes and selectors are removed.
+        for (const auto& bad : {enemy(1, 20), enemy(3, 0xFF), enemy(4, 20), enemy(5, 21), enemy(2, 0, 1, 1),
+                                record(8, 1, 0x38), record(8, 2, 0x3C), record(8, 4, 0x3B), record(8, 5, 0x18),
+                                record(8, 0, 0x3C), record(8, 6, 0x3C), record(8, 9, 0x14)}) {
+            Bytes o; GameplayFilterStats st;
+            CHECK(run(d, frame(3, 1, {bad}), o, st) == Status::ok && o.empty() && st.records_dropped == 1);
+        }
+        // Mixed player, supply-box and monster records keep order; unsupported ones removed.
+        const auto granted = supply(2, 1, 17, 0x80020001U, 0x40000003U);
+        const auto mixed = frame(2, 0, {record(1, 3, 0x14), enemy(1, 2), granted, record(7, 3, 8), enemy(4, 2, 1),
+                                        enemy(5, 25), enemy(5, 2), record(1, 7, 4)});   // 242 bytes.
+        const auto kept = frame(2, 0, {record(1, 3, 0x14), enemy(1, 2), granted, enemy(4, 2, 1), enemy(5, 2), record(1, 7, 4)});
+        Bytes out; GameplayFilterStats s;
+        CHECK(run(d, mixed, out, s) == Status::ok && out == kept);
+        CHECK(s.records == 8 && s.records_forwarded == 6 && s.records_dropped == 2 && s.records_translated == 0);
+        // Overrun still malformed.
+        auto overrun = frame(3, 1, {enemy(1, 0)}); overrun[6] = 0x60; fails(d, overrun);
+    }
+}
+
 void compatible_records_unchanged() {
     for (const auto d : {P2N, N2P}) {
         // Loaded-state carriers (subtypes 1..3) and every other size-matched player subtype.
@@ -253,6 +303,7 @@ void stream_reassembly() {
 
 void suite() {
     supply_box_family7();
+    monster_family8();
     compatible_records_unchanged();
     movement_translation();
     status_translation();
