@@ -403,8 +403,8 @@ void atomicity_and_context() {
     CHECK(translate_lobby_datagram(*f.registry, f.context(P2N), view(mixed), out).status == Status::ok);
     auto expected = datagram(record(false, poll, {})); append(expected, md_record(false, m));
     CHECK(out == expected);
-    Header unsupported; unsupported.family = 1; unsupported.key = 0x6701; unsupported.kind = 1; unsupported.repeat = 5;
-    append(mixed, record(true, unsupported, LobbyBytes{0, 1, 2}));
+    Header unsupported; unsupported.family = 1; unsupported.key = 0x6705; unsupported.kind = 2; unsupported.repeat = 5;
+    append(mixed, record(true, unsupported, LobbyBytes{1}));
     out = sentinel;
     CHECK(translate_lobby_datagram(*f.registry, f.context(P2N), view(mixed), out).status == Status::unsupported_schema);
     CHECK(out == sentinel);
@@ -553,10 +553,118 @@ void quest_workflow() {
         CHECK(out == quest_ad(!form));
     }
 }
+void departure_workflow() {
+    // Stage 4D.2B: readiness, start/acknowledgment, exclusion, ready count and the two-hunter
+    // indexed roster. Host->member and member->host halves are exercised in both directions,
+    // which covers PSP host / native member and native host / PSP member.
+    const auto rec = [](bool form, unsigned key, unsigned kind, unsigned repeat, unsigned dest,
+                        const LobbyBytes& body, unsigned status = 0) {
+        Header h; h.family = 1; h.key = static_cast<std::uint16_t>(key); h.kind = static_cast<std::uint8_t>(kind);
+        h.repeat = static_cast<std::uint8_t>(repeat); h.destination = static_cast<std::uint8_t>(dest);
+        h.status = static_cast<std::uint16_t>(status); return record(form, h, body);
+    };
+    const auto entry = [](bool form, unsigned index, unsigned id) {
+        LobbyBytes out{static_cast<std::uint8_t>(index)};
+        append(out, quest_identity(form, id)); append(out, descriptor(u"AB"));
+        append(out, minidata(form, canonical(sample_minidata())));
+        return out;
+    };
+    const auto roster = [&](bool form, unsigned local, std::initializer_list<unsigned> ids, unsigned dest = 1) {
+        LobbyBytes body{static_cast<std::uint8_t>(local), static_cast<std::uint8_t>(ids.size())};
+        unsigned index = 0;
+        for (auto id : ids) append(body, entry(form, index++, id));
+        return rec(form, 0x6704, 0x10, 0, dest, body);
+    };
+    Fixture f;
+    for (const auto d : {P2N, N2P}) {
+        const bool form = psp(d);
+        const std::size_t sh = form ? 20U : 30U;
+        std::vector<std::pair<LobbyBytes, LobbyBytes>> cases;
+        for (unsigned flag : {1U, 0U}) // ready and cancel-ready use the same request
+            cases.push_back({rec(form, 0x6701, 1, 5, 1, {0x12, 0x34, static_cast<std::uint8_t>(flag)}),
+                             rec(!form, 0x6701, 1, 5, 1, {0x12, 0x34, static_cast<std::uint8_t>(flag)})});
+        for (unsigned status : {0U, 0x8033U}) // game-owned result, including a refusal
+            cases.push_back({rec(form, 0x6701, 2, 5, 1, {}, status), rec(!form, 0x6701, 2, 5, 1, {}, status)});
+        cases.push_back({rec(form, 0x6706, 0x10, 0, 0, {2}), rec(!form, 0x6706, 0x10, 0, 0, {2})});
+        cases.push_back({rec(form, 0x6706, 0x10, 0, 0, {0}), rec(!form, 0x6706, 0x10, 0, 0, {0})});
+        cases.push_back({rec(form, 0x6702, 0x10, 5, 1, {0x12, 0x34}), rec(!form, 0x6702, 0x10, 5, 1, {0x12, 0x34})});
+        cases.push_back({rec(form, 0x6703, 0x10, 5, 1, {}), rec(!form, 0x6703, 0x10, 5, 1, {})});
+        cases.push_back({rec(form, 0x6707, 0x10, 2, 1, {0x12, 0x34}), rec(!form, 0x6707, 0x10, 2, 1, {0x12, 0x34})});
+        cases.push_back({rec(form, 0x6708, 0x10, 2, 0, {}), rec(!form, 0x6708, 0x10, 2, 0, {})});
+        // Host (peer 2) at either position; the recipient's own record carries the local index.
+        cases.push_back({roster(form, 1, {2, 1}), roster(!form, 1, {2, 1})});
+        cases.push_back({roster(form, 0, {1, 2}), roster(!form, 0, {1, 2})});
+        for (const auto& pair : cases) {
+            ok(f, d, pair.first, pair.second);
+            if (!form) {
+                const auto packet = datagram(pair.first);
+                CHECK(native::outbound_lobby_eligible(packet.data(), packet.size()));
+            }
+        }
+        CHECK(datagram(roster(form, 1, {2, 1})).size() == (form ? 4U + 20 + 388 : 4U + 30 + 456));
+        // The new bodies stay behind the experimental capability.
+        for (std::size_t i : {0U, 4U, 6U, 8U, 10U}) fails(f, f.context(d, false), cases[i].first, Status::unsupported_schema);
+        // Malformed readiness/departure bodies, headers and destinations.
+        const auto bad = [&](const LobbyBytes& in, Status expected) { fails(f, f.context(d), in, expected); };
+        bad(rec(form, 0x6701, 1, 5, 1, {0x12, 0x34, 2}), Status::malformed_record);    // flag not 0/1
+        bad(rec(form, 0x6701, 1, 5, 1, {0x12, 0x34}), Status::malformed_record);       // short
+        bad(rec(form, 0x6701, 1, 0, 1, {0x12, 0x34, 1}), Status::malformed_record);    // repeat
+        bad(rec(form, 0x6701, 1, 5, 1, {0x12, 0x34, 1}, 1), Status::malformed_record); // request status
+        bad(rec(form, 0x6701, 1, 5, 0, {0x12, 0x34, 1}), Status::malformed_record);    // broadcast request
+        bad(rec(form, 0x6702, 0x10, 5, 1, {0x12}), Status::malformed_record);
+        bad(rec(form, 0x6702, 0x10, 2, 1, {0x12, 0x34}), Status::malformed_record);
+        bad(rec(form, 0x6702, 0x10, 5, 0, {0x12, 0x34}), Status::malformed_record);
+        bad(rec(form, 0x6707, 0x10, 0, 1, {0x12, 0x34}), Status::malformed_record);    // native repeat is 2
+        bad(rec(form, 0x6707, 0x10, 2, 0, {0x12, 0x34}), Status::malformed_record);
+        bad(rec(form, 0x6706, 0x10, 0, 0, {5}), Status::malformed_record);
+        bad(rec(form, 0x6706, 0x10, 0, 1, {2}), Status::malformed_record);             // count is broadcast
+        bad(rec(form, 0x6703, 0x10, 5, 1, {0}), Status::malformed_record);
+        // 6705 stays unsupported in every direction, with or without the capability.
+        bad(rec(form, 0x6705, 1, 5, 1, {}), Status::unsupported_schema);
+        bad(rec(form, 0x6705, 2, 5, 1, {1}), Status::unsupported_schema);
+        // Indexed roster: strict count/index/authority checks, unsupported sizes never truncated.
+        auto r = roster(form, 1, {2, 1}); r[sh] = 2; bad(r, Status::malformed_record);            // local >= count
+        r = roster(form, 0, {2, 1}); bad(r, Status::malformed_record);                           // local is not recipient
+        r = roster(form, 1, {2, 1}); r[sh + 1] = 3; bad(r, Status::malformed_record);            // count mismatch
+        r = roster(form, 1, {2, 1}); r[sh + 2] = 1; bad(r, Status::malformed_record);            // permuted index
+        bad(roster(form, 1, {2, 2}), Status::malformed_record);                                  // duplicate
+        bad(roster(form, 1, {3, 1}), Status::malformed_record);                                  // host absent
+        ok(f, d, roster(form, 1, {2, 3}, 3), roster(!form, 1, {2, 3}, 3));                       // another recipient
+        bad(roster(form, 0, {2, 1}, 2), Status::malformed_record);                               // sent to the host itself
+        bad(roster(form, 1, {2, 3}), Status::malformed_record);                                  // recipient absent
+        bad(roster(form, 1, {2, 1}, 0), Status::malformed_record);                               // broadcast roster
+        bad(roster(form, 2, {2, 3, 1}), Status::unsupported_schema);                             // three hunters
+        bad(roster(form, 3, {2, 3, 4, 1}), Status::too_large);                                   // four exceed the cap
+        bad(roster(form, 0, {2}), Status::malformed_record);                                     // one-entry roster
+        r = roster(form, 1, {2, 1}); r[sh + 2 + 1 + (form ? 10 : 18) + 2 + 18] = 1;              // descriptor not NUL-terminated
+        bad(r, Status::malformed_record);
+        for (std::size_t n = 0; n < r.size(); n += 7) {
+            LobbyBytes out = sentinel; const auto good = roster(form, 1, {2, 1});
+            CHECK(translate_lobby_record(*f.registry, f.context(d), {good.data(), n}, out).status != Status::ok && out == sentinel);
+        }
+        // Stale identities: a removed member cannot appear in a roster or be addressed.
+        CHECK(f.registry->remove(f.generation, peer(3).mac) == Status::ok);
+        bad(roster(form, 1, {3, 1}, 1), Status::missing_membership);
+        bad(rec(form, 0x6702, 0x10, 5, 3, {0x12, 0x34}), Status::missing_membership);
+        CHECK(f.registry->release_retiring(f.generation, peer(3).mac) == Status::ok);
+        CHECK(f.registry->connect(f.generation, peer(3)) == Status::ok);
+        auto stale = f.context(d); stale.generation = f.generation + 1;
+        fails(f, stale, cases[0].first, Status::stale_generation);
+    }
+    // Outbound policy admits only the exact native forms: no wrong repeat/destination/size.
+    const auto rejected = [&](const LobbyBytes& in) { const auto p = datagram(in); CHECK(!native::outbound_lobby_eligible(p.data(), p.size())); };
+    rejected(rec(false, 0x6708, 0x10, 2, 1, {}));        // unicast 6708
+    rejected(rec(false, 0x6703, 0x10, 2, 1, {}));        // wrong repeat
+    rejected(rec(false, 0x6701, 2, 5, 0, {}));           // broadcast result
+    rejected(rec(false, 0x6705, 2, 5, 1, {1}));
+    rejected(rec(false, 0x6705, 1, 5, 1, {}));
+    rejected(roster(false, 2, {2, 3, 1}));
+}
 void suite() {
     target_pose_messages();
     quest_maintenance();
     quest_workflow();
+    departure_workflow();
     directed_state_request();
     disabled_by_default();
     participant_records();

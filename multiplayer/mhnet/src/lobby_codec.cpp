@@ -50,16 +50,29 @@ constexpr std::array<HallSchema, 6> hall_schemas{{
 }};
 // Stage 4D.1: the room advertisement is NOT a sendBinary X type. Both resident
 // room writers emit I + X(66) + 17 shared scalar/free-data bytes. See STAGE4D1.
-enum class QuestBody : std::uint8_t { advertisement, join, leave, roster, participant };
+enum class QuestBody : std::uint8_t { advertisement, join, leave, roster, participant,
+                                      readiness, token, ready_count, indexed_roster };
 struct QuestSchema { std::uint16_t key; std::uint8_t kind, repeat; QuestBody body; bool broadcast; };
-constexpr std::array<QuestSchema, 6> quest_schemas{{
+// Stage 4D.2B readiness/departure rows (ORIGINAL_MULTIPLAYER_LOGIC sections 10/16). Kind,
+// repeat and destination come from the native descriptor tables 0x1004BE366..0x1004BE3FE
+// (indices 0x1C..0x25) and the constructors' broadcast/unicast selector 0x10000E82C.
+// Header-only 6701/02, 6703 and 6708 keep their existing generic rows. 6705 stays unsupported.
+constexpr std::array<QuestSchema, 11> quest_schemas{{
     {0x6602, 0x10, 0, QuestBody::advertisement, false},
     {0x6606, 0x10, 0, QuestBody::advertisement, true},
     {0x6603, 1, 5, QuestBody::join, false},
     {0x6604, 1, 5, QuestBody::leave, false},
     {0x6605, 2, 5, QuestBody::roster, false},
     {0x6608, 0x10, 0, QuestBody::participant, true},
+    {0x6701, 1, 5, QuestBody::readiness, false},       // BE16 room token + u8 ready flag
+    {0x6702, 0x10, 5, QuestBody::token, false},        // start notification: BE16 room token
+    {0x6704, 0x10, 0, QuestBody::indexed_roster, false},
+    {0x6706, 0x10, 0, QuestBody::ready_count, true},   // u8 ready count
+    {0x6707, 0x10, 2, QuestBody::token, false},        // exclusion: BE16 room token
 }};
+// 6704 is accepted only for exactly two hunters. Three or four are original sizes that this
+// stage does not support; they are rejected, never truncated.
+constexpr std::size_t kIndexedRosterHunters = 2;
 constexpr std::size_t kDescriptorBytes = 18;
 constexpr std::size_t kPspMinidata = 0xA0;
 constexpr std::size_t kNativeMinidata = 0xBA;
@@ -216,6 +229,24 @@ LobbyResult inspect_quest_header(const LobbyContext& context, LobbyInput input, 
         case QuestBody::participant:
             if (body != identity + participant) return error(Status::malformed_record, 4);
             target = other_identity + other_participant; break;
+        case QuestBody::readiness:
+            if (body != 3) return error(Status::malformed_record, 4);
+            break;
+        case QuestBody::token:
+            if (body != 2) return error(Status::malformed_record, 4);
+            break;
+        case QuestBody::ready_count:
+            if (body != 1) return error(Status::malformed_record, 4);
+            break;
+        case QuestBody::indexed_roster: {
+            // u8 local index, u8 count, count x [u8 index, I, D, B] (native 0x100010F0C).
+            const auto stride = 1 + identity + participant;
+            if (body < 2 || (body - 2) % stride != 0) return error(Status::malformed_record, 4);
+            const auto count = (body - 2) / stride;
+            if (count < 2 || count > 4) return error(Status::malformed_record, 4);
+            if (count != kIndexedRosterHunters) return error(Status::unsupported_schema, 4);
+            target = 2 + count * (1 + other_identity + other_participant); break;
+        }
         }
     }
     if (target > kMaxLobbyBodyBytes) return error(Status::too_large, 4);
@@ -453,6 +484,45 @@ LobbyResult convert_quest_record(const PeerRegistry& registry, const LobbyContex
         if (status == Status::ok) status = participant();
         break;
     }
+    case QuestBody::readiness:
+        if (in[2] > 1) return error(Status::malformed_record, sh + 2); // ready flag 0/1
+        copy(3); break;                                                // token preserved
+    case QuestBody::token: copy(2); break;
+    case QuestBody::ready_count:
+        if (in[0] > kMaxPeers) return error(Status::malformed_record, sh);
+        copy(1); break;
+    case QuestBody::indexed_roster: {
+        const auto stride = (psp ? 10U : 18U) + 20 + 2 + (psp ? kPspMinidata : kNativeMinidata) + 1;
+        const std::size_t local = in[0], count = in[1];
+        if (count != kIndexedRosterHunters || local >= count || info.source_size - sh != 2 + count * stride) {
+            return error(Status::malformed_record, sh);
+        }
+        // The recipient is the unicast destination; its own record carries the local index.
+        MacAddress recipient{};
+        if (psp) std::copy_n(input.data + 10, recipient.size(), recipient.begin());
+        else if (decode_unicast(input.data + 10, 16, recipient) != Status::ok) return error(Status::malformed_record, 10);
+        if (recipient == context.source) return error(Status::malformed_record, 10);
+        copy(2);
+        std::array<MacAddress, 4> members{};
+        bool has_source = false, has_recipient = false;
+        for (std::size_t i = 0; i < count; ++i) {
+            // Host assigns dense indices in its pruned table order; never permute or renumber.
+            if (*in != i) return error(Status::malformed_record, static_cast<std::size_t>(in - input.data));
+            copy(1);
+            status = identity(members[i]);
+            if (status != Status::ok) break;
+            if (std::find(members.begin(), members.begin() + static_cast<std::ptrdiff_t>(i), members[i]) != members.begin() + static_cast<std::ptrdiff_t>(i)) return error(Status::malformed_record, sh);
+            has_source = has_source || members[i] == context.source;
+            if (members[i] == recipient) {
+                if (i != local) return error(Status::malformed_record, sh);
+                has_recipient = true;
+            }
+            status = participant();
+            if (status != Status::ok) break;
+        }
+        if (status == Status::ok && (!has_source || !has_recipient)) return error(Status::malformed_record, sh);
+        break;
+    }
     case QuestBody::roster: {
         const auto count = *in;
         const auto stride = (psp ? 10U : 18U) + 20 + 2 + (psp ? kPspMinidata : kNativeMinidata) + 1;
@@ -596,15 +666,21 @@ bool quest_lobby_record_eligible(LobbyInput input) noexcept {
     if (inspect_header(context, input, info).status != Status::ok || info.source_size != input.size) return false;
     if (info.quest) return true;
     // The related empty/identity messages were already supported by the codec.
-    // Do not open matching/start/transition families with this room workflow.
+    // Stage 4D.2B also opens the header-only halves of readiness/departure with their exact
+    // native kind, repeat and destination. 6705 and every other matching record stay closed.
     const auto key = be16(input.data + 2);
     if (input.data[0] != 1 || input.data[30 - 2] != 255 || input.data[30 - 1] != 255) return false;
     const auto kind = input.data[1], repeat = input.data[26];
+    const bool broadcast = std::equal(kBroadcastAlias.begin(), kBroadcastAlias.end(), input.data + 10);
     switch (key) {
     case 0x6601: case 0x6507: case 0x6609: case 0x660b:
         return kind == 0x10 && repeat == 0 && be16(input.data + 8) == 0;
     case 0x6603: case 0x6604: return kind == 2 && repeat == 5;
     case 0x6605: return kind == 1 && repeat == 5 && be16(input.data + 8) == 0;
+    case 0x6701: return kind == 2 && repeat == 5 && !broadcast;   // readiness result (status game-owned)
+    case 0x6703: return kind == 0x10 && repeat == 5 && !broadcast && be16(input.data + 8) == 0;
+    // Start-time room-cache removal only (0x100010E8C); not a loading acknowledgment.
+    case 0x6708: return kind == 0x10 && repeat == 2 && broadcast && be16(input.data + 8) == 0;
     default: return false;
     }
 }

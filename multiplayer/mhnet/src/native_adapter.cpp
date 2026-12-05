@@ -493,7 +493,9 @@ int Adapter::deliver_receive(InboundLobbyQueue& queue, void* buffer, int max_len
     return 0;
 }
 // The PSP has no native type-22 roster-list acknowledgment. Only already validated/admitted
-// hall (2) / quest-room (3) minidata supplies compatibility liveness; keepalive/movement do not.
+// hall (2) / quest-room (3) / ready (4) minidata supplies compatibility liveness; keepalive and
+// movement do not. Status 4 is credited because the native 601-update watchdog keeps counting
+// while a member waits ready; status 5 is not, because that watchdog stops at status 5.
 void Adapter::presence_receive_locked(const PeerTicket& source,const std::uint8_t* bytes,
                                      std::size_t size,std::uint64_t now,bool admitted) {
     if (source.broadcast || !bytes || size<34 || size>kLobbyEntryBytes) return;
@@ -521,7 +523,7 @@ void Adapter::presence_receive_locked(const PeerTicket& source,const std::uint8_
             if(!has_transaction || (delta!=0 && delta<0x8000U)) {
                 transaction=next;has_transaction=true;
                 const auto status=r[32+0xb9];
-                if (kind!=departure) kind=(status==2 || status==3)?active:inactive;
+                if (kind!=departure) kind=(status>=2 && status<=4)?active:inactive;
             }
         }
         off+=30+body;
