@@ -317,8 +317,8 @@ void success_with_remote_peer() {
 
 void success_without_remote_peer_and_membership() {
     Rig r; r.join_matched({});
-    CHECK(r.adapter->attempt_state() == AttemptState::joined_waiting && r.adapter->is_first_match_making() == kFlagPending);
-    CHECK(players(*r.adapter).count == 1);                       // Joined alone: local alias only.
+    CHECK(r.adapter->attempt_state() == AttemptState::matched && r.adapter->is_first_match_making() == kFlagSuccess);
+    CHECK(players(*r.adapter).count == 1 && r.adapter->matching_flg());   // Stage 4D.3D: solo hall entry.
     r.pro.push(connect_wire(remote(3))); r.steps(2);
     CHECK(r.adapter->attempt_state() == AttemptState::matched && r.adapter->is_first_match_making() == kFlagSuccess);
     r.pro.push(connect_wire(remote(2))); r.pro.push(connect_wire(remote(4))); r.steps(2);

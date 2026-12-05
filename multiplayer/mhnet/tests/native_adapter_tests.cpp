@@ -138,22 +138,33 @@ void hall_mapping() {
     c = drain(*a); CHECK(c.size() == 1 && c[0].kind == CommandKind::leave);
 }
 
-void success_requires_remote_peer() {
+void solo_join_success() {
     FakeClock clock; FakeConfig cfg; auto a = mhnet_adapter(cfg, clock);
     CHECK(a->authenticated() && a->is_first_match_making() == kFlagPending && !a->matching_flg());
     CHECK(roster(*a).count == 0 && entry(roster(*a), 0) == kZero16);   // No alias before a session.
     enter(*a, 24000); const auto gen = a->generation(); drain(*a);
     CHECK(a->update() == kUpdateOk && a->is_first_match_making() == kFlagPending && roster(*a).count == 0);
-    CHECK(a->deliver(result(ResultKind::joined, gen)) == Status::ok);    // Joined alone: no success.
-    CHECK(a->attempt_state() == AttemptState::joined_waiting && a->is_first_match_making() == kFlagPending);
-    auto r = roster(*a); CHECK(r.count == 1 && entry(r, 0) == alias_of(cfg.value.mac) && entry(r, 1) == kZero16 && !a->matching_flg());
+    CHECK(a->deliver(result(ResultKind::roster, gen, {})) == Status::invalid_state && a->is_first_match_making() == kFlagPending);
+    CHECK(a->deliver(result(ResultKind::joined, gen)) == Status::ok);    // Stage 4D.3D: solo PRO join succeeds.
+    CHECK(a->attempt_state() == AttemptState::matched && a->is_first_match_making() == kFlagSuccess && a->matching_flg());
+    auto r = roster(*a); CHECK(r.count == 1 && entry(r, 0) == alias_of(cfg.value.mac) && entry(r, 1) == kZero16);
+    for (unsigned i = 0; i < 20; ++i) { clock.now += 1000; CHECK(a->update() == kUpdateOk); }   // Stays past the 15 s deadline.
+    CHECK(a->attempt_state() == AttemptState::matched && roster(*a).count == 1);
     CHECK(a->deliver(result(ResultKind::roster, gen, {kPeerA})) == Status::ok);
     CHECK(a->attempt_state() == AttemptState::matched && a->is_first_match_making() == kFlagSuccess && a->matching_flg());
     r = roster(*a); CHECK(r.count == 2 && entry(r, 1) == alias_of(kPeerA));
     CHECK(a->deliver(result(ResultKind::roster, gen, {kPeerA, kPeerB, kPeerC})) == Status::ok);
     r = roster(*a); CHECK(r.count == 4 && entry(r, 2) == alias_of(kPeerB) && entry(r, 3) == alias_of(kPeerC));
     CHECK(a->deliver(result(ResultKind::roster, gen, {})) == Status::ok);
-    CHECK(roster(*a).count == 1 && a->is_first_match_making() == kFlagSuccess);
+    CHECK(roster(*a).count == 1 && a->is_first_match_making() == kFlagSuccess && a->matching_flg());   // All remotes left.
+    CHECK(a->deliver(result(ResultKind::roster, gen, {kPeerA})) == Status::ok);                       // Peer reentry.
+    r = roster(*a); CHECK(r.count == 2 && entry(r, 1) == alias_of(kPeerA) && a->generation() == gen);
+    { FakeConfig c3; auto f = mhnet_adapter(c3, clock); enter(*f, 24000); drain(*f);                 // Failed PRO join.
+      CHECK(f->deliver(result(ResultKind::failed, f->generation())) == Status::ok);
+      CHECK(f->is_first_match_making() == kFlagFailure && !f->matching_flg() && f->attempt_state() == AttemptState::failed); }
+    { FakeConfig c4; auto t = mhnet_adapter(c4, clock); enter(*t, 24000); drain(*t);                 // No join: deadline still fails.
+      clock.now += kMatchmakingDeadlineMs; t->update();
+      CHECK(t->is_first_match_making() == kFlagFailure && !t->matching_flg()); }
     { FakeConfig c2; auto b = mhnet_adapter(c2, clock); enter(*b, 24000); drain(*b);
       CHECK(b->deliver(result(ResultKind::joined, b->generation(), {kPeerA})) == Status::ok && b->is_first_match_making() == kFlagSuccess); }
 }
@@ -231,7 +242,7 @@ void deadline_boundaries() {
     { auto a = mhnet_adapter(cfg, clock); enter(*a, 24000); drain(*a);
       CHECK(a->deliver(result(ResultKind::joined, a->generation())) == Status::ok && roster(*a).count == 1);
       clock.now = 1000 + kMatchmakingDeadlineMs; a->update();
-      CHECK(a->is_first_match_making() == kFlagFailure && roster(*a).count == 0); clock.now = 1000; }
+      CHECK(a->is_first_match_making() == kFlagSuccess && roster(*a).count == 1 && a->stats().deadline_failures == 0); clock.now = 1000; }   // Stage 4D.3D: solo join is matched.
     { auto a = mhnet_adapter(cfg, clock); enter(*a, 24000); drain(*a);
       clock.now = 1000 + kMatchmakingDeadlineMs;
       CHECK(a->deliver(result(ResultKind::joined, a->generation(), {kPeerA})) == Status::stale_generation);
@@ -595,7 +606,7 @@ void permanent_disable() {
 }
 
 void suite() {
-    mode_selection(); single_flight_initialization(); hall_mapping(); success_requires_remote_peer(); roster_integrity();
+    mode_selection(); single_flight_initialization(); hall_mapping(); solo_join_success(); roster_integrity();
     native_roster_contract(); deadline_boundaries(); terminal_results(); guaranteed_cleanup(); forced_notification_scope();
     cancellation_everywhere(); reset_flag_semantics(); repeated_cycles(); unsupported_transport(); clock_outside_lock(); deadline_at_extraction(); join_revalidation(); backend_attachment(); permanent_disable(); concurrency();
 }

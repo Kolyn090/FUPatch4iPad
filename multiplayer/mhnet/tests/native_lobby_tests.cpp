@@ -189,7 +189,7 @@ void tickets_require_matched_state() {
     enter(a); Command c; CHECK(a.take_command(c));
     CHECK(!a.broadcast_ticket(t));                                      // Pending.
     CHECK(a.deliver(result(ResultKind::joined, c.generation)) == Status::ok);
-    CHECK(!a.broadcast_ticket(t) && !a.resolve_peer(kPeerA, t));       // Joined alone: not matched.
+    CHECK(a.broadcast_ticket(t) && !a.resolve_peer(kPeerA, t));        // Stage 4D.3D: joined alone is matched; no peer yet.
     CHECK(a.deliver(result(ResultKind::roster, c.generation, {kPeerA})) == Status::ok);
     CHECK(a.broadcast_ticket(t) && a.resolve_peer(kPeerA, t));         // Matched.
 }

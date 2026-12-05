@@ -64,7 +64,7 @@ using namespace mhnet::native;
 
 namespace {
 
-constexpr const char* kVersion = "4D.3C-peer-presence-2";
+constexpr const char* kVersion = "4D.3D-solo-hall-1";
 constexpr const char* kExpectedBundleId = "local.fupatch.mhfu.mhnet";   // Compared only; never logged.
 
 // Diagnostic channels (rate limiting and call summaries); at most mhnet_probe::kChannels.

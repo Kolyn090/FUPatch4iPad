@@ -1,6 +1,6 @@
 # Research roadmap
 
-**Stage4D.3C — native-to-native hall reentry: corrections implemented: peer rejoin (`4D.3C-peer-rejoin-1`) and surviving-peer presence across roster changes (`4D.3C-peer-presence-2`, IPAs in `multiplayer/local/peer_presence_r2/`; see §27). Physically observed on `4D.3C-peer-presence-2`: three-hunter hall synchronization works and the PSP leaving no longer disrupts the remaining natives.**
+**Stage4D.3C — native-to-native hall reentry: corrections implemented: peer rejoin (`4D.3C-peer-rejoin-1`) and surviving-peer presence across roster changes (`4D.3C-peer-presence-2`; see §27). Physically observed on `4D.3C-peer-presence-2`: three-hunter hall synchronization works and the PSP leaving no longer disrupts the remaining natives. **Stage4D.3D — solo entry into an empty hall: correction implemented (`4D.3D-solo-hall-1`, IPAs in `multiplayer/local/solo_hall_r1/`; see §28). Physical PASS on `4D.3D-solo-hall-1`: independent entry into an empty gathering hall works.**
 A native that stays in the hall closes its own PRO session when the other native returns: the peer
 removed on DISCONNECT stays in `PeerRegistry::retiring_` (no production `release_retiring`), so the
 same-MAC CONNECT returned `retiring_identity`, which `Session` treated as fatal. Fixed: release the

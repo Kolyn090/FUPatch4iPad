@@ -807,8 +807,11 @@ Status Adapter::deliver(const BackendResult& r) {
             return Status::identity_conflict;
         }
         if (attempt_ != AttemptState::matched) {
-            if (r.remote_count >= 1) { attempt_ = AttemptState::matched; first_flag_ = kFlagSuccess; }
-            else attempt_ = AttemptState::joined_waiting;   // Joined but alone: keep waiting.
+            // Stage 4D.3D: a PRO join confirms group membership, so it reports success even when
+            // the hall is empty (PSP ad hoc semantics; the GameKit two-player minimum does not
+            // apply). Only a joined result reaches here from `pending`; roster results add peers.
+            if (r.kind == ResultKind::joined || r.remote_count >= 1) { attempt_ = AttemptState::matched; first_flag_ = kFlagSuccess; }
+            else attempt_ = AttemptState::joined_waiting;
         }
         ++stats_.results_accepted; return Status::ok;
     }

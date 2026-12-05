@@ -2357,3 +2357,49 @@ correction proposed.
 - **Physical result (operator report):** three-hunter hall synchronization works and the PSP
   leaving no longer disrupts the remaining native hunters. Native-to-native re-entry after a
   departure was not separately reported for this runtime.
+
+## 28. Stage 4D.3D — empty gathering hall initialization (investigation)
+
+- **Path:** hall selection → `setMatchProc 1` → adapter `pending` (flag 0) → owner PRO
+  connect/login/join of `MHP2Qnnn` → owner delivers `ResultKind::joined` with the PRO roster →
+  `Adapter::deliver` (`native_adapter.cpp`, `joined`/`roster` case).
+- **Root cause:** that case reports success only when `r.remote_count >= 1`. A join into an
+  empty PRO group (0 remotes) sets `joined_waiting`: alias in entry 0, count 1, `matchingFlg` NO,
+  first flag stays 0 (pending), so the game keeps showing the search. The first later `roster`
+  result with a remote sets `matched`/flag 2, which is why both hunters enter at once when a
+  second one joins. `check_deadline_locked` also fails `joined_waiting` after 15 s (flag -1).
+- **Logs (`4D.3C-peer-presence-2`, both natives):** iPad gen 4 and iPhone gens 4/5 show
+  `attempt=3 roster=1 matching=0 first=0` after the PRO join, then `attempt=4 roster=2 first=2`
+  5.7–6.1 s later when the other hunter joined. The PRO join itself succeeded (`pro_joined=1`).
+- **Original logic:** the iOS GameKit path requires two players (`matchMaking:` min 2; state 6
+  sets flag 2 only for roster count > 1, otherwise recovery to state 11, flag -1). The rule was
+  copied from that path in 4C.2.1 (`STAGE4C2_1_NATIVE_ADAPTER.md` transition table). The PSP
+  ad hoc hall it replaces has no minimum: a PSP joins an empty PRO group alone (4C.2.4D:
+  PPSSPP already alone in `MHP2Q000`).
+- **A single-member match is already supported:** after other hunters leave, the same natives
+  stay `matched` with `roster=1 matching=1` (e.g. iPad gen 4–6) and the lobby, receive barrier
+  and presence paths run with zero remotes.
+- **Minimum correction (implemented, see below):** in `Adapter::deliver`, a PRO `joined`
+  result moves `pending` → `matched`, flag 2, whatever the remote count (PRO membership is
+  confirmed by the join). Later `roster` results add peers as today. `joined_waiting` and its
+  deadline become unreachable for joins; enum and handling can stay. Update the two tests that
+  expect `joined_waiting` (`native_adapter_tests.cpp:148`, `native_owner_tests.cpp:320`) and add
+  a test: solo join → matched, then a remote added and removed with no generation change. No
+  PRO, owner, session, peer-rejoin, presence or network configuration changes.
+
+### Stage 4D.3D solo hall correction (authorized, runtime `4D.3D-solo-hall-1`)
+
+- `Adapter::deliver`: a `joined` result (only accepted from `pending`, i.e. after the PRO join is
+  confirmed) sets `matched`, flag 2, `matchingFlg` YES with any remote count. `roster` results
+  are still rejected while `pending`, so nothing reports success before PRO membership. Failure,
+  lost, closed and the 15 s deadline before the join are unchanged. GameKit mode is untouched
+  (the adapter is MHNet-only).
+- Tests: `native_adapter_tests` `solo_join_success` (solo entry, stays matched past 15 s,
+  peer joins, four hunters, all remotes leave, peer re-enters in the same generation, failed PRO
+  join gives flag -1, no join still times out); the deadline case for a solo join now expects
+  success; `native_lobby_tests` (solo join is matched, broadcast ticket valid, no peer ticket);
+  `native_owner_tests` (PRO join with an empty group matched, then peers join and leave). Core
+  normal + sanitizer 31/31, native host normal + ASan 2101, hunter runtime 24.
+- IPAs: `multiplayer/local/solo_hall_r1/` (same dylib in both).
+- Physical result (operator report): PASS on `4D.3D-solo-hall-1`; independent entry into an
+  empty gathering hall works.
