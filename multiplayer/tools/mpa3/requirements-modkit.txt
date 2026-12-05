@@ -1,0 +1,13 @@
+# Runtime versions from the local ModKit uv.lock (258394ddce208e4b70d2066b2354723320b5e15f).
+# The first four support MIPS/overlay/ELF imports; the remainder complete mhfu's declared runtime.
+rabbitizer==1.16.2
+pyelftools==0.33
+websockets==17.1
+psutil==7.2.2
+simpleeval==1.0.8
+tomli-w==1.2.0
+cattrs==26.2.1
+attrs==26.1.0
+typing-extensions==4.16.0
+# Packaging backend for installing the two local ModKit packages, without build isolation.
+uv_build==0.11.2
