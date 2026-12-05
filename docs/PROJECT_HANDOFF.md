@@ -1,5 +1,31 @@
 # FUPatch4iPad / MHPatch — Project Handoff
 
+> **Current disposition:** Stage4D.1.3 sustained quest membership physically PASSes only for
+> iPad host / PSP member. Reverse roles, cancellation/rejoin and quest departure remain
+> unaccepted by that session. MPA.5 live debugger development/acquisition is **SUSPENDED**;
+> retain it as research evidence, not an active milestone. Earlier PENDING/no-IPA/readiness
+> statements below are historical snapshots, superseded by
+> [physical acceptance](../multiplayer/docs/STAGE4D1_3_PHYSICAL_ACCEPTANCE.md) and
+> [suspension limits](../multiplayer/docs/MPA5_KNOWN_LIMITATIONS.md).
+
+
+**MPA.5 offline acquisition tooling complete:** [bounded PSP evidence runner](../multiplayer/docs/MPA5_RUNTIME_ACQUISITION.md)
+reuses ModKit and the existing recorder, with five recipes and nine mocked tests PASS.
+US executable/overlay validation is supported; EU navigation is not transplanted to US.
+No live run or production change; Stage4D.1.2 physical acceptance remains PENDING.
+
+**MPA.4 research tooling complete:** [cross-ISA serialization comparison](../multiplayer/docs/MPA4_SERIALIZATION_COMPARISON.md)
+reuses cached exports and preserves166 normalized functions /108 comparisons. Four known-schema
+probes and ten focused tests PASS, including deterministic warm reuse.93 comparisons remain
+partial/unresolved; no new packet support. Production behavior is unchanged and Stage4D.1.2
+physical acceptance remains PENDING.
+
+**MPA.3 offline tooling complete:** [overlay indexing and packet discovery](../multiplayer/docs/MPA3_STATIC_DISCOVERY.md)
+provides a cached local command using ModKit and existing Ghidra evidence. Reused298 overlays;
+all38 dispatch rows revalidated,32 packet IDs and23 candidate X values indexed. Eight focused
+tooling checks PASS, including deterministic repetition of the discovery command without
+analysis. Production codecs/networking are unchanged; Stage4D.1.2 physical acceptance remains PENDING.
+
 **Stage4D.1.2 corrected, offline PASS:** Stage4D.1.1 details confirmation physically PASSed;
 PSP accepted the quest but hunter status stayed stale and the hunter expired. PID37071 evidence
 is recovered and verified. Corrected minidata room-byte/owner conversion and admitted status3
@@ -214,6 +240,17 @@ Operator confirms equipment rendering on both platforms; native accepted quest i
 PSP quest board (OPEN, uninvestigated). Item gifting remains OPEN/deferred. No quest work began.
 
 
+### MPA.5R.3 executable PSP reference corpus
+
+Pinned private runtime execution now supplies reusable I/D/B reference fixtures:14 controlled
+variants plus4 reconstructed capture-derived B objects,36 deterministic executions, with the
+original27 calibration cases preserved. Thirteen synthetic roster envelopes replay through the
+existing codecs separately from physical captures (11 translate,2 retain structural rejection).
+Four captured B variants match402 existing observations. Six focused tooling tests PASS.
+See [local reference command and limits](../multiplayer/tools/mpa5r/README.md). Room/X/hunter/quest
+sender closures are inventoried from cache but not executed without verified initialization.
+No production behavior or physical acceptance changed; Stage4D.1.2 remains PENDING.
+
 ### Stage4D.0 shared protocol decision
 
 Retain MHNet; reuse shared header/D/B/X/body-grammar translation with explicit schema exceptions,
@@ -223,3 +260,78 @@ Latest notification experiment is operator-reported **inconclusive**, with no fa
 reproduced despite repeated timeout retention. Notification defect stays OPEN/low priority;
 retain the optional uncommitted observer and proceed toward quest posting. Gifting stays deferred.
 See [shared protocol assessment](../multiplayer/docs/STAGE4D0_SHARED_PROTOCOL.md) for evidence and concrete next steps.
+
+
+### MPA research checkpoint through MPA.5R.3
+
+Completed infrastructure, commands, saved verification, limitations and the existing Stage4D.1.2
+operator acceptance package are consolidated in [MPA checkpoint](../multiplayer/docs/MPA_CHECKPOINT.md).
+Preserve private local caches/probe code and all uncommitted tooling. No rebuild, new analysis,
+regression run, commit or push performed for this checkpoint. Stage4D.1.2 physical acceptance
+remains **PENDING**; use the prepared IPA and stop at the first failed acceptance step.
+
+
+### Stage4D.1.3A operator-controlled continuous diagnostics
+
+The coordinated180-second workflow is superseded by the operator-run command in
+[continuous recording instructions](../multiplayer/tools/mpa5/CONTINUOUS.md). It reuses MPA.5,
+streams bounded evidence beneath local/stage4d1, preserves room/result events separately, and
+finalizes/cleans instrumentation on Ctrl+C. JIT-aware checks cover resident sites and overlays.
+No live capture was run for this implementation; sustained quest membership remains OPEN.
+
+
+### Current focus: Stage4D.1.2 sustained quest membership
+
+MPA.5 live debugger development/acquisition is **SUSPENDED**. A delay-slot breakpoint stop
+was missed by cleanup; FINALIZED did not establish a running CPU. One authorized resume
+restored execution and advancing ticks, followed by clean disconnection. Preserve the entire
+continuous-oplWM8 recording and all MPA research/tooling.
+[Known limitations and recovery](../multiplayer/docs/MPA5_KNOWN_LIMITATIONS.md).
+
+Continue quest-membership stability from native/PPSSPP logs, cached analysis and verified MPA.5R
+serialization probes. Initial status synchronization/join/agreement/visibility physically PASS;
+sustained membership FAILS. Do not attribute the original dissolution to frequent rejected packets
+or debugger interference without evidence. No new live capture or debugger implementation is
+authorized by this handoff. Production behavior and pending physical acceptance are unchanged.
+
+### Stage4D.1.3 quest membership heartbeat correction
+
+The accepted game-logic investigation established independent quest maintenance6001/6002.
+Their existing header-only codec support was omitted from outbound eligibility. The only
+production change adds these exact family2/kind10, zero-body, FFFF-terminated records to
+`native_lobby.cpp`; serializers, identity/routing/generation/lifetime safeguards and timers are
+unchanged. Existing counters separately expose translation, policy suppression, submission,
+socket success and incoming delivery. Both host/member transport roles and directions are tested.
+
+Final offline verification:19 relevant suites PASS,3 changed suites ASan/UBSan PASS, ARM64 iOS
+compilation with `-Werror` PASS. Evidence under `multiplayer/local/stage4d1/heartbeat-correction/`.
+[Correction details](../multiplayer/docs/STAGE4D1_3_QUEST_MEMBERSHIP_HEARTBEAT.md).
+Physical sustained-membership acceptance remains PENDING; no IPA prepared in this increment.
+Report source/verification before packaging. No debugger, acquisition, commit or push; preserve
+all existing MPA work, notification observer and the live-debugger suspension.
+
+### Stage4D.1.3 physical acceptance — current disposition
+
+**PASS: sustained two-hunter quest membership, iPad poster / PSP member.** Operator reports
+approximately five minutes without dissolution. Runtime `4D.1.3-quest-membership-heartbeat-1`,
+native PID37835 and `ppsspp-mhnet-quest-heartbeat-20261204-190420.txt` independently reconciled.
+This supersedes earlier sustained-membership FAIL/PENDING notes, within these tested roles.
+
+Final native accounting:10816 dequeued=1517 translated+9299 rejected;1517 translated=
+1516 submitted+1 policy suppression;1516/1516 socket successes. PSP records1515 receives from
+iPad (one unmatched datagram, cause/identity unresolved). Native receives1525 delivered, owner
+rejections0; presence142 refreshes/14 retentions/0 expirations. Graceful1/forced0/uncertain0
+shutdown agrees with PSP control-server leave/removal.25 sampled6001 translations span244.254s;
+they are not25 confirmed individual transmissions or unique heartbeat cycles. Join-result to
+last sampled heartbeat is258.887s; operator supplies the approximate five-minute game outcome.
+
+1929 sampled77-byte6402/status21 rejections persisted despite stability. Do not attribute a
+subtype or required quest role from that size. Fidelity and hunter diagnostic writes failed;
+both existing writers have8-file/256-entry limits, but no errno/directory evidence proves the
+cause. Networking continued independently. No writer modification or new acquisition tooling.
+
+[Full acceptance review](../multiplayer/docs/STAGE4D1_3_PHYSICAL_ACCEPTANCE.md); hashes/native
+copy under `multiplayer/local/stage4d1/heartbeat-correction/physical-acceptance/`.
+Preserve the prepared Stage4D.1.3 IPA/configuration. Reverse host role, cancel/rejoin and quest
+departure remain unaccepted by this session; gameplay20001/PTP/four-member restrictions remain.
+Live debugger work stays suspended. No production change, new IPA, experiment, commit or push.

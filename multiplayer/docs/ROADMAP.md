@@ -1,5 +1,54 @@
 # Research roadmap
 
+**Current: Stage4D.1.3 sustained quest membership physically PASS for iPad host / PSP member.**
+Operator confirms approximately five minutes without dissolution. PID37835 and matching PPSSPP
+log reconcile1517 translations,1 policy suppression,1516 successful sends,1515 PSP receives,
+1525 native deliveries and graceful teardown; one outbound receive discrepancy is unattributed.
+Frequent6402 rejections persist without dissolution. Both optional diagnostic writers failed;
+their exact cause remains unresolved. [Acceptance and limits](STAGE4D1_3_PHYSICAL_ACCEPTANCE.md).
+Reverse-role physical acceptance, cancellation/rejoin and quest departure are not established
+by this run. Earlier PENDING notes below describe historical checkpoints.
+The existing codec's header-only6001/6002 records now pass the outbound policy. Both directions
+and host/member transport roles pass focused tests;19 regression suites,3 ASan/UBSan suites and
+ARM64 compilation PASS. [Scope and evidence](STAGE4D1_3_QUEST_MEMBERSHIP_HEARTBEAT.md).
+Stage4D.1.3 IPA is prepared/preserved; its sustained-membership correction now has scoped physical
+acceptance, superseding the prior Stage4D.1.2 sustained-membership failure.
+**MPA.5 live debugger development/acquisition is SUSPENDED** after an unresumed delay-slot stop;
+one explicit resume restored running CPU/ticks.
+Retain all tooling/evidence. [Defects, recovery and scope](MPA5_KNOWN_LIMITATIONS.md).
+The suspension supersedes earlier live-recorder readiness instructions below.
+
+**Historical Stage4D.1.3A preparation — SUSPENDED:** operator-run [single-command recorder](../tools/mpa5/CONTINUOUS.md)
+replaces timed coordination. Incremental JSONL, storage bounds, preserved result events, JIT-aware
+site validation and Ctrl+C cleanup are offline-tested. No live recording run for this change;
+quest dissolution cause and sustained-membership acceptance remain OPEN.
+
+**MPA.5R.3 executable reference corpus complete:** [local generator](../tools/mpa5r/README.md)
+reuses the pinned offline PSP probe and preserves its27 calibration cases. Fourteen controlled
+variations and four capture-derived B inputs execute deterministically (36 executions); the latter
+match402 existing observations. Thirteen synthetic envelopes replay separately:11 translations,
+two retained malformed-record rejections. Six focused tests PASS. Larger cached sender closures
+remain unexecuted pending verified builder/game/transaction initialization. No production change;
+Stage4D.1.2 physical acceptance remains PENDING.
+
+**MPA.5 offline acquisition tooling complete:** [bounded runtime evidence](MPA5_RUNTIME_ACQUISITION.md)
+adds five operator-prepared recipes, verified US profile gates and nine mocked tests PASS.
+Historical next-step proposal, now suspended: stationary hall acquisition and US navigation.
+No live acquisition is an active milestone. No live experiment, new codec or
+production change; Stage4D.1.2 physical acceptance remains PENDING.
+
+**MPA.4 research tooling complete:** [normalized serialization comparison](MPA4_SERIALIZATION_COMPARISON.md)
+adds166 function summaries and108 comparisons from cached analysis. Four calibration probes and
+ten focused tests PASS;93 comparisons remain partial/unresolved. Next tooling step: bounded
+pcode helper-contract exports and explicit CFG/loop joins. No new codec support or production
+change; Stage4D.1.2 physical acceptance remains PENDING.
+
+**MPA.3 offline tooling complete:** [automated overlay and serializer discovery](MPA3_STATIC_DISCOVERY.md)
+reuses298 executable overlays, ModKit and cached/native Ghidra analysis. All38 dispatch rows
+are revalidated on both platforms;32 packet IDs and23 X subtype candidates are indexed,
+with no new codec support. Focused tooling checks PASS. Stage4D.1.2 physical acceptance
+remains PENDING. Next tooling milestone: cached serializer/decoder structural signatures.
+
 **Stage4D.1.2 corrected, offline PASS:** Stage4D.1.1 details confirmation physically PASSed;
 PSP accepted the quest but hunter status stayed stale and the hunter expired. PID37071 evidence
 is recovered and verified. Corrected minidata room-byte/owner conversion and admitted status3
