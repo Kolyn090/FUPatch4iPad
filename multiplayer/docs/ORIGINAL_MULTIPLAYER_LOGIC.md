@@ -261,6 +261,7 @@ phase is not the platform GameKit matchmaker.
 
 No general readiness/departure support follows from those associations.6701/01,6702,6704,
 6705,6706 and6707 lack current codecs; codec-supported6701/02,6703 and6708 are suppressed.
+(Superseded by section 17: all except 6705 are now implemented for two hunters.)
 Correctly translating only the acknowledgment half cannot enable the state machine.
 
 **V, gameplay setup:** PSP088AB068 / native1002C1014 takes the upper assigned roster and
@@ -360,6 +361,169 @@ semantics, gameplay simulation authority and completion/return are bounded unkno
 audited implementations. This reference consolidates existing analysis and targeted cached
 instruction inspection; no new analysis framework, extraction, generation, build, regression,
 debugger, game execution, production edit, IPA, commit or push was performed.
+
+
+## 10. Stage4D.2A — readiness and departure investigation
+
+Checkpoint verified clean before this investigation: branch `experimental/ppsspp-multiplayer`,
+HEAD `27b03da` (`docs(mhnet): consolidate research and sustained membership acceptance`). All
+seven approved commits are present. Only this reference is updated. Heartbeat acceptance is
+retained without reopening its implementation. This section supersedes earlier incomplete
+670x associations in sections7–8 where specifically resolved below.
+
+### Established state machine and its boundary
+
+```mermaid
+flowchart TD
+    Q["Quest member: status 3"] -->|"6701 flag 1 / success"| R["Ready: status 4"]
+    R -->|"6701 flag 0 / success"| Q
+    R -->|"host start validation"| S["Select ready participants"]
+    S -->|"6702; await 6703; prune failures"| I["Assign compact indices"]
+    I -->|"repeat 6704; read matching"| D["Departure descriptor: status 5"]
+    D -->|"QuestNet initialization"| N["Indexed gameplay connections"]
+    N -.->|"loading / area-entry barrier unresolved"| A["Quest area"]
+```
+
+Solid edges describe established code operations, not physical cross-platform acceptance.
+The native upper chain and resident PSP selection/distribution functions are verified; complete
+PSP overlay/UI equivalence and the dotted edge are not. “Ready” here is original `IN_MATCH`,
+not a renamed gameplay transport peer state. Low-level room state is another variable.
+
+### Transition, owner and participant responsibilities
+
+| Transition | Responsible functions / state | Communication and condition | Evidence level |
+|---|---|---|---|
+| Set ready | Native10022C8CC→10000FF6C(1), worker1000101E8; PSP request worker088B1AE0 | Member6701/01 carries BE16 room token plus ready flag; host validates membership, stores native participant+E7, returns6701/02 and publishes count | V native wrapper and PSP producer/caller, host receiver |
+| Cancel ready | Native10022CA78→10000FF6C(0); callback10022CACC | Same6701 operation with flag0; success returns hunter status3, restores advertised owner and resends6101. This is not a proved6705 operation | V native instructions |
+| Commit ready status | Native callback10022C954 | Success sets status4 and resends6101; busy bit800 cleared, result stored+2100/+2104. Request requires status3 at+187C | V |
+| Publish ready count | PSP088B21D0 /088B22AC; native100010768 /100010A24 | 6706 broadcasts count of valid quest participants whose ready flag is nonzero. Member accepts only current owner and raises event3. Store PSP09A29AE8/native100756F2C | V both consumers/native count getter100010708 |
+| Authorize host start | Native10022CC28→1000100A0→worker1000110E0 | Require hostFlag1 and status4; busy bit2000. Low-level check100011874 confirms the local participant ready flag; errors include not-host8004, not-ready8033, already-start8031 | V native |
+| Select candidates | Native worker phases0–1; PSP088B2BC0 /088B2C20 | Initial6708 broadcast; enumerate valid quest participant table. Nonready remotes get6707. Ready entries enter temporary start roster; local entry acknowledged locally, remotes receive6702 | V native, PSP selected instructions/calls |
+| Start notification / acknowledgment | PSP088B2300 /088B2424, ack088B24E4 /088B23E8; native100010AA0 /100010BE8, ack100010C9C /100010B28 | 6702 carries BE16 room token; receiver requires room state2, current-owner sender, matching token and entered-matching flag. Valid request sends6703 and event1. Host marks matching temporary entry+E7 on acknowledgment via100010B80 | V |
+| Exclude/cancel a participant | PSP088B25B4 /088B269C; native100010D14 /100010D9C | 6707 carries the same token; current owner + matching token leads to low-level state4/event14. Used for initially nonready peers and start candidates that never acknowledge | V |
+| Prune / assign indices | Native worker phase3; PSP088B2ED4 | Keep acknowledged entries, preserve iteration order, assign dense sequential indices. Native strideEC/index+E6/ack+E7; PSP strideC8/index+C4/ack+C5 | V |
+| Distribute indexed roster | Native phase4,100010F0C /100010FFC; PSP088B2FFC,088B2854 /088B29A4 | 6704 has recipient-specific local index, participant count, then explicit index/I/D/B records. Local host installs the same roster without loopback. Member sets native arrival latch1007558C7 | V |
+| Read roster / commit departure state | Native10022CE28→10001013C→100011700; callback10022CEAC | Member waits for arrival latch; host read path can complete locally.10001018C copies descriptor to LobbyNet+10C0; callback sets hunter status5 and resends6101 | V native; PSP read initializer088B31F8 corroborates role split/timer |
+| Initialize QuestNet | Native call1002036E4→1002C1014→100007D44; PSP088AB068→088A9914 | Uses the supplied descriptor's count/local index and identities, not hall visual slots or PRO discovery order | V; complete UI-to-call sequencing U |
+| Loading and first area | StageManager/QuestNet caller context surrounds native1002036E4 | Setup is reached in stage initialization, but exact “all loaded” notification, failure path and area-entry predicate are not established | U beyond the setup boundary |
+
+**Important host rule:** the recovered code does not require every hall/quest participant to be
+ready. It selects ready entries and excludes others. A future MHNet adapter must not introduce
+an all-members-ready gate, sort the roster, fabricate acknowledgments or include unacknowledged
+members. The exact UI policy for offering the departure command remains separate.
+
+### Timers and bounded settlement
+
+- Host start worker1000110E0 initializes retry budget3. It sends6702 to selected remotes and
+  waits on per-entry acknowledgment flags; a60-update counter governs resend rounds. After the
+  bounded wait/retries it prunes missing acknowledgments rather than inventing success for them.
+  PSP088B2C20/088B2D74 corroborate60-count initialization and resend calls.
+- After pruning, the host distributes6704 with a5-update delay and a3-count distribution budget.
+  PSP088B2ED4/088B30CC corroborate those constants and return to distribution phase4. This is
+  timed repetition, not evidence of a dedicated6704 application acknowledgment.
+- Native read worker100011700 waits for1007558C7 on a member; a150-update budget can fail with
+  8034 (matching cancellation). PSP088B31F8 initializes the same0x96 count for the member path;
+  the host branch advances immediately. Do not interpret these counts as measured seconds.
+- Header transaction/repeat machinery remains separate:6701 has kind1/2 and repeat5;6702/6703
+  repeat5;6704/6706 repeat0;6707/6708 repeat2 (corrected in section 17 from the native descriptor table). Response matching still needs the existing transaction
+  history. No timer extension or substitute response is justified.
+
+### Roster identity and state requirements
+
+The authoritative selection starts from the original quest table, not platform GameKit/PRO order.
+Native ready flags occupy entries at1007566B8 with stride130; temporary selected/acknowledged
+records start100756B7C with strideEC. Distributed local-index/count output is100756F30/+1,
+records+4. Native owner comparison100015220 and token comparison100015550 protect transition
+consumers. The latter compares the transmitted u16 to100755CD4. Unknown identity, wrong owner,
+wrong token, duplicate/out-of-range index, impossible local index/count and inconsistent source
+must not be converted into successful state transitions by MHNet.
+
+Reuse existing I/D/B conversion for6704, but its leading local index and per-record indices need
+new bounded validation; ordinary6605 roster support is not equivalent. Four indexed entries are
+774 PSP /910 native body bytes and exceed the existing768 cap. A two-hunter subset can fit;
+any later cap change needs independent scope/validation. Original parser permissiveness is not
+permission for opaque forwarding. No complete6705 request producer/role was recovered here;
+it must not be enabled merely because its name resembles cancellation.6708's observed effect is
+room-cache removal for a departing sender (100010E8C), not proof that it is a loading acknowledgment.
+
+### PDP and PTP: established ordering, not an assumed transport choice
+
+All examined670x constructors use the existing lobby sender, so readiness, selection, start/ack,
+exclusion and indexed-roster distribution run over **PDP logical10000**. No PTP call is required
+by those inspected resident matching workers. That bounded negative finding does not exclude
+other uninspected overlay traffic during loading.
+
+After the descriptor is available, gameplay initialization stores count/local index/identities
+at PSP09A1D710+22/+23/+24 and native10074C9C0 with the same hexadecimal offsets. Peer-role setup
+PSP088A73B8 / native100008EB8 gives self state6, lower indices connector1, higher indices
+listener4. PSP088A748C uses PTP wrappers for indexed connections: remote20000+local index for
+connectors and local20000+peer index for listeners. Native controller100008EB8 performs the
+corresponding native stream operations; this is later than lobby670x settlement, not its carrier.
+Gameplay datagrams use PDP20001 (PSP088A79E4→088AAFA4; native100008270).
+
+The gameplay initial readiness exchange is distinct again: PSP088A93A4 periodically queues
+category1 command1 through088A868C, tracks per-index readiness/participant bits and has bounded
+failure progression. Receiver088A874C responds and updates participant state. Native matching
+control effects are retained in the earlier gameplay report. This proves an initial network
+barrier exists; it does **not** prove command1 means “quest assets finished loading” or identifies
+which final upper condition admits the first area. Keep those semantic claims unresolved.
+
+FreedomUniteRecomp's existing `host/adhoc.c` PDP/PTP implementations and `host/net/` opaque
+transport remain useful API/backend references; no explicit game-level departure translator is
+present. The current private MPA.5R harness executes appenders, not these stateful workers. It
+cannot settle departure by providing bytes without original owner/token/transaction state.
+
+### Minimum changes, ordered by dependency — proposal only
+
+1. **Bound readiness:** add proved6701 request (u16 token/u8 flag),6706 ready count and eligibility
+   for supported6701 result; preserve game-owned responses. Cover ready/cancel-ready in both roles.
+   Review already-supported6101 status4/5 against compatibility presence, whose credit currently
+   accepts only2/3; do not simply expand credit without transition/lifetime evidence.
+2. **Bound departure selection:** add6702(token), admit existing6703 ack, add6707(token) and admit
+   existing6708 with proved routing/state rules. Keep cancellation, wrong-token/owner and missing-ack
+   cases in the same increment. Do not enable unrelated6705 or X payloads.
+3. **Indexed roster:** add6704 using existing I/D/B codecs and strict count/index/authority checks;
+   preserve host-selected order and recipient local index atomically through the upper descriptor.
+   Limit initial scope to two hunters; no universal index permutation or four-member promise.
+4. **Gameplay backend and boundary:** reuse portable PDP/PTP ownership/permit/state machinery,
+   but implement the missing native stream selector/backend integration and validated gameplay
+   session mapping before enabling20001. A lobby departure codec alone cannot satisfy the actual
+   game connection initializer. Do not remove all transport/schema gates together.
+5. **Close the remaining loading edge before claiming synchronized quest entry:** trace existing
+   upper callers of the descriptor/QuestNet setup and the per-index initial network barrier to
+   the exact first-area predicate on both platforms. Only then define the minimum proved gameplay
+   control/schema subset. Combat and result/reward support are not implied by entering an area.
+
+Steps1–3 are a coherent lobby-transition subset, not a completed quest-entry implementation plan.
+The minimum *complete* synchronized-entry patch set remains conditional on step5 and native
+stream ABI evidence. Offline byte fixtures alone cannot establish loading or physical acceptance.
+
+### Exact evidence and remaining uncertainties
+
+- Native existing disassembly `local/stage3a/disassembly.txt`:10022C8CC/10022CA78 (ready/cancel),
+  10022CC28/10022CE28 (start/read),10022CEAC–10022CF9C (descriptor/status5),
+  1000110E0–1000116B8 (host worker; state/timer/index stores checked against instructions),
+  100011700–100011870 (read worker),100011874 (local ready test),100010B80 (ack flag),
+  1002036C0–1002036E4 (LobbyNet+10C0 to QuestNet).
+- Existing `local/stage3d/lobby-native-receivers.txt` and `lobby-psp-receivers.txt` establish paired
+  670x consumers. MPA.3 resident direct-call cache locates the PSP phase functions above.
+- A targeted read through installed ModKit `Code` decoded only those resident PSP ranges from
+  existing `local/psp/EBOOT.ELF`; SHA-256 matched
+  `106f796cb72e5c092a70c0a505839b5a55205c9ccb1cdd54db231f76e2a5b12e`.
+  No new analyzer, extraction, file generation or whole-program static pass was used.
+- PSP gameplay barrier: `local/stage3d/participant-psp-decomp2.txt`088A93A4 and
+  `participant-psp-decomp4.txt`088A874C. Transport order/index evidence also remains in
+  `analysis/protocol/PARTICIPANT_ORDERING.md` and `GAMEPLAY_COMPATIBILITY.md`.
+
+Full PSP upper overlay readiness/loading calls, final first-area gate, exact linkage of each
+loading asset milestone to network readiness, every native stream-selector ABI/lifetime rule,
+and the broader6705 transaction purpose remain unresolved. No complete end-to-end departure
+verification or runtime result is claimed. MPA.5 remains suspended. No production changes,
+new framework, debugger, live experiment, builds, IPA, commit or push occurred.
+
+**Continuation:** the native first-area gate and the native stream-selector ABI/lifetime are
+resolved in [section 16](#16-stage4d2a-continuation--questnet-setup-to-first-quest-area). The PSP
+overlay counterpart of the gate is still unresolved.
 
 
 ## 11. Facing-direction observation: movement codec audit
@@ -752,3 +916,591 @@ successful socket sends and later graceful disconnect do not establish departure
 exclude a game-level transition failure. Readiness, departure, loading and gameplay remain
 unaccepted. Track this separately in Stage4D.2; no causal attribution to subtype9, Lobi traffic,
 PDP or PTP is justified by this review. See `STAGE4D1_4_PHYSICAL_ACCEPTANCE.md`.
+
+
+## 16. Stage4D.2A continuation — QuestNet setup to first quest area
+
+Scope: the transition after the indexed 6704 roster has been read (status 5) up to the first
+quest area. The 670x negotiation in section 10 is not repeated. Sources are the existing cached
+native disassembly `local/stage3a/disassembly.txt` with `metadata.json` selector names, cached
+PSP decompilations `local/stage3d/participant-psp-decomp2.txt` and `lobby-psp-receivers.txt`,
+and the existing transport design in [TRANSPORT_ADAPTATION.md](TRANSPORT_ADAPTATION.md). No new
+extraction, analysis framework, debugger, build or runtime experiment was used. Labels: **V**
+verified from instructions, **I** inferred, **U** unresolved.
+
+```mermaid
+flowchart TD
+    D["6704 read, status 5"] --> Q["QuestNet init 1002C1014"]
+    Q --> C["Per-peer PTP connect / listen (Tcp* methods)"]
+    C -->|"all peers settled: connected or dropped"| P["Open PDP 20001"]
+    P --> R["Command 1 readiness exchange"]
+    R -->|"all answered, or 15.0 deadline drops the rest"| N["Controller state 4, QuestNet+0xF = 1"]
+    N --> L["prepareQuest: command 2 (0x3C), quest/stage load"]
+    L --> E["command 3, resume game-record delivery"]
+    E --> B{"Area barrier 100203E64"}
+    B -->|"every participant counted, or 1800 updates"| F["Fade in: first quest area"]
+```
+
+### QuestNet initialization (V native, V PSP constants)
+
+- Native game task 1002036C0 passes LobbyNet+0x10C0 (the 6704 descriptor: local index at +0,
+  count at +1, 0xEC-stride identities) to `QuestNet` singleton init 1002C1014 (source module
+  `quest_net.cpp`). It builds the compact config and calls 100007D44, then sets QuestNet+0xE local
+  index, +0xF ready=0, +0x178 failure latch=0 and +0x17C/+0x17D active/mode.
+- Config constants are equal on both platforms except one: 0.05, 1000, inactivity +0x4C
+  (native 60.0, PSP 20.0), connection/readiness deadline +0x50 = **15.0**, +0x54 = 60.0. Native
+  stores +0x50 at controller+0x134. PSP 088AB068 writes 0x41A00000/0x41700000/0x42700000.
+- Config callbacks (native): data 1002C1118 at +0x140, peer-departure (status 5) 1002C1260 at
+  +0x150 setting QuestNet+0x17B bit, peer-failure (status 6) 1002C1278 at +0x160 setting
+  QuestNet+0x179 and +0x17A bits. PSP equivalents 088AB35C, 088AB490, 088AB4B0.
+- Per-frame tick 1002C12F4 runs only while System+0x58B19E4 bit 0 (online) and +0x17C are set.
+  It sets QuestNet+0xF=1 once controller state is 4 (100008058), and latches +0x178 and tears
+  down through 1000098D8 when failure predicate 100008070 reports error 7. That predicate is
+  "error words controller+0x120/+0x124/+0x128 nonzero, or the local participant status is 6".
+  QuestNet+0x17D=1 selects a tick without game-record delivery (100007CE0); 0 selects the full
+  pump 100007CBC→100008B34, which parses records (100009B9C) and calls the data callback.
+
+### Native stream selector and ABI (V)
+
+Native PTP wrappers (open 100217460, connect 1002175D0, listen 1002176E8, accept 100217848,
+close 100217AD4, recv 1002179B0, send 100217A50, PDP open 100217B60) choose a backend by global
+0x100742910. Value 1 calls the GameCenter facade 10035F1xx–10035F2xx. Every function of the other
+backend (100351600–1003516A0) is a stub returning 0, so **the seven ObjC `Tcp*` methods are the
+only live native stream backend**. Facade-to-method mapping and result conversion:
+
+| Method (imp) | Original behavior | Facade result seen by game |
+|---|---|---|
+| `TcpOpen:port:` 100455DAC | Claims one of 4 slots of 0x14 bytes {u16 port, used, conn, peer[16]}; conn=0; returns slot or -1 | Slot / -1 |
+| `TcpConnect:` 100455E00 | -1 unused slot, -2 `matchingFlg` false, -3 empty peer. `receiveCon:` match → conn=0xFF, **1**. Else first call sends a 4-byte `{02,00,port}` request via `sendTCP:playerID:` and returns **0** | 1→0 success, 0→0x80410709 pending, <0→-1 |
+| `TcpListen:` 100456070 | Claims a slot with empty peer; returns slot or -1 | Slot / -1 |
+| `TcpAccept:sender:port:` 1004560C0 | `receiveCon:` match by port (any peer) → conn=0xFF, writes 16-byte peer and *port = its own listen port, replies `{02,00,port}`, returns **1**; 0 none pending; -1/-2 | The **same slot id** becomes the connection; 0→pending |
+| `TcpSend:senddata:sendlen:` 100456228 | Requires matching, used and conn<0; sends `{01,00,port}`+payload reliable to one player; 0 ok | 0 ok, else 0x80410719 |
+| `TcpRecv:recvdata:recvlen:` 100456374 | Takes the first queued message whose port and peer match; copies min(len-4, max) and **drops the remainder**; -1 not connected | >0 length; ≤0 (including -1) → WOULD_BLOCK |
+| `TcpClose:` 100456018 | Clears slot; when no slot remains used, flushes the TCP queue | 0 |
+
+Native PTP get-status 100217988 is a stub that always reports state 4 with 0x2000 buffer. Recv
+maps errors to WOULD_BLOCK. **The native game cannot observe stream closure through status or
+recv.** Peer loss is detected only by send failure, per-peer inactivity (+0x130) and controller
+deadlines. A replacement must therefore keep the original return contract and must not rely on
+the game noticing EOF.
+
+### Indexed connection establishment and PDP 20001 activation (V native)
+
+Controller 100008EB8 keeps 0x20-byte per-peer entries {state, retry time, phase time, identity16,
+handle}. Lower indices start connector state 1, higher indices listener state 4, self state 6.
+
+| State | Action | Exit |
+|---|---|---|
+| 1 connector wait | Wait 1.0 after the last attempt | → 2 |
+| 2 open | `open(identity, 20000 + local index)` | ≥0 → 3; <0 → 7 |
+| 3 connecting | Deadline phase time + 15.0 (→7). Connect pending: after 10.0 close and → 1 (re-open). Other error: close → 1 | success → 6 |
+| 4 listen | `listen(20000 + peer index)` | ≥0 → 5; <0 → 7 |
+| 5 accepting | Deadline +15.0 (→7). -1 pending; ≤-2 → 7 | ≥0 → 6 |
+| 7 / 8 | Close handle; 8 = closed after failure | settlement |
+
+Both ends therefore use the same logical port, 20000 + the higher participant index, which
+matches PSP 088A748C. The controller waits until every peer is in {self, 6, 8}. Then state-6
+handles are installed, each state-8 peer gets status 6, and **only then** PDP 20001 is opened
+(1000093D8: 100217B60 with 0x4E21). Controller state becomes 3.
+
+### Readiness exchange and failure paths (V both)
+
+- State 3 resends command 1 (`04 00 01 FF`) every 1.0. Responding peers move 1→2. When every
+  remote peer has answered, they become 3 and the controller reaches state 4. On the 15.0
+  deadline, answered peers become 3 and **unanswered peers become 6** (PSP 088A93A4 lines with
+  `param_1+0x9a`; native 100009480–1000096C8). The quest continues with the remaining peers.
+- Status 6 (100007FB4) on a remote peer calls `[GameCenterSupport sharedManager] deletePlayer:`
+  with its identity, closes its handle and fires the failure callback (QuestNet+0x179/+0x17A).
+  In MHNet this reaches the existing `deletePlayer:` hook as a non-timeout removal.
+- Status 5 (gameplay command 4) fires the departure callback (QuestNet+0x17B) only.
+- Controller-wide failure (QuestNet+0x178) needs a local status 6 or a nonzero error word. Which
+  operations write those words, and which UI path shows "A communications error has occurred",
+  are **U**.
+- With the current MHNet `Tcp*` hooks (open/listen return -1), the iPad drops the PSP peer at
+  settlement, while the PSP side times out after 15.0 and drops the iPad. **I:** each side would
+  continue alone rather than share an area.
+
+### Loading barrier and first-area predicate (V native, U PSP)
+
+Game task `prepareQuest` (`game_task_*.cpp`, around 1002038EC):
+
+1. Online case 10020390C waits for QuestNet+0xF == 1, sends gameplay command 2 with extra byte
+   0x3C (100007D3C→100009758) and sets +0x17D=1, which suspends game-record delivery.
+2. The following cases load quest and stage data (Quest, StageManager, FileSys).
+3. Case 100203E30 sends command 3 (100007D40→1000097E4), sets +0x17D=0 (records flow again)
+   and clears a frame counter.
+4. **Barrier 100203E64:** for each participant index below LobbyNet+0x10C1 (count), it counts the
+   participant if its QuestNet+0x17A failure bit is set, or if PlayerManager entry i exists and
+   either its +0x2DA equals GameSys+0x28 or its +0x15B8 bit 1 is set. When the count equals the
+   participant count, the task advances to the fade-in that enters the area. **After 1800 updates
+   it advances regardless** (frame counter +0x50, compare 0x708).
+
+Consequences: entry does not require every hunter to be connected (failed peers count as done,
+and the 1800-update fallback always proceeds). A *shared* area requires the remote hunter's
+PlayerManager entry to be populated and updated by game records delivered through the data
+callback. Writers of +0x2DA include 1001EECCC/1001EEF38 next to data-dispatch target 1001EF894,
+but their attribution to specific network records is **U**. So are the meanings of GameSys+0x28,
++0x15B8 bit 1 and command byte 0x3C, and the PSP overlay equivalent of this barrier.
+
+### Does status 4/5 need continued 6101 presence credit? (V code, I timing)
+
+The native roster watchdog (100228AF8, deletion 100228EE0, 601 eligible updates) only counts
+while the local hunter status is 1–4 and the peer record status is 1–4. MHNet's mirror
+(`native_presence.cpp`) applies the same window. MHNet grants credit only for incoming 6101
+status 2/3, so status 4 and 5 reports are treated as inactive.
+
+- **Status 4 needs it.** A ready member can wait in status 4 for as long as the host delays the
+  start, and the watchdog keeps counting. Without credit (or translation of the original reset
+  traffic) a PSP peer in status 4 can be deleted from the native roster after the 601-update
+  window. The minimal change is to treat a valid progressing 6101 status 4 like 2/3 for credit,
+  within the existing lifetime, sequence and departure rules.
+- **Status 5 does not.** The watchdog stops at local status 5, and QuestNet then owns peer
+  lifetime through its own deadlines and inactivity. Credit is not needed and should not be
+  extended there.
+
+### Minimum complete implementation for two hunters in one area
+
+Established requirements, in dependency order:
+
+1. Section 10 lobby subset: 6701/6706, 6702/6703/6707/6708 and a two-hunter 6704.
+2. Status-4 presence credit as above.
+3. A real native stream backend behind the seven `Tcp*` hooks: real TCP to the PPSSPP peer at
+   20000 + higher index (offset 0), peer chosen from the roster alias → MAC → PRO IPv4, accepted
+   connections only from that peer, the exact return contract in the table above, whole-buffer
+   send, and stream receive that never drops bytes (the game accumulates records itself; the
+   original drop-remainder rule must not be copied). The existing Stage 3D PTP owner design in
+   TRANSPORT_ADAPTATION.md already covers ownership, slot reuse and close rules. One slot suffices
+   for two hunters.
+4. PDP 20001 in both directions, opened by the game after settlement. The 6-byte gameplay frame
+   is identical, so no lobby header translation applies. Frames should be validated (total
+   6–255, sender index below count, peer identity matches the roster).
+5. Continuous gameplay traffic on PTP and 20001, or peers are dropped by the inactivity check
+   (PSP 20.0, native 60.0).
+
+Policy decision required before step 4–5: category 2/3 inner record bodies are not proven
+equivalent. Entry with visible hunters needs those records to reach PlayerManager; forwarding
+them inside validated frames would contradict the "no opaque bodies" rule unless Kolyn approves a
+bounded exception. Without them the 1800-update fallback still enters the area, but hunters may
+not see each other.
+
+Still unresolved: the PSP overlay `prepareQuest` equivalent and its barrier; the record types
+that populate the remote PlayerManager entry; error-word writers and the popup path; clock units
+of the float deadlines; PSP connection-phase details beyond the shared config field. No
+production change, extraction, build, debugger, experiment, IPA, commit or push occurred.
+
+
+## 17. Stage4D.2B implementation — lobby readiness and departure (offline PASS)
+
+Implements the section 10 lobby subset and the section 16 status-4 presence rule. Gameplay
+PDP 20001, native PTP and unknown gameplay payloads remain disabled.
+
+**Header facts used (V, native descriptor tables 0x1004BE366..0x1004BE3FE, indices 0x1C..0x25,
+plus broadcast/unicast selector 0x10000E82C in each constructor):**
+
+| Key / kind | Repeat | Destination | Body |
+|---|---|---|---|
+| 6701/01 request | 5 | unicast | BE16 room token + u8 ready flag (0 or 1) |
+| 6701/02 result | 5 | unicast | header only, game-owned status |
+| 6702 start | 5 | unicast | BE16 room token |
+| 6703 acknowledgment | 5 | unicast | header only |
+| 6704 indexed roster | 0 | unicast | u8 local, u8 count, count × [u8 index, I, D, B] (native 100010F0C) |
+| 6706 ready count | 0 | broadcast | u8 count |
+| 6707 exclusion | 2 | unicast | BE16 room token |
+| 6708 start room-cache removal | 2 | broadcast | header only |
+
+Section 10's "6707 repeat 0" was wrong; the table gives 2.
+
+**Code changes:**
+
+- `lobby_codec.cpp`: new quest-table rows 6701/01, 6702, 6704, 6706 and 6707, gated by the
+  existing experimental capability. Tokens and flags are copied unchanged. Validation: exact
+  body size, repeat, destination kind and zero request status; ready flag 0/1; ready count ≤ 4.
+  6704 reuses the existing I/D/B converters (identity membership, descriptor check, minidata
+  conversion) and adds: exactly two entries, indices equal to their position (host order, never
+  permuted), local index below count, distinct identities, host (source) present, unicast
+  recipient present at exactly the local index, and recipient different from the host. Three
+  entries return `unsupported_schema`; four exceed the unchanged 768-byte cap (`too_large`).
+- Outbound eligibility (`quest_lobby_record_eligible`): the new rows pass through the same
+  header validation; header-only 6701/02 (unicast), 6703 (unicast, status 0) and 6708
+  (broadcast, status 0) are admitted with their exact repeat. 6705 stays closed.
+- `native_adapter.cpp`: incoming 6101 status 4 now earns compatibility-presence credit like
+  2/3, with the existing source incarnation, generation, sequence/transaction anti-replay,
+  1000 ms freshness and departure rules. Status 5 still does not.
+
+MHNet adds no timers, retries, acknowledgments, selection or index assignment: the games keep
+their own 670x workers, so retry budgets, exclusion of unready peers and index order are the
+original behavior on both ends.
+
+**Offline verification:** new `departure_workflow` in `mhnet.hall_codec` (5191 checks total)
+covers both directions for host→member (6701/02, 6702, 6704, 6706, 6707, 6708) and member→host
+(6701/01 ready and cancel, 6703), outbound eligibility, capability gating, malformed bodies,
+wrong repeat/destination/status, 6705 refusal, roster index/order/authority errors, three/four
+hunter rejection, truncation, stale identities and stale generation. `mhnet.native_presence`
+(54848 checks) adds status-4 credit, replay refusal, status 1/5 non-credit and departure precedence;
+the earlier assertion that status 4 earns no credit was updated to the new rule. Full regression
+29 tests: 28 PASS plus the pre-existing sandbox skip of `pdp_bridge_loopback`, in both the normal
+and ASan/UBSan builds. Changed sources compile for arm64 iOS with `-Wall -Wextra -Werror`
+(syntax only; no dylib or IPA built).
+
+**Remaining compatibility gaps:** no physical run yet; 6705 unsupported (no full producer);
+three- and four-hunter rosters; the PSP overlay `prepareQuest` barrier; and everything after
+status 5 in section 16 (native `Tcp*` backend, PDP 20001, gameplay records). Until those exist,
+a successful departure negotiation is expected to end with each side dropping the other at the
+QuestNet connection phase (section 16, inferred).
+
+
+## 18. Stage4D.2C — QuestNet transport assessment (blocked before implementation)
+
+Stage4D.2B is retained unchanged. This stage mapped QuestNet's transport requirements (section
+16) onto existing components. No production code was changed: the one piece that would make the
+transport useful, carrying gameplay frames, is blocked by an unresolved content interface, and the
+remaining missing pieces are new infrastructure that the stage rules say not to build in that case.
+
+### Requirement → existing component
+
+| QuestNet requirement (section 16) | Existing component | Covers it? |
+|---|---|---|
+| Indexed listener/connector, generation-safe handles, one terminal outcome per operation | `PtpTransport` (Stage 4A.4) via `Session::ptp_open`/listen/connect/accept | **Yes**, state machine and ownership |
+| Port 20000 + higher participant index | `reliable_port(index)` (rejects index ≥ 4); explicit caller-supplied indices in `PtpTransport::open/listen` | **Yes** |
+| Expected-peer check on accept; peer resolved from roster | `PtpTransport::listen(expected_peer)`, `resolve_transport_ipv4`, `PeerRegistry` | **Yes** |
+| Partial writes, whole-buffer acceptance, ordered stream receive | `PtpTransport::send`/`pending_write`/`report_write` (offset-preserving), `incoming`/`receive` | **Yes**, logic only |
+| EOF, failure, close, reset; no stale completions on reuse | `PtpTransport::eof`/`transport_failed`/`close`/`reset`, generation tokens | **Yes**, logic only |
+| Gameplay frame validation (6..255, vector bit, incomplete tails) | `GameplayDiagnosticFramer` | **Yes** for framing; it grants no forwarding permission |
+| Real TCP sockets for the seam | `SimulatedTransportIo` has only the datagram `PdpSocketIo`; stream create/listen/connect/accept return `unsupported_profile` | **No** |
+| Native `Tcp*` contract (slots 0–3, 1/0/negative results, same slot after accept, recv ≤0 → WOULD_BLOCK, status stub) | Hooks exist but return the original "not available" values; no adapter state maps slots to `PtpTransport` handles across the game and owner threads | **No** |
+| PDP 20001 after settlement | `PdpBridge` binds 20001 but drops inbound; native send hook refuses non-10000 ports | **No**, deliberately |
+| PPSSPP-compatible peer transport reference | FreedomUniteRecomp `host/adhoc.c` sends PTP/PDP through its own `net/client.c` hub protocol | API semantics only; **not** wire-compatible with PPSSPP/PRO |
+
+### The blocker: what the transport would carry
+
+- **PDP 20001 carries only category 3.** The datagram constructor (PSP 088A7860, native
+  100008270) writes category 3 into byte 1 (`analysis/psp/SERIALIZATION.md`). Category 3 inner
+  bodies are unidentified, so no 20001 datagram may be forwarded under the current rules.
+- **The PTP stream mixes categories.** Its frames carry category 1 control (commands 1–4, byte-
+  exact and verified) together with category 2 and other records routed to separate queues
+  (PSP 088A8E3C). MHNet cannot forward the stream as a whole without forwarding unidentified
+  bodies.
+- **Filtering inside the stream is unverified.** Each frame carries sender index, epoch and BE16
+  sequence state checked per sender (PSP 088A7AF0; native 100008634 path). Whether a receiver
+  tolerates a removed frame is not established, so dropping category 2 frames could break the
+  connection in ways the original game never produces.
+- **Category 1 alone does not keep peers.** With only category 1 carried, connections and the
+  command-1 readiness exchange could complete (QuestNet+0xF on both sides). After command 3 the
+  game expects player records, and per-peer inactivity (PSP 20.0, native 60.0) would then drop
+  the peer (inferred). The area barrier would still pass through its 1800-update fallback, with
+  each hunter alone.
+
+So a transport built now could at most demonstrate connection setup and readiness before an
+expected drop, and it would need two new components (a real stream implementation of the
+`SimulatedTransportIo` seam and a cross-thread native slot bridge). Under the stage rule
+"report the blocker rather than develop new infrastructure", neither was built.
+
+### What unblocks it (proposed order)
+
+1. **Stage4D.2D, content compatibility (static research).** Identify the category 2/3 record
+   families that reach the data callback (native 1002C1118 dispatch values 1–10; PSP 088AB35C)
+   and the PlayerManager fields the barrier reads (+0x2DA, +0x15B8 bit 1). Compare their PSP and
+   native constructors and consumers for byte compatibility, starting with the records that create
+   and update the remote hunter. Use cached exports only.
+2. **Then Stage4D.2C implementation, reusing the components above:** a POSIX stream
+   `SimulatedTransportIo` next to `PdpSocketIo`, driven by the existing native owner; native
+   `Tcp*` hooks backed by `PtpTransport` handles through `Adapter` state (four slots, original
+   return values, accept reusing the listen slot, recv never dropping bytes); and 20001 opened in
+   both directions for frames the 4D.2D allowlist proves compatible, validated by the existing
+   framer. Two hunters only.
+
+Nothing in this section was built, run or physically tested. Stage4D.2B results are unchanged.
+
+
+## 19. Stage4D.2D — gameplay record compatibility
+
+Sources: cached native disassembly (`local/stage3a`), PSP EBOOT and the existing MPA.3 overlay
+cache (`game_task.ovl`, load 0x09A5F300), decoded with the ModKit venv's `rabbitizer` and
+throw-away scripts kept out of the repository. No extraction, build, debugger or experiment.
+Labels: **V** verified from instructions, **I** inferred, **U** unresolved.
+
+### Two layers, one record format (V)
+
+- **Frame** (unchanged from section 16): byte 0 total length, byte 1 flags with category in the
+  low nibble, byte 2 sender index, byte 3 epoch, BE16 sequence at +4, optional 4-byte peer
+  vector when flags & 0xF0. Categories: 0 skipped, 1 QuestNet control (commands 1–4), **2 and 3
+  both deliver to the game data callback** (2 = reliable stream queue, 3 = datagram queue on
+  20001), anything else sets error word +0x120 = 5 (native pump 100008B54).
+- **Record** (`AQ_USR_HEAD`, `putData` native 1002C1A58 / PSP 088AB4DC, byte-identical code):
+  byte 0 = payload size + 4 (≤ 0xFF, native asserts), byte 1 = queue selector (1 → datagram
+  queue, otherwise reliable; native 100008168), byte 2 = subtype, byte 3 = family. Records hold
+  no MAC or alias; the sending player is identified by family = player index + 1.
+
+So "category 2/3" is only the channel. Compatibility is a property of each (family, subtype)
+record, and the same record may travel on either channel.
+
+### Dispatch (native `usr_data_exec` 1002C1118, PSP 088AB35C) (V)
+
+| Family | Native target | PSP target | Notes |
+|---|---|---|---|
+| 1–4 | Player vtable +0xB0 (`Player::netRecv` 1002B4694) | Player vtable +0x58 (`game_task.ovl` 09A71AB0) | Same slot (22). Skipped when the sender is the local index (GameSys+0x28) |
+| 7 | 1002C1400 | 088AB980 | System records, accepted from any sender |
+| 8 | `EnemyManager` 1001EF894 | overlay 09AB3640 | Monster sync |
+| 10 | 1002C18A0 (`receiveSystem`) | 088AB7D8 | Quest system records |
+| 5, 6 | ignored | ignored | |
+| **9, 0, > 10** | **`__assert_rtn` (crash)** | ignored | Platform difference: such a record must never reach native |
+
+GameSys+0x28 is the local player's network index on both platforms (`netSend` requires
+player+0x2DA native / +0x1E6 PSP to equal it).
+
+### Player records (families 1–4)
+
+Native `Player::netSend` (1002B328C) and PSP (09A70A30) both switch on subtype 1–15 and pass a
+per-subtype payload size to `putData`; both `netRecv` switch on the same subtypes. Sizes, from
+the senders:
+
+| Subtype | 1 | 2 | 3–5 | 6 | 7, 8 | 9, 15 | **10** | 11–14 |
+|---|---|---|---|---|---|---|---|---|
+| Native payload | 0x2C | 0x1C | 0x14 | 0x1C | 0x4 | 0x10 | **0x14** | 0x18 |
+| PSP payload | 0x2C | 0x1C | 0x14 | 0x1C | 0x4 | 0x10 | **0x18** | 0x18 |
+
+Receiver field offsets match for every subtype within the loads decoded (the native compiler
+merges some loads, for example one 64-bit load at +0x20 for PSP's +0x24 flags and +0x28 bitfield
+word). Bitfields agree bit for bit where checked (subtype 10 word at +0x14: 19-bit motion,
+4-bit area index, 6-bit value, two flag bits and the sign bit).
+
+**Subtype 10 is the one layout difference (V).** It carries position (f32 ×3 at +4), heading
+(u16 at +0x10), the flags halfword and the motion/area bitfield word at +0x14. Native puts the
+flags at **+0x12** (record 0x18 bytes); PSP leaves +0x12 as padding and puts the flags at
+**+0x18**, with padding at +0x1A (record 0x1C bytes). Translation moves the flags, zeroes the
+padding and rewrites record byte 0 (0x18 ↔ 0x1C). This is a field move, not a semantic change.
+
+Barrier-relevant records (V): subtypes 1, 2 and 3 set the remote player's "loaded" bit (native
++0x15B8 bit 1, PSP +0x111C bit 1), which the section 16 barrier reads. The barrier's other test,
+"+0x2DA equals GameSys+0x28", is simply "this is the local player". Subtype 1 also carries the
+full initial position and state. Appearance comes from the lobby minidata (6101/6704 B), which
+Stage4D.2B already translates; no gameplay record was found carrying equipment. Subtype 10 is
+the per-update position/heading/motion/area record (I: the movement stream).
+
+### Other families
+
+- **Family 10 (V container, U fields):** subtypes 1–13 have identical payload sizes (1, 8, 8,
+  1, 8, 12, 8, 1, 1, 8, 1, 1, 1). Native asserts on subtype 0 or > 13; PSP's table also accepts 0.
+- **Family 7 and family 8: U.** Family 8 (monsters) is host-authoritative and outside the
+  "enter and see each other" milestone. Family 7 senders were located (native 1002C1CBC, PSP
+  088AB7C4) but not compared.
+- **Category 1 control:** commands 1–4 remain byte-identical (section 16).
+
+### Sequencing when a record or frame is dropped (V native, U PSP)
+
+- Native reliable frames (stream path in 100008634) update the sender's epoch (+0x114) and
+  last sequence (+0x118) **without any rejection**. Dropping a whole reliable frame, or rebuilding
+  a frame with fewer records and a corrected byte 0, does not make native reject later frames.
+- Native datagram frames are accepted only if byte 3 equals the epoch learned from that sender's
+  reliable frames **and** the BE16 sequence is newer than the last one (shared with the reliable
+  path). Gaps are allowed. A datagram that arrives before any reliable frame from its sender is
+  dropped.
+- Inactivity is refreshed by every record processed from that sender, on either channel.
+- The PSP reliable-path check (088A8E3C) was not re-read; whether PSP tolerates removed frames is
+  **U**. PSP datagram handling (088A7AF0) is documented as the same stale-rejection rule.
+
+### Classification
+
+| Class | Records |
+|---|---|
+| Pass through unchanged (layout verified) | Category 1 commands 1–4; player subtypes 1–9 and 11–15; family 10 subtypes 1–13 (size-level only) |
+| Header/identity adaptation | None inside records. Frame sender index and family are game participant indices, which Stage4D.2B keeps identical through 6704 |
+| Body translation | Player subtype 10 (flags +0x12 ↔ +0x18, length 0x18 ↔ 0x1C) |
+| Platform-specific | Families 0, 9, > 10 and family 10 subtype 0 crash native (assert); must be refused toward native |
+| Unresolved | Family 7, family 8, field semantics of family 10 |
+
+### Minimum justified plan for resuming Stage4D.2C (two hunters)
+
+1. Transport as in section 18 (real stream implementation of the existing seam, `Tcp*` slot
+   bridge, 20001 delivery), reusing `PtpTransport`, `reliable_port` and the framer.
+2. A **record-level gameplay filter** on both channels, applied per frame: validate the frame,
+   walk records, allow category 1 commands 1–4, player subtypes 1–9/11–15 with their exact sizes,
+   translate subtype 10, allow family 10 subtypes 1–13 with exact sizes; drop family 7/8 records
+   and anything else by rebuilding the frame with a corrected length (native tolerates this; PSP
+   tolerance is the first thing to confirm physically). Never deliver family 0/9/>10 to native.
+3. Preserve frame header bytes 2–5 and the peer vector unchanged; no index rewrite.
+4. First physical check: connection, readiness, barrier passed with the remote hunter loaded,
+   both hunters visible and moving in the same area, and no inactivity drop for a few minutes.
+   Monsters (family 8) and quest-system details (family 7, family 10 semantics) follow later.
+
+Nothing here was implemented or run. Stage4D.2B is unchanged.
+
+
+## 20. Stage4D.2C — QuestNet transport implementation (offline PASS)
+
+### Evidence gaps closed first (V)
+
+- **PSP stream receiver tolerates removed records and frames.** PSP 088A8E3C parses each stream
+  frame and calls 088A8B98, which, like native, only records the sender's epoch (+0x114) and last
+  BE16 sequence (+0x118) and **always returns 0**; there is no sequence rejection. Frames are then
+  queued by category (2 → 09A1D6D0, else 09A1D6B8). Section 19's "U, PSP" is resolved.
+- **Family 10 fields compared receiver against receiver** (native `receiveSystem` 1002C18A0, PSP
+  088AB7D8, tables 1002C1A24 / 089321B8). Subtype 2 writes the same six player-entry fields from
+  the same record offsets (+4, +5, +6, +8 u16, +0xC, +0xD; the last two lie past the declared size
+  on both platforms, an original quirk that reads stale buffer bytes either way); 6 passes the
+  same 12-byte block to the quest object; 9 clears a per-sender halfword; 13 sets a per-sender bit;
+  11 replies with subtype 5; 1, 3, 4, 5, 8 and 12 are ignored by both. **7 and 10 assert (crash)
+  natively** while PSP ignores them, so they are never forwarded. Allowed: 1–6, 8, 9, 11–13.
+- **Connector source port is ephemeral.** PSP 088A7534–088A7558 and native 100009248 build the
+  open request as {peer16, u16 20000 + local index, u16 0}; the second port is the source port, 0.
+  PPSSPP therefore connects from an ephemeral port, and MHNet's connector does the same.
+
+### What was implemented
+
+| Piece | Where | Behavior |
+|---|---|---|
+| Frame/record filter | `gameplay_filter.{hpp,cpp}` | Validates frame (6..255, byte 0 = length, flags 0 or 0x10, category 1–3, sender < 2, records ≥ 4 bytes, no trailing bytes). Keeps control commands 1–4 (exact bytes), player subtypes 1–9/11–15 (exact sizes, family = sender + 1), family 10 subtypes 1–6/8/9/11–13 (exact sizes); translates subtype 10 (flags +0x12 ↔ +0x18, length 0x18 ↔ 0x1C); removes everything else and rewrites byte 0. Header bytes 1–5 and the peer vector are never changed. An emptied frame without a vector is dropped. Growth toward PSP beyond 255 drops trailing movement records. Stream reassembly fails closed on a frame shorter than 6 |
+| Session gameplay API | `session.{hpp,cpp}` | Opt-in `questnet_gameplay` (requires the hall gate and the QuestNet port rule). `ptp_send_gameplay` / `ptp_receive_gameplay` keep a per-handle filter pair that dies with the handle; send consumes all input or none. `pdp_send_gameplay` / `pdp_receive_gameplay` work only on the 20001 owner. Malformed streams fail the handle; malformed datagrams are consumed and dropped |
+| PtpTransport port rule | `ptp_transport.*` | `ephemeral_connector_ports`: connectors bind port 0; listeners accept any source port; identity still by IPv4 |
+| Real TCP | `ptp_socket.{hpp,cpp}` | `PtpSocketIo` (nonblocking TCP, TCP_NODELAY, no SIGPIPE, staged accept, exact-once close), `DataSocketIo` (one seam for PDP + PTP), `PtpBridge` (connect/accept completion, partial writes via PtpTransport offsets, bounded reads, EOF/failure) |
+| PDP 20001 | `pdp_socket.*` | `PdpBridge` keeps 20001 datagrams for `receive_gameplay` and sends gameplay one-shot via `PdpSocketIo::send_gameplay` (20001 ↔ 20001 only) |
+| Native slots | `native_lobby.*` | `NativeStreamSlots`: four slots with the original Tcp* return contract; stream recv never drops the remainder |
+| Owner | `native_owner.*` | Separate gameplay outbound queue; connect/listen only on the game's own request; no MHNet retries; links slots to Session handles; data pump both ways; streams retired on session end; data-plane io destroyed only after its Session |
+| Hooks/config | `mhnet_native.mm`, `native_config.*` | Optional `"questnet": true` (only with `lobby_udp` `bidirectional`); Tcp* hooks use the slots; sendUDP on port 20001 enters the gameplay queue; version `4D.2C-questnet-transport-1` |
+
+Preserved: participant indices (frame byte 2, family), epoch and sequence bytes, the games' own
+timers (transport deadlines 20 s connect / 60 s accept sit beyond the games' 15.0/10.0), the
+games' readiness, selection and failure behavior. No record, acknowledgment or keepalive is
+fabricated. Native never receives family 0/9/>10 or family-10 subtypes 7/10.
+
+### Verification (offline)
+
+- `mhnet.gameplay_filter` 564 checks: compatible records unchanged, loaded-state carriers
+  (subtypes 1–3), movement translation both ways, mixed frames, reconstruction, 255-byte growth,
+  invalid families, framing violations, stream reassembly in 1/2/7/64-byte chunks, fail-closed.
+- `mhnet.questnet_transport` 295 checks: configuration gates, ephemeral connector, connect
+  pending → done, partial input and partial TCP writes, would-block, PSP→native chunked reads,
+  malformed stream closes its socket, EOF after queued data, refused connect, hard receive error,
+  Session invalidation closes every descriptor exactly once, listener rejects a stranger and
+  accepts the peer's ephemeral port, PDP 20001 both directions, native slot return contract.
+- Native host integration (`native_host_test` 1860 checks, normal/ASan/TSan): installed hooks →
+  owner thread → scripted sockets for 20001 both ways and a full Tcp* connect/send/recv, then
+  cleanup on session end.
+- Full suite 31/31 in normal and ASan/UBSan builds (pdp_bridge_loopback is the existing sandbox
+  skip); `native_config` adds questnet parsing; changed sources compile for arm64 iOS with
+  `-Wall -Wextra -Werror` (syntax only; no dylib or IPA built).
+
+### Remaining limitations and readiness
+
+- **Transport is implemented; gameplay compatibility is verified only for the allowlisted
+  records.** Families 7 and 8 (monsters), combat and rewards are removed, not supported.
+- Gameplay datagram sends are owner-checked (joined, receive-ready context, ticket and outbound
+  stamp) rather than going through the lobby's one-shot send permits.
+- Both games' QuestNet traffic is assumed to be two hunters (participant count 2).
+- PSP field semantics behind the matched layouts are inferred from identical code paths, not
+  observed at runtime.
+
+**Readiness for the first shared quest-area experiment: ready to build an experimental IPA**,
+with `"lobby_udp": "bidirectional", "questnet": true`, once authorized. Suggested first check:
+both hunters depart, pass readiness and the area barrier, appear and move in the same area, and
+stay connected a few minutes; monsters are expected not to synchronize.
+
+
+## 21. Stage4D.2E — physical acceptance and remote-hunter area flicker
+
+### Physical results of the Stage4D.2 IPA (operator)
+
+PASS: quest readiness and departure, both hunters in the same quest area, mutual visibility and
+bidirectional movement. Runtime `4D.2C-questnet-transport-1` is confirmed by native log
+`~/Downloads/mhnet-native-20261205T033553Z-38011.log` (SHA-256 prefix `9f750205fe46d098`, line 1
+`loaded … "4D.2C-questnet-transport-1"`, line 8 `questnet "enabled…"`). PPSSPP console
+`multiplayer/local/stage4d2/ppsspp-mhnet-questnet-20261204-223529.txt` (prefix `c86b5ffc9733854d`)
+shows the PSP side opening PTP to the iPad at port 20001 with source port 0, as section 20 expected.
+Neither text log records gameplay record contents, so the defect below is established statically.
+
+**Defect:** whenever a hunter is outside the initial area, its remote copy alternates between the
+correct area and the initial area, briefly disappearing; both directions; persists while standing
+still; never in the initial area.
+
+### Root cause (V): player subtype 2 packs its bitfields differently
+
+Every player subtype that carries an area index was compared sender against sender and receiver
+against receiver (native `Player::netSend` 1002B328C / `netRecv` 1002B4694; PSP `game_task.ovl`
+09A70A30 / 09A71AB0). Area index (4 bits, converted by native 10032EBFC / PSP 088C77D8 into
+player +0x38A / +0x29A):
+
+| Subtype | Native location | PSP location | Same? |
+|---|---|---|---|
+| 1 | word +0x28 bits 27–30 | byte +0x2B bits 3–6 | yes |
+| **2** | **word +0x1C bits 12–15** | **byte +0x1B bits 4–7** | **no** |
+| 3–5 | unaligned +0x12 bits 11–14 | byte +0x13 bits 3–6 | yes |
+| 10 | word +0x14 bits 19–22 | byte +0x16 bits 3–6 | yes |
+| 11–14 | +0x18 / +0x17 low nibble | +0x18 / +0x17 low nibble | yes |
+
+Subtype 10's complete layout was re-verified, including the platform size difference: position at
++4/+8/+0xC, heading u16 +0x10, motion/area/flag bitfield word +0x14 (identical bits), flags u16 at
+native +0x12 / PSP +0x18. Its translation is correct.
+
+Subtype 2 (payload 0x1C on both, so the size table could not reveal it) has the same bytes up to
++0x17 (position, f32 at +0x10 from player +0x3BC/+0x2CC, heading u16 +0x14, byte +0x16) but a
+different bitfield tail:
+
+| Field (native / PSP player offset) | Native record | PSP record |
+|---|---|---|
+| Quest value (Quest 1002B8354 / 0886A35C) | word +0x18, whole word | word +0x18 bits 0–16 |
+| A (+0x384 / +0x294), 4 bits | word +0x1C bits 0–3 | word +0x18 bits 17–20 |
+| B (+0x380 / +0x290), 3 bits | word +0x1C bits 4–7 | word +0x18 bits 21–23 |
+| C (+0x381 / +0x291), 4 bits | word +0x1C bits 8–11 | word +0x18 bits 24–27 |
+| Area index | word +0x1C bits 12–15 | word +0x18 bits 28–31 |
+| D (+0x382 / +0x292), u16 | u16 +0x1E | u16 +0x1C (PSP +0x1E unwritten) |
+
+Senders and receivers on each platform agree with these tables (native recv 1002B4844–1002B4884,
+PSP recv 09A71F48–09A71FDC). Forwarded unchanged, a native receiver takes the area from the PSP's
+D halfword high nibble, and a PSP receiver takes it from the native quest value's top nibble
+(normally 0). Both decode to a fixed small index, the initial area in practice (I), so the
+receiver alternates between subtype 10's correct area and subtype 2's wrong one, and nothing is
+visible in the initial area. The other fields A–D and the quest value are also misplaced.
+
+Answers to the specific questions: subtype 10 translates the area correctly; several player
+subtypes (1, 2, 3–5, 10, 11–14) write the same area field, and subtype 2 is the one decoded from
+the wrong bits; repetition while standing still points to subtype 2 being sent periodically (I,
+its caller is virtual and was not traced); no family 7/8 record writes the player area, so the
+filter's removal of 7/8 is not involved; the two channels do not conflict, the record layout does.
+Section 19's statement that receiver offsets match for every subtype was wrong for subtype 2.
+
+### Proposed minimal correction (not implemented)
+
+In `gameplay_filter`, translate player subtype 2 in both directions like subtype 10 (same record
+size 0x20; bytes 0–0x17 copied unchanged):
+
+- PSP → native: `w = PSP word +0x18`; native word +0x18 = `w & 0x1FFFF`; native word +0x1C =
+  `A | B<<4 | C<<8 | area<<12 | D<<16` with `A=(w>>17)&0xF, B=(w>>21)&7, C=(w>>24)&0xF,
+  area=(w>>28)&0xF, D=PSP u16 +0x1C`.
+- Native → PSP: `q = native word +0x18`, `v = native word +0x1C`; PSP word +0x18 =
+  `(q & 0x1FFFF) | (v&0xF)<<17 | ((v>>4)&7)<<21 | ((v>>8)&0xF)<<24 | ((v>>12)&0xF)<<28`;
+  PSP u16 +0x1C = `v>>16`; PSP +0x1E..0x1F = 0.
+
+Add fixtures for both directions with a non-initial area and distinct A–D values, then rebuild the
+IPA. No other record or channel change is indicated by the evidence.
+
+### Stage4D.2E correction — implemented, offline PASS
+
+- Offsets confirmed record-relative (header included): native sender record base `sp+0x8`
+  (fields at `sp+0x20`/`sp+0x24` = +0x18/+0x1C), PSP base `sp+0x20` (`sp+0x38`/`sp+0x3C`); both
+  receivers index the copied record, as for subtype 10. Little-endian on both.
+- Width differences: the quest value is the clamped quest timer (native Quest 1002B8354 /
+  PSP 0886A35C: `+0x10` or `+0xA0/+0x68`, negative → 0). PSP holds 17 bits; native holds 32. B is
+  3 bits on PSP; native reserves 4 but its sender asserts B < 8. PSP → native is always exact.
+  Native → PSP is exact for quest ≤ 0x1FFFF and B ≤ 7; any other record is **dropped and counted**
+  (`records_unrepresentable`), never truncated. All other fields have equal widths.
+- `gameplay_filter` now translates player subtype 2 in both directions (bytes 0–0x17 copied;
+  quest, A, B, C, area, D moved per the tables above; PSP +0x1E..0x1F written as zero); subtype 10
+  and everything else unchanged. No caching, timers or rendering workaround.
+- Tests: `mhnet.gameplay_filter` 1858 checks (both directions, all 16 area values with nonzero and
+  maximal neighbours, width boundaries, round trips, PSP padding ignored, unrepresentable native
+  values dropped, mixed 2+10 frames); `mhnet.questnet_transport` 295; native host 1860 (ASan);
+  normal and ASan/UBSan builds.
+- IPA `multiplayer/local/stage4d2e/MHFU_mhnet_stage4d2e_area_sync_uuid_ipad.ipa`, SHA-256
+  `540d315380f8d60741fdcd81a65b7de5a4e62e03295638191fe4d80c32f79497`, runtime
+  `4D.2E-hunter-area-sync-1`; only the dylib changed (`43bd05c1…`); 42 patches and 15 observers
+  verified; Stage4D.2 configuration reused unchanged. Physical check pending.
+
+### Stage4D.2 physical status after the area-sync IPA (operator)
+
+PASS: quest readiness, departure and shared quest entry; mutual hunter visibility and
+bidirectional movement in quests; area-transition flicker fixed by runtime
+`4D.2E-hunter-area-sync-1`; both hunters return to the Gathering Hall.
+**FAIL: post-quest Gathering Hall synchronization** — the iPad cannot see the PSP hunter; the PSP
+shows the iPad hunter's name but not its model. Monsters, combat and rewards remain unsupported or
+unverified; reverse host/member roles remain unverified. Next: **Stage4D.2F**, post-quest hall
+re-synchronization.

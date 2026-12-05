@@ -1,5 +1,29 @@
 # Research roadmap
 
+**Current focus: Stage4D.2F — post-quest Gathering Hall re-synchronization (next).** Physical: quest
+readiness, departure, shared entry, mutual visibility, movement and area transitions PASS
+(runtime `4D.2E-hunter-area-sync-1`); both hunters return to the hall. FAIL: after the quest the
+iPad cannot see the PSP hunter, and the PSP sees the iPad's name but not its model. Monsters,
+combat, rewards and reverse host/member roles unverified. [Details](ORIGINAL_MULTIPLAYER_LOGIC.md#21-stage4d2e--physical-acceptance-and-remote-hunter-area-flicker).
+
+**Current: Stage4D.2C QuestNet transport — implemented, offline PASS.** TCP/PTP, PDP 20001,
+native Tcp* slots and the verified gameplay record filter, opt-in via `"questnet": true`. Next:
+first shared quest-area experiment (IPA + physical run need authorization). [Details](ORIGINAL_MULTIPLAYER_LOGIC.md#20-stage4d2c--questnet-transport-implementation-offline-pass).
+
+**Current: Stage4D.2D gameplay record compatibility — research complete.** Player records are
+compatible except movement subtype 10 (field move); native must never receive family 0/9/>10.
+Next: Stage4D.2C transport with a record-level filter. [Findings and plan](ORIGINAL_MULTIPLAYER_LOGIC.md#19-stage4d2d--gameplay-record-compatibility).
+
+**Current: Stage4D.2C QuestNet transport — BLOCKED before implementation.** Transport logic is
+reusable (`PtpTransport`, `reliable_port`, framer), but gameplay content is not cleared: 20001 is
+category 3 only and the PTP stream carries unidentified category 2 records. Next: Stage4D.2D
+category 2/3 compatibility, then the 4D.2C build. [Assessment](ORIGINAL_MULTIPLAYER_LOGIC.md#18-stage4d2c--questnet-transport-assessment-blocked-before-implementation).
+
+**Current: Stage4D.2B lobby readiness/departure — implemented, offline PASS.** Two-hunter
+670x subset (6701, 6702/6703, 6704, 6706, 6707, 6708) and status-4 presence credit; 6705 and
+gameplay transport stay disabled. Physical departure acceptance is next, then the section 16
+QuestNet transport work. [Details](ORIGINAL_MULTIPLAYER_LOGIC.md#17-stage4d2b-implementation--lobby-readiness-and-departure-offline-pass).
+
 **Current focus: Stage4D.2 quest readiness and departure.**
 PSP departure attempt displayed “A communications error has occurred” (operator observation;
 packet cause/timing unverified). Departure/loading/gameplay remain unaccepted.

@@ -1,5 +1,11 @@
 # FUPatch4iPad / MHPatch — Project Handoff
 
+> **Current focus: Stage4D.2F — post-quest Gathering Hall re-synchronization (next).** Physical: quest
+> readiness, departure, shared entry, mutual visibility, movement and area transitions PASS
+> (runtime `4D.2E-hunter-area-sync-1`); both hunters return to the hall. FAIL: after the quest the
+> iPad cannot see the PSP hunter, and the PSP sees the iPad's name but not its model. Monsters,
+> combat, rewards and reverse host/member roles unverified. [Details](../multiplayer/docs/ORIGINAL_MULTIPLAYER_LOGIC.md#21-stage4d2e--physical-acceptance-and-remote-hunter-area-flicker).
+
 > **Current disposition:** Stage4D.1.3 sustained quest membership physically PASSes only for
 > iPad host / PSP member. Reverse roles, cancellation/rejoin and quest departure remain
 > unaccepted by that session. MPA.5 live debugger development/acquisition is **SUSPENDED**;
@@ -367,3 +373,45 @@ See original logic reference section15. No new tooling, experiment, production c
 Operator reports PSP departure displayed “A communications error has occurred”. Departure is
 **not accepted**; exact timing and cause remain unverified. Track under Stage4D.2 independently
 of limited orientation acceptance. See `multiplayer/docs/STAGE4D1_4_PHYSICAL_ACCEPTANCE.md`.
+
+
+### Stage4D.2B lobby readiness and departure — offline PASS
+
+Codec rows for 6701/01, 6702, 6704 (exactly two hunters), 6706 and 6707 join the existing
+header-only 6701/02, 6703 and 6708; all are outbound-eligible only in their exact native
+kind/repeat/destination form (from the native descriptor table). 6101 status 4 earns
+compatibility-presence credit; status 5 does not. MHNet adds no timers, retries or index
+assignment. `mhnet.hall_codec` 5191 checks and `mhnet.native_presence` 54848 checks; full suite
+28/29 PASS plus the pre-existing sandbox skip, in normal and ASan/UBSan builds; arm64 iOS syntax
+compile PASS. Next gap is section 16 of the logic reference: native `Tcp*` backend, PDP 20001 and
+gameplay records, plus the physical departure check. Not committed or pushed.
+
+
+### Stage4D.2C QuestNet transport — blocked before implementation
+
+Requirements map in logic reference §18. Reusable: `PtpTransport` (indexed open/listen,
+expected peer, partial writes, ordered receive, EOF/close/reset with generations),
+`reliable_port`, `PeerRegistry`, `GameplayDiagnosticFramer`. Missing: a real stream
+implementation of `SimulatedTransportIo`, a native `Tcp*` slot bridge, and 20001 delivery.
+Blocker: 20001 is category 3 only and the stream mixes unidentified category 2 records; filtering
+within the sequenced stream is unverified. FreedomUniteRecomp's adhoc.c uses its own hub protocol
+(semantic reference only). No code changed; next is Stage4D.2D content compatibility.
+
+
+### Stage4D.2D gameplay record compatibility — research complete
+
+Logic reference §19. "Category 2/3" is only the channel; records (`AQ_USR_HEAD`: size+4, queue
+selector, subtype, family) are compatible per (family, subtype). Player records (families 1–4):
+sizes equal for subtypes 1–9/11–15, subtype 10 needs a flags move (+0x12 ↔ +0x18). Subtypes
+1–3 set the remote loaded bit the area barrier reads. Family 10 sizes match; families 7/8
+unresolved. Native reliable frames are never rejected by sequence; datagrams need the epoch from
+reliable frames and a newer sequence. No code changed.
+
+
+### Stage4D.2C QuestNet transport — implemented, offline PASS
+
+Logic reference §20. Gaps closed: PSP stream receiver never rejects by sequence (088A8B98);
+family-10 receivers match field for field except subtypes 7/10, which crash native and are
+dropped; connectors use an ephemeral source port. New: `gameplay_filter`, `ptp_socket`
+(PtpSocketIo, DataSocketIo, PtpBridge), Session gameplay APIs, PDP 20001 gameplay paths,
+`NativeStreamSlots`, owner servicing, Tcp* hooks, `questnet` config. Not committed or pushed.
