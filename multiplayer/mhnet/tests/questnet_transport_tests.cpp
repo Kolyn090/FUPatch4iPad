@@ -181,6 +181,7 @@ void eof_and_failure_cleanup() {
     const auto f = frame(2, 1, {record(2, 3, 0x14)});
     w.tcp.inbox[100] = {f, Bytes{}};                                         // Data, then orderly EOF.
     CHECK(w.bridge->pump() == Status::ok);
+    CHECK(w.view(h).phase == PtpPhase::draining_eof && w.view(h).orderly_eof);              // Orderly remote close.
     Bytes out; CHECK(w.s->ptp_receive_gameplay(h, 4096, out) == Status::ok && out == f);   // Queued data first.
     CHECK(w.s->ptp_receive_gameplay(h, 4096, out) == Status::disconnected);
     CHECK(w.tcp.is_closed(100));
@@ -192,6 +193,8 @@ void eof_and_failure_cleanup() {
     TransportHandle h3; CHECK(w.s->ptp_open(0, kRemote.mac, 1, h3) == Status::ok && w.s->ptp_connect(h3, op) == Status::pending);
     w.tcp.connect_results = {1}; CHECK(w.bridge->pump() == Status::ok && w.view(h3).phase == PtpPhase::connected);
     w.tcp.fail_receive[102] = ECONNRESET; CHECK(w.bridge->pump() == Status::ok && w.tcp.is_closed(102));
+    CHECK(w.view(h3).phase == PtpPhase::draining_eof && !w.view(h3).orderly_eof);           // Failure, not a close.
+    CHECK(w.s->ptp_receive_gameplay(h3, 4096, out) == Status::disconnected);
     TransportHandle h4; CHECK(w.s->ptp_open(0, kRemote.mac, 1, h4) == Status::ok);
     w.s->invalidate();
     CHECK(w.tcp.is_closed(103) && w.ptp.stats().live == 0);
@@ -296,6 +299,26 @@ void native_slot_contract() {
     CHECK(slots.put_inbound(l, linc, in, 2));
     slots.mark_broken(l, linc);
     CHECK(slots.send(l, true, data, 1) == 1 && slots.recv(l, true, buf, 8) == 2 && slots.peek_outbound(l, linc, peek, 8) == 0);
+    slots.mark_remote_closed(l, linc);                                       // Already broken by failure: stays 1.
+    CHECK(slots.send(l, true, data, 1) == 1);
+    {   // Orderly remote close (original remote-shutdown semantics): accepted and discarded, never queued.
+        const int r = slots.listen(20001, 7); std::array<StreamSlotView, kStreamSlots> rv{}; slots.views(rv);
+        std::uint64_t rinc = 0; for (auto& x : rv) if (x.slot == r) rinc = x.incarnation;
+        slots.mark_connected(r, rinc, alias); CHECK(slots.put_inbound(r, rinc, in, 2));
+        slots.mark_remote_closed(r, rinc);
+        CHECK(slots.send(r, true, data, 1) == 0 && slots.send(r, true, data, 1) == 0 && slots.peek_outbound(r, rinc, peek, 8) == 0);
+        CHECK(slots.recv(r, true, buf, 8) == 2 && slots.recv(r, true, buf, 8) == 0);          // Buffered data still delivered.
+        CHECK(slots.send(r, false, data, 1) == -1 && slots.send(r, true, nullptr, 1) == 1);     // Original argument checks kept.
+        slots.views(rv); bool flagged = false; for (auto& x : rv) if (x.slot == r) flagged = x.remote_closed; CHECK(flagged);
+        slots.mark_peer_lost(r, rinc); CHECK(slots.send(r, true, data, 1) == 1);               // Peer left the session.
+        slots.close(r);
+        const int reuse = slots.listen(20001, 8); CHECK(reuse == r);                            // Reuse clears the state.
+        slots.views(rv); for (auto& x : rv) if (x.slot == reuse) { CHECK(!x.remote_closed); slots.mark_connected(reuse, x.incarnation, alias); }
+        CHECK(slots.send(reuse, true, data, 1) == 0); slots.views(rv);
+        for (auto& x : rv) if (x.slot == reuse) CHECK(x.outbound == 1);                         // Queued for a real write.
+        CHECK(slots.stats().remote_closed == 1 && slots.stats().remote_closed_discarded_bytes == 2 && slots.stats().remote_closed_peer_lost == 1);
+        slots.close(reuse);
+    }
     // Close and session reset retire slots; old incarnations can never be revived.
     slots.close(c); CHECK(slots.connect(c, true) == -1);
     CHECK(!slots.put_inbound(c, v[0].incarnation, in, 1));
@@ -304,7 +327,7 @@ void native_slot_contract() {
     slots.reset(); CHECK(slots.connect(again, true) == -1 && slots.views(v) == 0);
     for (int i = 0; i < 4; ++i) CHECK(slots.listen(20001, 9) == i);
     CHECK(slots.open(peer16, 20001, 9) == -1 && slots.listen(20001, 9) == -1);        // Four slots, as the original.
-    const auto st = slots.stats(); CHECK(st.connected == 1 && st.accepted == 1 && st.broken == 1 && st.send_failures >= 2);
+    const auto st = slots.stats(); CHECK(st.connected == 1 && st.accepted == 3 && st.broken == 2 && st.send_failures >= 2);   // +remote-close and reuse slots.
 }
 
 void suite() {

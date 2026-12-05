@@ -735,7 +735,15 @@ void BackendOwner::service_streams() noexcept {
             }
             continue;
         }
-        if (link->failed) continue;
+        if (link->failed) {
+            // An orderly-closed slot stays send-tolerant only while its peer is a current member.
+            if (v.remote_closed) {
+                bool member = false;
+                for (const auto& p : snap.roster.peers) if (!p.local && p.alias == v.peer) member = true;
+                if (!member || !snap.roster.membership_active) streams_->mark_peer_lost(v.slot, v.incarnation);
+            }
+            continue;
+        }
         if (!link->connected && link->listener.incarnation) {
             const auto* lv = find_view(link->listener);
             if (!lv) { link->failed = true; continue; }
@@ -757,7 +765,11 @@ void BackendOwner::service_streams() noexcept {
             continue;
         }
         const auto* cv = find_view(link->handle);
-        if (!cv || cv->phase == PtpPhase::draining_eof) {
+        // Stage 4D.2F: after the peer's EOF the transport still holds bytes received before it
+        // (draining_eof). Those must reach the native receive path before the slot breaks: the
+        // PSP sends its final frame and closes in the same instant. Broken only once drained.
+        const bool draining = cv && cv->phase == PtpPhase::draining_eof;
+        if (!cv || (draining && !link->connected)) {
             if (link->connected) { streams_->mark_broken(v.slot, v.incarnation); ++stats_.stream_broken; }
             else if (cv) (void)session->ptp_close(link->handle);
             link->failed = true; continue;
@@ -771,8 +783,8 @@ void BackendOwner::service_streams() noexcept {
         }
         // Native -> PSP: whole frames are filtered/translated by the Session stream filter.
         std::array<std::uint8_t, 2048> out{};
-        const auto n = streams_->peek_outbound(v.slot, v.incarnation, out.data(), out.size());
-        if (n) {
+        const auto n = draining ? 0 : streams_->peek_outbound(v.slot, v.incarnation, out.data(), out.size());
+        if (n) {   // No new writes while draining.
             const auto s = session->ptp_send_gameplay(link->handle, {out.data(), n});
             if (s == Status::ok) { streams_->drop_outbound(v.slot, v.incarnation, n); stats_.stream_out_bytes += n; }
             else if (s != Status::capacity_reached) { streams_->mark_broken(v.slot, v.incarnation); ++stats_.stream_broken; link->failed = true; continue; }
@@ -783,6 +795,10 @@ void BackendOwner::service_streams() noexcept {
             const auto s = session->ptp_receive_gameplay(link->handle, std::min<std::size_t>(v.inbound_space, 4096), native);
             if (s == Status::ok) {
                 if (!native.empty() && streams_->put_inbound(v.slot, v.incarnation, native.data(), native.size())) stats_.stream_in_bytes += native.size();
+            } else if (s == Status::disconnected && !draining) {
+                // EOF arrived after this pass's snapshot: classify it on the next pass.
+            } else if (s == Status::disconnected && cv->orderly_eof) {   // Orderly EOF, drained: original remote-close semantics.
+                streams_->mark_remote_closed(v.slot, v.incarnation); ++stats_.stream_broken; ++stats_.stream_remote_closed; link->failed = true;
             } else if (s != Status::would_block) {
                 streams_->mark_broken(v.slot, v.incarnation); ++stats_.stream_broken; link->failed = true;
             }

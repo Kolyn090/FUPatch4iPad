@@ -53,7 +53,9 @@ void PtpTransport::finish_write(std::size_t i, Status status, std::int32_t error
     writes_[i].reset();
 }
 void PtpTransport::invalidate(Connection& c, Status status, std::int32_t error, bool keep_receive) noexcept {
-    const auto resource = c.resource; c.resource = 0; c.phase = PtpPhase::draining_eof;
+    const auto resource = c.resource; c.resource = 0;
+    if (c.phase != PtpPhase::draining_eof) c.orderly_eof = status == Status::disconnected && keep_receive;
+    c.phase = PtpPhase::draining_eof;
     complete(c, status, error);
     for (std::size_t i = 0; i < writes_.size(); ++i) if (writes_[i] && same_handle(writes_[i]->token.operation.handle, c.key)) finish_write(i, status, error);
     if (!keep_receive) c.received.clear();
@@ -291,7 +293,7 @@ Status PtpTransport::advance_time(TransportTime now) noexcept {
 }
 Status PtpTransport::view(TransportHandle h, PtpConnectionView& out) noexcept {
     Connection* c{}; const auto status = ready(h, c); if (status != Status::ok) return status;
-    PtpConnectionView v{c->key, c->phase, c->resource, c->local, c->remote, c->peer, 0, c->received.size(), 0, {}};
+    PtpConnectionView v{c->key, c->phase, c->resource, c->local, c->remote, c->peer, 0, c->received.size(), 0, {}, c->orderly_eof};
     if (c->pending) v.pending = c->pending->token;
     for (const auto& w : writes_) if (w && same_handle(w->token.operation.handle, h)) { v.outbound_bytes += w->bytes.size() - w->token.offset; ++v.writes; }
     out = v; return Status::ok;

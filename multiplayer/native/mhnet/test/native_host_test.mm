@@ -1302,7 +1302,7 @@ class FakeTcp final : public PtpSocketSyscalls {
 public:
     mutable std::mutex m;
     int next_fd{400}; std::map<int, TransportEndpoint> connected_to; std::map<int, std::vector<std::uint8_t>> sent;
-    std::map<int, std::deque<std::vector<std::uint8_t>>> inbox; std::vector<int> closed; bool connect_done{};
+    std::map<int, std::deque<std::vector<std::uint8_t>>> inbox; std::vector<int> closed; bool connect_done{}; std::map<int, int> fail_receive;
     PtpSocketCall open() noexcept override { std::lock_guard<std::mutex> l(m); return {next_fd++, 0}; }
     PtpSocketCall configure(int) noexcept override { return {0, 0}; }
     PtpSocketCall bind(int, TransportEndpoint) noexcept override { return {0, 0}; }
@@ -1315,7 +1315,9 @@ public:
     }
     PtpSocketCall receive(int fd, std::uint8_t* d, std::size_t cap) noexcept override {
         std::lock_guard<std::mutex> l(m); auto& q = inbox[fd];
+        if (fail_receive.count(fd)) return {-1, fail_receive[fd]};
         if (q.empty()) return {-1, EAGAIN};
+        if (q.front().empty()) { q.pop_front(); return {0, 0}; }           // Empty entry = orderly EOF.
         const auto k = std::min(cap, q.front().size()); std::copy_n(q.front().begin(), k, d);
         q.front().erase(q.front().begin(), q.front().begin() + static_cast<std::ptrdiff_t>(k)); if (q.front().empty()) q.pop_front();
         return {static_cast<std::int64_t>(k), 0};
@@ -1383,6 +1385,82 @@ static void test_questnet_transport(GameCenterSupport* g) {
     CHECK([g TcpConnect:slot] == -1 && [g TcpRecv:slot recvdata:data recvlen:8] == -1);
     CHECK(owner->stats().stream_connected == 1 && owner->stats().gameplay_tx_sent == 1);
     CHECK(calls_total()==0); mhnet_native_shutdown();
+}
+// Stage 4D.2F: bytes received before the peer's EOF reach the native receive path exactly once,
+// before the slot breaks; the native's later TcpRecv still drains them; then cleanup.
+// 0: frame + EOF in one read burst. 1: frame split over reads, then EOF. 2: EOF with no data.
+// 3: two frames, the second split, EOF queued behind it. 4: socket failure (ECONNRESET).
+// Orderly EOF follows the original remote-close semantics: later TcpSend returns 0 and writes nothing
+// while the peer is a member; 1 after a transport failure or once PRO removes the peer.
+static void test_questnet_eof_drain(GameCenterSupport* g) {
+    for (int scenario = 0; scenario < 5; ++scenario) {
+        FakePro pro; pro.members={remote()}; FakeUdp udp; FakeTcp tcp;
+        MHNetNativeTestEnvironment e;
+        e.config_path = write_config("questnet-eof.json", config_with("\"lobby_udp\": \"bidirectional\", \"questnet\": true").c_str());
+        e.calls = &pro; e.interfaces = &g_ifs; e.thread.busy_interval_ms = 1; e.thread.idle_interval_ms = 5;
+        e.lobby_mode = LobbyUdpMode::bidirectional; e.udp_calls = &udp; e.questnet = true; e.tcp_calls = &tcp;
+        CHECK(mhnet_native_test_reset_runtime(e)); clear_calls();
+        [g authenticatePlayer];
+        NativePeerAlias alias{}; CHECK(encode_unicast(remote().mac, alias) == Status::ok);
+        enter(g); CHECK(poll_first(g,kFlagSuccess)==kFlagSuccess);
+        auto* owner=mhnet_native_test_owner(); auto* adapter=mhnet_native_test_adapter();
+        CHECK([g UdpOpen]==1);
+        CHECK(wait_for([&] { ReceiveContext c; return adapter->receive_request(c) && adapter->receive_ready(c); }));
+        const int slot = [g TcpOpen:reinterpret_cast<const char*>(alias.data()) port:20001];
+        CHECK(slot == 0 && [g TcpConnect:slot] == 0);
+        CHECK(wait_for([&] { std::lock_guard<std::mutex> l(tcp.m); return tcp.connected_to.count(400) == 1; }));
+        { std::lock_guard<std::mutex> l(tcp.m); tcp.connect_done = true; }
+        CHECK(wait_for([&] { return [g TcpConnect:slot] == 1; }));
+        const auto keep = qn_frame(1, {std::vector<std::uint8_t>{4, 0, 1, 0xFF}});              // Keepalive control.
+        const auto last = qn_frame(1, {std::vector<std::uint8_t>{4, 0, 4, 0xFF}, std::vector<std::uint8_t>{4, 0, 1, 0xFF}});
+        std::vector<std::uint8_t> expected;
+        {
+            std::lock_guard<std::mutex> l(tcp.m); auto& q = tcp.inbox[400];
+            if (scenario == 0) { q.push_back(last); expected = last; }
+            if (scenario == 1) { q.push_back({last.begin(), last.begin() + 3}); q.push_back({last.begin() + 3, last.begin() + 8});
+                                 q.push_back({last.begin() + 8, last.end()}); expected = last; }
+            if (scenario == 3) { auto both = keep; both.insert(both.end(), last.begin(), last.begin() + 5);
+                                 q.push_back(both); q.push_back({last.begin() + 5, last.end()});
+                                 expected = keep; expected.insert(expected.end(), last.begin(), last.end()); }
+            if (scenario == 4) tcp.fail_receive[400] = ECONNRESET; else q.push_back({});          // EOF.
+        }
+        // The slot breaks only after the drain; the native has not read yet, so its data must survive.
+        CHECK(wait_for([&] { return owner->stats().stream_broken == 1; }));
+        CHECK(owner->stats().stream_in_bytes == expected.size());
+        std::uint8_t data[256]; std::vector<std::uint8_t> got;
+        for (int i = 0; i < 8; ++i) { const int n = [g TcpRecv:slot recvdata:data recvlen:256]; CHECK(n >= 0); if (n > 0) got.insert(got.end(), data, data + n); }
+        CHECK(got == expected);                                                                  // Exactly once, in order.
+        CHECK([g TcpRecv:slot recvdata:data recvlen:256] == 0);                                  // Drained: would block.
+        const auto before = [&] { std::lock_guard<std::mutex> l(tcp.m); return tcp.sent[400].size(); }();
+        const int after_eof = scenario == 4 ? 1 : 0;                                             // Remote close vs failure.
+        for (int i = 0; i < 3; ++i) CHECK([g TcpSend:slot senddata:keep.data() sendlen:static_cast<int>(keep.size())] == after_eof);
+        CHECK(wait_for([&] { return owner->stats().stream_remote_closed == (scenario == 4 ? 0u : 1u); }));
+        for (int i = 0; i < 3; ++i) { (void)[g update]; }
+        { std::lock_guard<std::mutex> l(tcp.m); CHECK(tcp.sent[400].size() == before); }         // Discarded, never written.
+        if (scenario == 0) {   // PRO removes the peer: the tolerance ends, sends fail as for a lost peer.
+            { std::lock_guard<std::mutex> l(pro.m); for (auto& c : pro.conns) if (c.open && c.joined) {
+                const std::uint8_t leave[] = {3, remote().ipv4[0], remote().ipv4[1], remote().ipv4[2], remote().ipv4[3]};
+                c.inbound.insert(c.inbound.end(), leave, leave + 5); } }
+            CHECK(wait_for([&] { return [g TcpSend:slot senddata:keep.data() sendlen:static_cast<int>(keep.size())] == 1; }));
+        }
+        { std::lock_guard<std::mutex> l(tcp.m); CHECK(std::count(tcp.closed.begin(), tcp.closed.end(), 400) == 1); }
+        [g TcpClose:slot];
+        CHECK(wait_for([&] { return owner->stats().stream_closed == 1; }));
+        CHECK([g TcpRecv:slot recvdata:data recvlen:8] == -1);
+        if (scenario == 1) {   // Next quest reuses the slot: no remote-close state survives; sends reach the socket.
+            const int next = [g TcpOpen:reinterpret_cast<const char*>(alias.data()) port:20001];
+            CHECK(next == slot && [g TcpConnect:next] == 0);
+            CHECK(wait_for([&] { return [g TcpConnect:next] == 1; }));
+            CHECK([g TcpSend:next senddata:keep.data() sendlen:static_cast<int>(keep.size())] == 0);
+            CHECK(wait_for([&] { std::lock_guard<std::mutex> l(tcp.m); return tcp.sent[401] == keep; }));
+            { std::lock_guard<std::mutex> l(tcp.m); tcp.fail_receive[401] = ECONNRESET; }       // A failure here is still 1.
+            CHECK(wait_for([&] { return [g TcpSend:next senddata:keep.data() sendlen:static_cast<int>(keep.size())] == 1; }));
+            [g TcpClose:next];
+        }
+        cancel_wrapper(g,false); CHECK(wait_for([&] { return adapter->outstanding()==0 && pro.live()==0; }));
+        { std::lock_guard<std::mutex> l(tcp.m); CHECK(std::count(tcp.closed.begin(), tcp.closed.end(), 400) == 1); }   // Exactly-once close.
+        CHECK(calls_total()==0); mhnet_native_shutdown();
+    }
 }
 static void test_quest_workflow(GameCenterSupport* g) {
     const MacAddress local{2,0x4d,0x48,0,0,1};
@@ -1978,6 +2056,7 @@ int main(int argc, char** argv) {
         test_lobby_bidirectional(g);
         test_quest_workflow(g);
         test_questnet_transport(g);
+        test_questnet_eof_drain(g);
         test_lobby_dry_run(g, mhnet_probe::log_path());
         test_lobby_capture(g);
         test_lobby_capture_unbounded(g);

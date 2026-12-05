@@ -191,7 +191,7 @@ int NativeStreamSlots::claim(std::uint16_t port, std::uint64_t generation, Strea
         auto& s = slots_[i];
         if (s.state != StreamSlotState::free) continue;
         s.state = state; s.incarnation = ++next_incarnation_; s.generation = generation; s.port = port;
-        s.connect_requested = s.accept_reported = false; s.peer = {}; s.out.clear(); s.in.clear();
+        s.connect_requested = s.accept_reported = s.remote_closed = false; s.peer = {}; s.out.clear(); s.in.clear();
         return static_cast<int>(i);
     }
     return -1;
@@ -235,6 +235,9 @@ int NativeStreamSlots::send(int slot, bool matching, const void* data, int lengt
     if (!matching || slot < 0 || static_cast<std::size_t>(slot) >= kStreamSlots) return -1;
     auto& s = slots_[static_cast<std::size_t>(slot)];
     if (s.state == StreamSlotState::free || (s.state != StreamSlotState::connected && s.state != StreamSlotState::broken)) return -1;
+    if (s.state == StreamSlotState::broken && s.remote_closed && length > 0 && data) {   // Accepted, discarded.
+        stats_.remote_closed_discarded_bytes += static_cast<std::uint64_t>(length); return 0;
+    }
     if (s.state == StreamSlotState::broken || length <= 0 || !data ||
         !s.out.push(static_cast<const std::uint8_t*>(data), static_cast<std::size_t>(length))) { ++stats_.send_failures; return 1; }
     stats_.sent_bytes += static_cast<std::uint64_t>(length);
@@ -255,7 +258,7 @@ void NativeStreamSlots::close(int slot) noexcept {
     if (slot < 0 || static_cast<std::size_t>(slot) >= kStreamSlots) return;
     auto& s = slots_[static_cast<std::size_t>(slot)];
     if (s.state == StreamSlotState::free) return;
-    s.state = StreamSlotState::free; s.out.clear(); s.in.clear(); ++stats_.closed;
+    s.state = StreamSlotState::free; s.remote_closed = false; s.out.clear(); s.in.clear(); ++stats_.closed;
 }
 std::size_t NativeStreamSlots::views(std::array<StreamSlotView, kStreamSlots>& out) const noexcept {
     std::lock_guard<std::mutex> l(mutex_);
@@ -263,7 +266,7 @@ std::size_t NativeStreamSlots::views(std::array<StreamSlotView, kStreamSlots>& o
     for (std::size_t i = 0; i < kStreamSlots; ++i) {
         const auto& s = slots_[i];
         if (s.state == StreamSlotState::free) continue;
-        out[n++] = StreamSlotView{static_cast<int>(i), s.incarnation, s.generation, s.state, s.connect_requested, s.port, s.peer, s.out.size, s.in.space()};
+        out[n++] = StreamSlotView{static_cast<int>(i), s.incarnation, s.generation, s.state, s.connect_requested, s.port, s.peer, s.out.size, s.in.space(), s.remote_closed};
     }
     return n;
 }
@@ -278,6 +281,18 @@ void NativeStreamSlots::mark_broken(int slot, std::uint64_t inc) noexcept {
     std::lock_guard<std::mutex> l(mutex_);
     auto* s = live(slot, inc);
     if (s && s->state == StreamSlotState::connected) { s->state = StreamSlotState::broken; s->out.clear(); ++stats_.broken; }
+}
+void NativeStreamSlots::mark_remote_closed(int slot, std::uint64_t inc) noexcept {
+    std::lock_guard<std::mutex> l(mutex_);
+    auto* s = live(slot, inc);
+    if (s && s->state == StreamSlotState::connected) {
+        s->state = StreamSlotState::broken; s->remote_closed = true; s->out.clear(); ++stats_.broken; ++stats_.remote_closed;
+    }
+}
+void NativeStreamSlots::mark_peer_lost(int slot, std::uint64_t inc) noexcept {
+    std::lock_guard<std::mutex> l(mutex_);
+    auto* s = live(slot, inc);
+    if (s && s->state == StreamSlotState::broken && s->remote_closed) { s->remote_closed = false; ++stats_.remote_closed_peer_lost; }
 }
 std::size_t NativeStreamSlots::peek_outbound(int slot, std::uint64_t inc, std::uint8_t* out, std::size_t max) const noexcept {
     std::lock_guard<std::mutex> l(mutex_);
@@ -296,7 +311,7 @@ bool NativeStreamSlots::put_inbound(int slot, std::uint64_t inc, const std::uint
 }
 void NativeStreamSlots::reset() noexcept {
     std::lock_guard<std::mutex> l(mutex_);
-    for (auto& s : slots_) if (s.state != StreamSlotState::free) { s.state = StreamSlotState::free; s.out.clear(); s.in.clear(); ++stats_.reset; }
+    for (auto& s : slots_) if (s.state != StreamSlotState::free) { s.state = StreamSlotState::free; s.remote_closed = false; s.out.clear(); s.in.clear(); ++stats_.reset; }
 }
 StreamSlotStats NativeStreamSlots::stats() const noexcept { std::lock_guard<std::mutex> l(mutex_); return stats_; }
 } // namespace mhnet::native

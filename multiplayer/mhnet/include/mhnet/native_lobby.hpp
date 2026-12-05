@@ -165,10 +165,12 @@ struct StreamSlotView {
     StreamSlotState state{StreamSlotState::free};
     bool connect_requested{}; std::uint16_t port{}; NativePeerAlias peer{};
     std::size_t outbound{}, inbound_space{};
+    bool remote_closed{};   // Broken by the peer's orderly EOF after a complete drain.
 };
 struct StreamSlotStats {
     std::uint64_t opened{}, listened{}, connected{}, accepted{}, broken{}, closed{}, reset{};
     std::uint64_t sent_bytes{}, send_failures{}, received_bytes{}, owner_out_bytes{}, owner_in_bytes{};
+    std::uint64_t remote_closed{}, remote_closed_discarded_bytes{}, remote_closed_peer_lost{};
 };
 class NativeStreamSlots {
 public:
@@ -185,7 +187,12 @@ public:
     // Owner thread.
     std::size_t views(std::array<StreamSlotView, kStreamSlots>& out) const noexcept;
     void mark_connected(int slot, std::uint64_t incarnation, const NativePeerAlias& peer) noexcept;
-    void mark_broken(int slot, std::uint64_t incarnation) noexcept;
+    void mark_broken(int slot, std::uint64_t incarnation) noexcept;            // Transport failure: TcpSend 1.
+    // Stage 4D.2F original remote-shutdown semantics: a remote TcpClose is invisible to the original
+    // sender (100456228 keeps returning 0 while the peer is a match member). After an orderly EOF and
+    // a complete drain the slot is broken but TcpSend accepts and discards (0, no socket write).
+    void mark_remote_closed(int slot, std::uint64_t incarnation) noexcept;
+    void mark_peer_lost(int slot, std::uint64_t incarnation) noexcept;         // Peer left the session: TcpSend 1.
     std::size_t peek_outbound(int slot, std::uint64_t incarnation, std::uint8_t* out, std::size_t max) const noexcept;
     void drop_outbound(int slot, std::uint64_t incarnation, std::size_t n) noexcept;
     bool put_inbound(int slot, std::uint64_t incarnation, const std::uint8_t* data, std::size_t n) noexcept;
@@ -202,7 +209,7 @@ private:
     };
     struct Slot {
         StreamSlotState state{StreamSlotState::free}; std::uint64_t incarnation{}, generation{};
-        bool connect_requested{}, accept_reported{}; std::uint16_t port{}; NativePeerAlias peer{};
+        bool connect_requested{}, accept_reported{}, remote_closed{}; std::uint16_t port{}; NativePeerAlias peer{};
         Ring out, in;
     };
     Slot* live(int slot, std::uint64_t incarnation) noexcept;

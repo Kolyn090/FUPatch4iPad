@@ -25,6 +25,7 @@ struct PtpConnectionView {
     TransportEndpoint local{}, remote{}; std::optional<MacAddress> peer{};
     std::size_t outbound_bytes{}, received_bytes{}, writes{};
     std::optional<TransportOperation> pending{};
+    bool orderly_eof{};   // draining_eof reached by the peer's orderly shutdown, not a failure.
 };
 struct PtpStats { std::size_t handles{}, resources{}, pending{}, writes{}, outbound_bytes{}, received_bytes{}, completions{}; };
 
@@ -69,7 +70,7 @@ private:
     struct Connection {
         TransportHandle key{}; PtpPhase phase{PtpPhase::allocated}; SimResource resource{};
         TransportEndpoint local{}, remote{}; std::optional<MacAddress> peer{};
-        std::optional<Operation> pending{}; TransportBytes received{};
+        std::optional<Operation> pending{}; TransportBytes received{}; bool orderly_eof{};
     };
     struct Write { TransportWriteToken token{}; TransportBytes bytes{}; TransportTime queued{}; };
     Status options_status() const noexcept;
