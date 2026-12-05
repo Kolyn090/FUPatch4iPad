@@ -44,6 +44,42 @@ void fails(LobbyDirection d, const Bytes& in) {
     CHECK(run(d, in, out, s) == Status::malformed_record && out == Bytes{0xEE} && s.frames_malformed == 1);
 }
 
+// Stage 4D.3A (section 23): family 7 subtypes 1 (take request) and 2 (host reply + taken mask) pass
+// unchanged both ways at exactly 16 bytes; every other family-7 record is still removed.
+Bytes supply(unsigned subtype, std::uint8_t requester, std::uint8_t result, std::uint32_t lo, std::uint32_t hi) {
+    Bytes r(16, 0); r[0] = 16; r[1] = 0; r[2] = static_cast<std::uint8_t>(subtype); r[3] = 7;
+    r[4] = requester; r[5] = result; r[6] = 0xA5; r[7] = 0x5A;                  // Unused bytes kept as sent.
+    for (int i = 0; i < 4; ++i) { r[8 + i] = static_cast<std::uint8_t>(lo >> (8 * i)); r[12 + i] = static_cast<std::uint8_t>(hi >> (8 * i)); }
+    return r;
+}
+void supply_box_family7() {
+    const auto request = supply(1, 0, 17, 0, 0);
+    const auto granted = supply(2, 1, 17, 0x80020001U, 0x40000003U);
+    const auto taken = supply(2, 0, 0xFF, 0xFFFFFFFFU, 0x00000001U);
+    for (const auto d : {P2N, N2P}) {
+        for (const auto& r : {request, granted, taken}) {
+            for (const unsigned category : {2U, 3U}) for (const bool vector : {false, true}) {
+                const auto f = frame(category, 1, {r}, vector);
+                CHECK(pass(d, f) == f);                                             // Header, vector, record unchanged.
+            }
+        }
+        // Mixed frame: supply records keep their place among player records; others removed.
+        const auto mixed = frame(2, 0, {record(1, 3, 0x14), granted, record(7, 3, 8), request, record(8, 3, 6), record(1, 7, 4)});
+        const auto kept = frame(2, 0, {record(1, 3, 0x14), granted, request, record(1, 7, 4)});
+        Bytes out; GameplayFilterStats s;
+        CHECK(run(d, mixed, out, s) == Status::ok && out == kept);
+        CHECK(s.records == 6 && s.records_forwarded == 4 && s.records_dropped == 2 && s.records_translated == 0);
+        // Wrong sizes, unsupported subtypes (0, 3-8 at their own 12-byte size, 9) and selectors > 1 are removed.
+        for (const auto& bad : {record(7, 1, 8), record(7, 2, 16), record(7, 1, 11), record(7, 2, 13), record(7, 0, 12),
+                                record(7, 3, 8), record(7, 4, 8), record(7, 8, 8), record(7, 9, 12), record(7, 1, 12, 2)}) {
+            Bytes o; GameplayFilterStats st;
+            CHECK(run(d, frame(3, 1, {bad}), o, st) == Status::ok && o.empty() && st.records_dropped == 1);
+        }
+        // A record whose declared size overruns the frame is still malformed (frame never forwarded).
+        auto overrun = frame(3, 1, {granted}); overrun[6] = 20; fails(d, overrun);
+    }
+}
+
 void compatible_records_unchanged() {
     for (const auto d : {P2N, N2P}) {
         // Loaded-state carriers (subtypes 1..3) and every other size-matched player subtype.
@@ -216,6 +252,7 @@ void stream_reassembly() {
 }
 
 void suite() {
+    supply_box_family7();
     compatible_records_unchanged();
     movement_translation();
     status_translation();

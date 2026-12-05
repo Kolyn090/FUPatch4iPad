@@ -9,6 +9,7 @@ namespace {
 constexpr std::array<std::uint8_t, 16> kPlayerPayload{{0, 0x2C, 0x1C, 0x14, 0x14, 0x14, 0x1C, 0x04, 0x04,
                                                        0x10, 0x00, 0x18, 0x18, 0x18, 0x18, 0x10}};
 constexpr std::uint8_t kNativeMovement = 0x14, kPspMovement = 0x18;
+constexpr std::size_t kSupplyPayload = 12;   // Family 7 subtypes 1, 2 (native 1002C1C40, PSP 088AB6D0).
 // Family 10 (receiveSystem) subtypes whose receivers match field for field on both platforms.
 // 7 and 10 assert in native receiveSystem (1002C18A0); 0 and >13 are outside both tables.
 constexpr std::array<std::uint8_t, 14> kSystemPayload{{0, 1, 8, 8, 1, 8, 12, 0, 1, 1, 0, 1, 1, 1}};
@@ -86,6 +87,10 @@ Status filter_gameplay_frame(const GameplayFilterContext& c, TransportInput fram
                     status = true;
                     if (!translate_status(r, probe.data(), to_native)) { forward = false; ++stats.records_unrepresentable; }
                 }
+            } else if (family == 7 && (subtype == 1 || subtype == 2)) {
+                // Stage 4D.3A supply box (section 23): take request / host reply with the taken mask.
+                // Identical layout on both platforms; forwarded unchanged at the verified size only.
+                forward = n == 4U + kSupplyPayload;
             } else if (family == 10 && subtype < kSystemAllowed.size() && kSystemAllowed[subtype]) {
                 forward = n == 4U + kSystemPayload[subtype];
             }

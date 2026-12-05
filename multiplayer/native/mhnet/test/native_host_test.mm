@@ -1364,6 +1364,20 @@ static void test_questnet_transport(GameCenterSupport* g) {
     const auto expected = qn_frame(3, {qn_movement(false)});
     CHECK([g receiveUDP:data maxLength:256 sender:sender recvPort:&port]==static_cast<int>(expected.size()) && port==20001);
     CHECK(std::equal(expected.begin(), expected.end(), data) && std::memcmp(sender, alias.data(), 16) == 0);
+    {   // Stage 4D.3A supply box: family 7 subtype 2 (host reply + mask) PSP -> native unchanged,
+        // subtype 1 (take request) native -> PSP unchanged; other family-7 subtypes removed.
+        std::vector<std::uint8_t> reply{16, 0, 2, 7, 1, 17, 0, 0, 0x01, 0x00, 0x02, 0x80, 0x03, 0x00, 0x00, 0x40};
+        std::vector<std::uint8_t> request{16, 0, 1, 7, 0, 17, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+        const auto from_psp = qn_frame(3, {reply, qn_record(7, 3, 8)}), to_native = qn_frame(3, {reply});
+        udp.inject(20001, remote().ipv4, 20001, from_psp);
+        CHECK(wait_for([&] { return owner->stats().gameplay_rx_enqueued==2; }));
+        CHECK([g receiveUDP:data maxLength:256 sender:sender recvPort:&port]==static_cast<int>(to_native.size()) && port==20001);
+        CHECK(std::equal(to_native.begin(), to_native.end(), data));
+        const auto from_native = qn_frame(3, {request});
+        CHECK([g sendUDPALL:envelope(from_native,0,20001)]==0);
+        CHECK(wait_for([&] { std::lock_guard<std::mutex> lock(udp.m); return udp.sent.size()==2; }));
+        { std::lock_guard<std::mutex> lock(udp.m); CHECK(udp.sent[1] == from_native); }
+    }
     // Native TcpOpen/Connect -> real TCP connect to the peer at 20000 + index; original return values.
     const int slot = [g TcpOpen:reinterpret_cast<const char*>(alias.data()) port:20001];
     CHECK(slot == 0 && [g TcpConnect:slot] == 0);
@@ -1383,7 +1397,7 @@ static void test_questnet_transport(GameCenterSupport* g) {
     cancel_wrapper(g,false); CHECK(wait_for([&] { return adapter->outstanding()==0 && pro.live()==0; }));
     CHECK(wait_for([&] { std::lock_guard<std::mutex> l(tcp.m); return std::find(tcp.closed.begin(), tcp.closed.end(), 400) != tcp.closed.end(); }));
     CHECK([g TcpConnect:slot] == -1 && [g TcpRecv:slot recvdata:data recvlen:8] == -1);
-    CHECK(owner->stats().stream_connected == 1 && owner->stats().gameplay_tx_sent == 1);
+    CHECK(owner->stats().stream_connected == 1 && owner->stats().gameplay_tx_sent == 2);   // Movement + supply request.
     CHECK(calls_total()==0); mhnet_native_shutdown();
 }
 // Stage 4D.2F: bytes received before the peer's EOF reach the native receive path exactly once,
