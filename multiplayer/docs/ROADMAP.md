@@ -1,5 +1,22 @@
 # Research roadmap
 
+**Current focus: Stage4D.2 quest readiness and departure.**
+PSP departure attempt displayed “A communications error has occurred” (operator observation;
+packet cause/timing unverified). Departure/loading/gameplay remain unaccepted.
+[Stage4D.1.4 limited acceptance](STAGE4D1_4_PHYSICAL_ACCEPTANCE.md).
+Stage4D.1.4 has limited physical acceptance: facing agrees for sufficiently large movements;
+small movement with large heading changes remains a low-priority visual limitation, deferred.
+Retain subtype9. Matched PID37908/native and PSP logs show no identified networking regression:
+1986 socket successes match1986 PSP receives, zero presence expirations, graceful teardown.
+Subtype9-specific activity is not distinguishable in text logs; optional evidence writers failed. No further threshold/interpolation/turning work.
+
+**Stage4D.1.4 target-pose correction: implemented, offline PASS.**
+Existing codec and outbound policy now admit broadcast6402/subtype9, preserving its target
+heading and real flag.19 regression suites and4 ASan/UBSan suites PASS. No original turning
+or predicate changes or additional Lobi support. Existing IPA preserved; no new experiment. See
+[implementation and limits](ORIGINAL_MULTIPLAYER_LOGIC.md#14-stage4d14-implementation--offline-pass-physical-review-completed).
+
+
 **Current: Stage4D.1.3 sustained quest membership physically PASS for iPad host / PSP member.**
 Operator confirms approximately five minutes without dissolution. PID37835 and matching PPSSPP
 log reconcile1517 translations,1 policy suppression,1516 successful sends,1515 PSP receives,

@@ -521,7 +521,7 @@ LobbyResult convert_hall_record(const PeerRegistry& registry, const LobbyContext
     const auto* x = in + 2;
     const std::uint32_t type = static_cast<std::uint32_t>(x[0]) | (static_cast<std::uint32_t>(x[1]) << 8U) |
                                (static_cast<std::uint32_t>(x[2]) << 16U) | (static_cast<std::uint32_t>(x[3]) << 24U);
-    const bool allowed = hall.key == 0x6402 ? ((type == 10 && info.hall_payload == kHallPayload) ||
+    const bool allowed = hall.key == 0x6402 ? (((type == 9 || type == 10) && info.hall_payload == kHallPayload) ||
                                                (type == 14 && info.hall_payload == 1))
                                             : ((type == 15 && info.hall_payload == kHallPayload) ||
                                                (type == 14 && info.hall_payload == 1));
@@ -534,16 +534,19 @@ LobbyResult convert_hall_record(const PeerRegistry& registry, const LobbyContext
     std::copy_n(result.data() + 10, psp ? 16 : 6, tgt + 4); // Converted outer identity; PSP pad stays zero.
     const auto* payload = x + sx;
     auto* target_payload = tgt + tx;
-    // Types 10/15: X and Z must be finite; finite values are copied bit-exactly (no range or scaling).
-    if ((type == 10 || type == 15) && (!finite_f32(payload) || !finite_f32(payload + 4))) {
+    // Pose types: X and Z must be finite; copy finite values bit-exactly (no scaling).
+    if ((type == 9 || type == 10 || type == 15) && (!finite_f32(payload) || !finite_f32(payload + 4))) {
         return error(Status::malformed_record, read_at + 2 + sx);
     }
-    if (type == 10) {
+    if (type == 9 || type == 10) {
         // f32 X, f32 Z, u16 heading, state, motion: unchanged (units are a runtime assumption).
-        // Bytes 0xA, 0xD, 0xE, 0xF are unwritten/unread on both builds: zero-filled.
+        // 0xA and 0xE..0xF are unread residue; movement10 also ignores 0xD.
         std::copy_n(payload, 10, target_payload);
         target_payload[0xB] = payload[0xB];
         target_payload[0xC] = payload[0xC];
+        // Target-pose9 has a real flag at 0xD, unlike periodic movement10.
+        // Its area/residue byte 0xA and tail remain zero (unread by both9 consumers).
+        if (type == 9) target_payload[0xD] = payload[0xD];
     } else if (type == 15) {
         // Adds area byte 0xA and flag 0xD; 0xE..0xF unwritten: zero-filled.
         std::copy_n(payload, 0xE, target_payload);

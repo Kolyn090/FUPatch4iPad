@@ -335,3 +335,35 @@ copy under `multiplayer/local/stage4d1/heartbeat-correction/physical-acceptance/
 Preserve the prepared Stage4D.1.3 IPA/configuration. Reverse host role, cancel/rejoin and quest
 departure remain unaccepted by this session; gameplay20001/PTP/four-member restrictions remain.
 Live debugger work stays suspended. No production change, new IPA, experiment, commit or push.
+
+
+### Stage4D.1.4 target-pose synchronization — current implementation
+
+Broadcast6402/subtype9 now uses the existing D/X codec in both directions and passes native
+outbound eligibility. Preserve target position/heading, state/motion and real flag0D; zero only
+unread0A and unwritten tail.10 and14/15, identity/routing/generation/lifetime and send permits
+are preserved.19 relevant suites PASS;4 focused ASan/UBSan suites PASS. Evidence under
+`multiplayer/local/stage4d1/target-pose/`; details in original logic reference section14.
+Historical offline checkpoint: physical acceptance was pending; the limited review below
+supersedes that status. Accepted4D.1.3 membership remains scoped to iPad host/PSP member.
+No turning/predicate changes or Lobi support. Existing prepared IPA is preserved.
+
+
+### Stage4D.1.4 physical observations — return focus to Stage4D.2
+
+Limited physical acceptance: sufficiently large movements have consistent facing; small
+movements with large heading changes may disagree. Treat this as a deferred, low-priority
+visual limitation. Retain verified subtype9 support; no further threshold/interpolation/turning
+investigation or modification. Current focus is quest readiness/departure, not visual tuning.
+Console `ppsspp-mhnet-target-pose-20261204-203433.txt` shows1986 receives over399.300s and
+successful disconnect/server shutdown, without identified networking regression.74-byte records
+cannot distinguish subtype9/10/15. Matched PID37908 log confirms target-pose runtime,1986 submitted/1986 successful socket sends,
+matching1986 PSP receives; zero presence expirations and graceful cleanup. Queue accounting
+reconciles; stale-peer drops begin after peer roster departure. Incoming1992 deliveries/10 bridge
+rejections reconcile2002 results. Both optional diagnostic writers failed, with cause unresolved.
+No per-subtype9 activity count is established by the text logs.
+See original logic reference section15. No new tooling, experiment, production change or IPA.
+
+Operator reports PSP departure displayed “A communications error has occurred”. Departure is
+**not accepted**; exact timing and cause remain unverified. Track under Stage4D.2 independently
+of limited orientation acceptance. See `multiplayer/docs/STAGE4D1_4_PHYSICAL_ACCEPTANCE.md`.

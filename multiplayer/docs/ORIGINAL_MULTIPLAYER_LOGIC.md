@@ -304,7 +304,7 @@ checks still apply. Hall/quest and X support require the experimental profile.
 
 | Matrix rows | ID / kind | Disposition | Purpose / limitation |
 |---|---|---|---|
-| 0,1 | 6001,6002 /10 | F | Quest maintenance; correction not physically accepted yet |
+| 0,1 | 6001,6002 /10 | F | Quest maintenance; physical PASS only iPad host / PSP member |
 | 2,3,4 | 6003,6004,6005 /10 | F | Poll, identification request/reply |
 | 5 | 6201 /10 | F | Hall entry announcement |
 | 6 | 6202 /10 | S | Hall entry reply, success/full |
@@ -360,3 +360,395 @@ semantics, gameplay simulation authority and completion/return are bounded unkno
 audited implementations. This reference consolidates existing analysis and targeted cached
 instruction inspection; no new analysis framework, extraction, generation, build, regression,
 debugger, game execution, production edit, IPA, commit or push was performed.
+
+
+## 11. Facing-direction observation: movement codec audit
+
+Operator reports matching position/movement with intermittent facing disagreement. **Relationship
+with rejected77-byte6402 traffic remains UNVERIFIED.** No production change is justified yet.
+This investigation reuses cached producer/consumer exports and existing captures; no new tools,
+regression, debugger, physical experiment, build or extraction.
+
+### Exact supported pose fields
+
+Offsets below are relative to the16-byte payload after the X header. Scalars are raw little-endian
+on both PSP and iOS. X starts with LE32 subtype then destination (PSP header12/native20 bytes).
+Outer lobby lengths remain big-endian and are not the encoding of the pose scalars.
+
+| Payload offset | Size / encoding | Subtype10 producer PSP / native | Consumer effect |
+|---|---|---|---|
+| 00 | 4, IEEE754 binary32 LE | player+200 /+2F0 | Target world X at PSP+650/native+770 |
+| 04 | 4, IEEE754 binary32 LE | player+208 /+2F8 | Target world Z at PSP+658/native+778; Y not transmitted |
+| 08 | 2, raw u16 LE angle code | low half of PSP+1F4 /native+2E4 | Conditional heading at PSP+320/native+420 |
+| 0A | 1 | Unwritten by subtype10 producer | Unread by subtype10 consumer; codec zeroes |
+| 0B | 1, u8 | state category PSP+298/native+388 | Guarded state transition, not an unconditional animation overwrite |
+| 0C | 1, u8 | motion/action PSP+299/native+389 | Compared/applied through state logic |
+| 0D | 1 | Unwritten by subtype10 producer | Unread by subtype10 consumer; codec zeroes |
+| 0E–0F | 2 | Unwritten | Codec zeroes |
+
+Single-record subtype10 datagrams are74 PSP /92 native bytes. Payload begins at absolute
+PSP58/native76; heading is therefore at PSP66–67/native84–85 (decimal datagram offsets).
+Within X, heading is PSP+14/native+1C (hex). No separate pitch/roll/full rotation matrix is
+established for this packet. Degrees/radians, angular scale, handedness and wrap interpolation
+are not independently calibrated across platforms; do not invent a sign flip, offset or scaling.
+
+### Why position delivery does not prove facing delivery
+
+PSP09AB0B58 /native1002A2194 emit subtype10 on a20-update countdown, unless the local
+player suppression field is nonzero. Consumers09AB0C10 /1002A8590 always update target X/Z
+and interpolate over20 updates or snap when the native distance test requires it. Heading is
+written only if Cockpit predicate08838AB4 /100380124 returns true.
+
+**Predicate verified on both ISAs:** state category must be0 and motion must be15–27 inclusive,
+excluding17. Native uses mask1FFB after subtracting15; the PSP13-entry table at08931210 has the
+same result. Thus many ordinary movement states do not apply the transmitted heading through
+this subtype10 store, even though their positions update. This is original game behavior, not
+codec rejection. Where those states obtain final visual facing requires further bounded tracing
+of rotation/animation updates; it is not established solely by the pose consumer.
+
+State handling also has guards: category6 and changed motion can invoke the state setter;
+category0 compares existing/new motion using the normal set {0,1,2,3,4,12}. It does not blindly
+replace every action state. Native setter1002A2B24 mirrors PSP09AAEFA8 on this path. Subtype10
+cadence and local interpolation mean corresponding screen frames need not be simultaneous.
+Whether those effects explain the operator's particular mismatch remains a hypothesis.
+
+### Related nested subtypes
+
+- **15, supported on6404:** current-state reply to14. PSP09AB1290 /native1002A8868 writes
+  heading directly (native current+2E4 and target+420; PSP analogous current/target fields),
+  sets current and target position, applies motion/state through the vtable, updates the flag
+  from payload0D, and sets a10-update timer. Payload08–09 remains the same angle code;
+  payload0A is an area/seat byte emitted by09AB1378 /1002A8910 but not read by these consumers;
+  0D is a real flag here, unlike subtype10. Codec preserves00–0D and zeroes0E–0F.
+- **14, supported on6402/6404:** requests that reply. One residue byte after the X header;
+  it contains no heading. Its77-byte native /59-byte PSP shape is valid when all schema and
+  routing checks pass. It is not a rejected family by default.
+- **9, unsupported:** shares the16-byte pose slot with10/15 in both central producers.
+  PSP event9 dispatches it to09AB0A28; native pose consumer1002A847C reads heading/state/motion,
+  writes target heading+420, copies target position and updates the real0D flag. Its current
+  heading+2E4 store is conditional in the cached decompilation; no universal snap claim follows.
+  Full caller purpose and cross-platform acceptance remain unresolved. It is a stronger pose
+  candidate than an unidentified one-byte payload, but not evidence it caused this observation.
+- **11/12/13, unsupported:** central native producer copies a2-byte argument (X length16 hex,
+  total datagram78); PSP handlers09AB0F60/09AB0FF8/09AB10D0 are local-player interactions.
+  The cached12 consumer changes local minidata/seat-related state and resends6101, rather than
+  directly writing remote heading. A2-byte payload alone does not identify an angle. No facing
+  purpose is assigned without caller/consumer evidence.
+- Guild-card, transactional and native roster-ack subtypes retain their documented purposes;
+  none is promoted to a rotation update from rejection frequency.
+
+### Codec disposition and captured-evidence limits
+
+`lobby_codec.cpp::convert_hall_record` copies payload00–09 bit-exactly in both directions;
+heading is neither shifted nor swapped nor converted to floating point.0B/0C are copied to
+identical offsets. Only producer-unwritten/unread bytes are zeroed for10. Correct12↔20-byte
+X header conversion accounts for the payload shift. Finite checks apply only to X/Z. **No
+incorrect rotation-field translation was found.** Existing saved fixtures include heading bytes
+00 40 and exact two-direction byte comparison, but are not a live all-angle/facing calibration;
+no historical tests were rerun.
+
+PID37835 logs1929 sampled native77-byte6402/status21 rejections, without nested type or payload
+bytes; outgoing fidelity writing failed. In the known D+X grammar,77 bytes leaves only one byte
+after the native X header, insufficient for a full10/15 pose or even a2-byte angle. This bounds
+what can be inferred from shape; it does not prove the rejected record actually has that grammar.
+The same size is used by supported14, so neither subtype nor behavioral relevance follows from
+length. Periodic movement is92 native bytes, a different shape. PPSSPP console size lines cannot
+supply rejected native payload bytes or the exact applied heading/state at the mismatch instant.
+
+The existing stable-membership experiment establishes only that those rejections did not prevent
+that membership outcome. It does not establish they cannot indirectly affect facing. Current
+static evidence supports examining original state-gated facing and other pose callbacks; it does
+not support enabling77-byte opaque traffic or changing the movement codec. The missing evidence
+is the rejected nested ID/body and paired sender/receiver pose/state at the observed mismatch;
+no new acquisition or physical experiment is requested or performed here.
+
+Evidence: `local/stage4b46/d1.txt`09AB0C10 and producer assembly; `d2.txt`088D64E0
+(VFPU decompilation limit); `local/stage4b43/native-4b44.txt`1002A2194,
+`native-4b44b.txt`1002A8590; `local/stage4b48/native-f5.txt`1002A8910/1002A8868;
+`local/stage4d1/native.txt`central copier and1002A847C; `psp.txt`event9 and09AB0F60;
+`local/stage4b46/d3.txt`09AB0FF8. Predicate native instructions are at
+`local/stage3a/disassembly.txt:910026`; PSP table/instructions were read through existing ModKit
+from the established US ELF. Existing source reviewed: `mhnet/src/lobby_codec.cpp:520` and
+`mhnet/tests/hall_codec_tests.cpp`movement fixtures. Previous Stage4D.2A documentation is preserved.
+
+
+## 12. One-byte6402 candidate identification
+
+**Result:** native nested subtype20 (`0x14`) is the unique matching broadcast among the traced
+original one-byte producer paths, and a **strong inference** for the frequent77-byte rejections.
+The exact rejected runtime subtype is **not byte-confirmed**: neither sampled text log exposes
+its nested type, and PID37835 outgoing fidelity failed. This section resolves the earlier unknown
+purpose of20 through original state logic; it does not enable a schema or change that evidence limit.
+
+### Complete bounded candidate enumeration
+
+The existing central native producer1002293A0 initializes X length21 decimal (`0x15`). Its
+0–22 jump table at100229804 has exactly three slots that retain that length without writing
+an application argument:14,20,21. Subtype23 takes the out-of-range default and is separately
+accepted by the native receiver's0–23 dispatch. The producer also permits other out-of-range
+numbers mechanically, but the inspected receiver ignores numbers above23; these are not
+established additional game messages. No other recovered in-range producer case yields this size.
+
+All four candidates have **X=LE32 type + alias16 + one unwritten residue byte**. They are77-byte
+native single-record D+X datagrams (4+30+20+2+21). The residue is not a meaningful boolean,
+angle or readiness byte: these branches do not copy the supplied argument and their receiving
+branches do not read that residue. PSP producer0889D8A8 has an explicit14 case with X length13
+(12-byte X header plus residue); its recovered0–18 dispatch has no20/21/23 semantic counterpart.
+Above-range/default emissions must not be confused with supported PSP game behavior.
+
+| Subtype | Producer/caller and destination | Receiver / exact bounded effect | PSP counterpart | MHNet status |
+|---|---|---|---|---|
+| 14 (`0x0E`) | Central producers0889D8A8/1002293A0; PSP09A6DED0 and09A7D698 slot/state-request paths; native10022079C after remote-player setup,10023127C after player+1590 countdown | PSP event9→09AB1378; native dispatch10022AF94→1002A8910. Local hunter replies15 to requester; request contains no pose | Verified request and reply machinery; PSP59/native77 bytes | Supported6402/6404 type14; matching valid broadcasts translate, not unsupported by default |
+| 20 (`0x14`) | Native LobbyNet auxiliary update100229870, call100229B10; destination null, so6402 broadcast. In Lobi status1: obtain match roster via1004570DC; count>1 emits20, count<=1 changes Lobi status to6 instead | Native dispatch10022B0F8. Check Lobi status/login. Initial status outside1/6 takes the19 broadcast/flag0 response path. For status1/6, isLogin true returns; otherwise a fresh status10 check is required for19 directed/flag1 response (status may change between calls). No direct status4, pose/heading or quest-member store | No case in PSP0–18 game dispatcher or producer table | Unsupported; strong candidate for rejected77-byte6402 |
+| 21 (`0x15`) | Native receiver of19, call10022B0E8: sender identity passed explicitly, so6404 directed. Sent for the recovered nonzero19 flag / eligible Lobi state / login path; also sets local Lobi status6 | Native dispatch10022B15C: `setStatus(4)` then return. No residue read and no hunter rotation/state-field update | None recovered | Unsupported; same native size but known emission is6404, not6402 |
+| 23 (`0x17`) | Native LobbyNet update100228AF8, call100228E18: explicit remote identity, so6404 directed. Per-entry timer and roster-ack-index relationship gate it; local-self branch acts locally instead | Native dispatch10022B1BC: LobbyNet+2108=1. Same failure/control marker used by error paths; not a pose update. Complete UI consequences remain unresolved | None recovered | Unsupported; cannot call it harmless, but known emission does not match6402 |
+
+This accounts for legitimate one-byte-shape native cases accepted by the recovered dispatcher.
+It is not a blanket compatibility classification of arbitrary header/body forgeries or every
+possible higher-level producer bypassing1002293A0.
+
+### Native20 purpose, calling conditions and frequency
+
+The caller is the original **Lobi integration state machine**, not hunter movement or quest
+membership maintenance. Native LobbyNet update calls100229870 at1002291D0. That helper calls
+1003DF100 (`LobiViewController getStatus`); its state1 branch at1002299C4 reads the match roster
+and either moves to status6 or broadcasts20 at100229AF8–100229B10. No subtype20-specific
+countdown or acknowledgment-backoff occurs along this branch: it can repeat on each eligible
+update while that Lobi status persists. The central sender still requires its original active
+network/status gates; this is not a promise that every update sends a socket datagram.
+
+Selector strings were checked from the existing Mach-O's selector references rather than trusting
+misleading cached objc-message comments:100699A50=`getInstance`,10069A1C8=`getStatus`,
+10069A1C0=`setStatus:`,10069A1F8=`isLogin`. Wrappers1003DF100/1003DF0BC/1003DF2C0 reach those
+methods on the `LobiViewController` instance. This establishes auxiliary Lobi status/login/peer
+negotiation. A complete product/UI protocol name for every status is not recovered and is not
+invented from the numbers.19 carries richer Lobi data; this investigation does not reverse that
+entire structure or propose forwarding it to PSP.
+
+A PSP cannot return the native19/21 Lobi negotiation through its recovered dispatcher. **Inference:**
+Lobi status1 can therefore keep generating20 throughout the mixed hall session. That predicts
+frequent77-byte6402 rejection before and during quest posting and is consistent with continued
+movement/gestures/behavior and sustained quest membership. It does not prove runtime Lobi
+status1 or identify every logged sample without payload/state evidence.
+
+For14, the captured hall reference establishes initial request/reply exchange; a later native
+retry path decrements player+1590 and resets it to300 before requesting14 from a particular peer.
+The latter is directed6404. Its initial broadcast is event-driven after slot/player setup.
+For21, emission is incoming19-driven; no separate periodic sender was found in the cached direct
+calls.23 is timer/ack-state driven with an explicit recipient; its complete timing contract is
+outside this identification. Log sampling frequency is not the native producer's scheduling rate.
+
+### Consequences for facing, behavior and departure
+
+14 can indirectly affect visible facing: it requests supported15, whose consumer directly applies
+heading/pose. A valid14 is already codec-supported. Native20/21 branches operate on Lobi status
+and richer Lobi responses, not player position, angle, motion, ready flags,6706 counts or departure
+roster indices.23 sets a shared error/control flag and might affect subsequent game flow, but it
+is neither an angle update nor a matching broadcast from the known caller. No candidate justifies
+changing heading conversion, quest timers, readiness authority or the accepted heartbeat policy.
+
+**Runtime attribution boundary:** for a valid record emitted through the traced central broadcast
+path,14 is supported and20 is the remaining unsupported one-byte broadcast candidate. This makes
+20 a substantially stronger explanation than a generic unknown X subtype. Nevertheless, sampled
+status21/length77 alone cannot rule out malformed/other construction paths or show which nested
+ID the rejected record actually contained. The missing datum is the original native record's
+LE32 nested type at **datagram offset56–59 decimal** (record+52), with its header/D/X boundaries;
+Lobi status alongside it would corroborate the repeated-send condition. One intact existing raw
+record is enough to discriminate; no new capture is requested or run here.
+
+Evidence: native producer table100229804; receiver table10022B40C (slots14/20/21/23 mapped to
+10022AF94/10022B0F8/10022B15C/10022B1BC), in existing `local/ios/MH Unite`;
+`local/stage3a/disassembly.txt`100229870–100229B14,10022B0A8–10022B164,
+100228DC8–100228E3C,100220790–10022079C and100231254–10023127C.
+PSP switch: existing MPA.3 resident cache,0889D8A8 jump table08931FBC; cached
+`local/stage4d1/psp.txt`0889B1A4 and producer case14. Source review of `lobby_codec.cpp`
+confirms14 admission and20/21/23 rejection. Existing observations remain in
+`STAGE4D1_3_PHYSICAL_ACCEPTANCE.md`. Only this documentation was updated; Stage4D.2A and
+facing-audit work remain preserved, with no production change, build, new tooling, extraction,
+debugger, experiment, IPA, commit or push.
+
+
+## 13. Stage4D.1.4 — orientation lifecycle and proposed correction
+
+**Confirmed compatibility gap: subtype9 target-pose delivery is unsupported.** This is a
+stronger orientation dependency than native Lobi20. The operator's particular facing mismatch
+is still not causally verified. No heading predicate, codec or production behavior is changed.
+
+### Local target, current heading and turn progression
+
+Native10028C0CC computes local target heading by adding the camera angle returned by10000C3C4
+to player+598, maskingFFFF. Native local-motion paths at1002A65A8/1002A65F4 store that result
+in target+420; nonlocal branches can retain the supplied target. Current rendered heading is
+player+2E4 (u32 storage, low16 used); target is+420 (u16). State transitions can also copy current
+back to target (1002A3038), or commit target to current (1002A312C). Thus current and target are
+not interchangeable even when the same uint16 wire representation can hold either.
+
+PSP current+1F4 (u32, low16) and target+320 (u16) follow the same distinction. Resident turning
+code088D6C20 onward computes `(target-current)&FFFF`, chooses sign from bit15 and masks updated
+current toFFFF. Native10028BD7C onward performs the corresponding modular subtraction/sign-bit
+choice. Both snap within the selected step or advance toward target on the short modular arc.
+This establishes **modulo65536 angle codes**, not a need to byte-swap or negate across platforms.
+An angular full-cycle interpretation is consistent with the wrap and half-range test, but exact
+cardinal world-axis directions / positive-yaw handedness are not independently established here.
+The full PSP camera-plus-input producer path has not been paired with native10028C0CC; no claim
+of complete angular-frame calibration is made.
+
+A demonstrated original behavioral difference: PSP's inspected turning path selects stepFA4
+(4004) or5B0 (1456) for a guarded category1/motion26–29 branch; native's inspected path uses71C
+(1820). Native and PSP have further state guards and local update cadence differences, so these
+are not universal degrees-per-second measurements. They can explain transient convergence-rate
+variation in principle; do not repair it by changing original game timers or turn predicates.
+
+### Pose paths and exact field ownership
+
+| Path | PSP | Native | Heading source and application |
+|---|---|---|---|
+| Event-driven target pose9 | Producer09AB08E8 / consumer09AB0A28 | Producer1002A7388 / consumer1002A847C | Serialize target+320/+420; receiver always stores target, unlike10 |
+| Periodic movement10 | 09AB0B58 /09AB0C10 | 1002A2194 /1002A8590 | Serialize current+1F4/+2E4; receiver target-angle write gated by state0/motion15–27 except17 |
+| State request14 | Existing slot/spawn/retry paths | Existing slot/spawn/retry paths | No angle; invokes15 producer |
+| State reply15 | 09AB1378 /09AB1290 | 1002A8910 /1002A8868 | Serialize target angle; receiver directly sets current and target pose/angle |
+
+Subtype9 has the same16-byte slot offsets as15: X/Z f32 LE at00/04, target-angle u16 LE at08,
+area/seat byte0A in selected states, category/motion0B/0C, real bit0 flag0D, unwritten0E–0F.
+Its0A byte is not read by the inspected9 consumers; producer does not initialize it on every
+branch. It must not be assigned identity/index semantics or used to establish orientation.
+Some nonzero-state native producer branches truncate X/Z to integer-valued floats; state0 uses
+current or target coordinates according to motion (motion15 uses target position,17 seat state).
+Those are game-owned choices; the adapter must preserve the actual transmitted values.
+
+Both9 consumers set target angle unconditionally, but copy it to current immediately only when
+existing player X and Y are both zero (PSP+200/+204, native+2F0/+2F4); that condition is **not**
+a verified “stopped moving” check. They set target X/Z, apply flag0D (PSP+10F8/native+1594 bit0),
+start10-step positional interpolation and dispatch state/motion as needed. Type10 uses20-step
+position interpolation and ignores0D. Type15 sets current/target pose and a10-update state timer.
+The distinction is real and rules out treating9 as merely another periodic10.
+
+Native9 calls at1002A677C and1002A6A90 pass null destination and forced-send argument1 after
+interaction/state-control branches, producing6402 broadcast. PSP's cached caller/body mapping
+identifies the paired09AB08E8 constructor, with the same target-angle and flag source. Other
+state/virtual callers are not fully enumerated. These paths establish an event-driven pose update;
+they do not establish that every stop/turn-in-place/gesture invokes9. Ordinary gesture/state
+synchronization observed physically remains valid, but is not evidence that all pose updates
+are delivered. Local-state changes, target turning and periodic current-angle broadcasts can
+therefore disagree at a particular frame even with matching movement coordinates.
+
+### Current MHNet audit
+
+Both the nested codec and native outbound policy admit6402/10,6402/14,6404/14 and6404/15.
+The supported15 response is **not suppressed** by current eligibility. Native translation must
+still pass source/recipient membership, outer/nested destination agreement, generation/lifetime,
+shape and finite-coordinate checks. There is no proof a particular failed-facing moment had a
+missing14 or15 response; available console logs do not expose those state values.
+
+Subtype9 is rejected in both codec directions, and native outbound eligibility also excludes it.
+It uses74 PSP /92 native bytes, not the77-byte Lobi-candidate shape. Current10 codec preserves
+00–09,0B,0C exactly and only zeroes the verified unwritten bytes; no rotation-field or motion-byte
+relocation bug was found. Treating9 as10 would lose real flag0D and still retain the wrong semantic
+heading-update behavior. Treating its16-byte size as proof of full equivalence is also insufficient;
+the paired original producers and consumers supply the actual structural/behavioral evidence.
+
+### Smallest evidence-supported proposal, before implementation
+
+Extend the existing D/X schema and copy rules for **verified broadcast6402 subtype9**, reusing
+I/D conversion and finite X/Z checks. Preserve target-angle00–09, category/motion0B/0C and the
+real flag0D; canonicalize unread residue0A and0E–0F, unless a demonstrated additional consumer
+requires0A. Enable the matching exact variant in native outbound eligibility. Retain all identity,
+routing, transactional, length, generation and lifetime checks; no new serializer or heading
+scale conversion is needed. Add producer-shaped two-direction fixtures and policy/transport
+coverage in the existing infrastructure when implementation is authorized.
+
+This restores an established omitted target-pose path; it is **not a verified cure for the specific
+physical symptom**. Do not modify type10's original heading predicate, inject repeated14 requests,
+change turn rates, enable Lobi traffic or claim all stop/gesture cases are covered. A physical
+orientation acceptance result is still absent. Exact cross-platform camera/world handedness,
+full turn-in-place/stop caller closure and live current-versus-target values at the mismatch
+remain unresolved; no additional experiment is initiated here.
+
+Evidence: native cached disassembly10028C0CC,10028BD10–10028BE88,1002A3038/1002A312C,
+1002A7388–1002A74A0,1002A847C–1002A858C and the two callsites above; PSP existing ModKit
+reads of mapped `local/mpa3/overlays/slot1_052BA1E8.bin`09AB08E8–09AB0B58 and resident
+ELF088D6BD0–088D6CC0. Cached MPA.3 function mappings supply their bounds. Earlier10/15
+exports and codec source references remain in section11. Existing documentation changes for
+Stage4D.2A, facing and Lobi identification are preserved. Only documentation changed; no new
+tooling, debugger, acquisition, physical experiment, extraction, build, IPA, commit or push.
+
+
+## 14. Stage4D.1.4 implementation — offline PASS, physical review completed
+
+The proposal in section13 is implemented for **broadcast6402/subtype9 only**. Existing D/X
+conversion now accepts its16-byte pose slot in both directions, checks finite X/Z, preserves
+payload00–09 (position/target heading),0B/0C (state/motion), and the real flag0D. Unread0A and
+unwritten0E–0F are zeroed. Native outbound policy admits exactly this existing58-byte native
+body variant. No new serializer or opaque forwarding is introduced;6404/9 and Lobi20 remain
+unsupported. Existing10 and14/15 behavior is unchanged.
+
+Identity/recipient validation, schema bounds, atomic mixed-record handling, generation/lifetime
+and final send permits remain unchanged. No original turning, predicate, interpolation or
+watchdog changes; configuration remains compatible. Packaged runtime is
+`4D.1.4-hunter-target-pose-1`. This restores the established
+missing target-pose path, without claiming the physical facing symptom is resolved.
+
+New fixtures verify both directions, flags0/1, nontrivial target headingAB34, state6/motion15,
+residue canonicalization, NaN rejection on both axes, malformed lengths, nested/outer identity
+mismatch, wrong destination/carrier and unsupported20. Send tests verify exact PSP bytes and
+flag retention at the mocked socket, broadcast fan-out, every truncation, unsupported mixed
+batches and send revocation after UDP closure. Existing movement/response tests remain active.
+
+Verification:19/19 relevant codec/registry/transport/presence/adapter/integration suites PASS;
+4/4 hall-codec/send/owner/bridge suites ASan+UBSan PASS; `git diff --check` PASS.
+Evidence and exact source hashes: `local/stage4d1/target-pose/verification.json` and neighboring
+build/test logs. No historical research or physical tests were rerun. No debugger, new tooling,
+physical experiment, IPA, commit or push. Report these changes/results before packaging.
+
+
+## 15. Stage4D.1.4 limited physical acceptance and deferred visual limitation
+
+Operator observation: facing is consistent during sufficiently large movements. Small movements
+combined with large heading changes can leave remote orientation inconsistent. This remaining
+issue is **low-priority, visual and deferred**. Retain the verified subtype9 compatibility
+correction; do not investigate or modify movement thresholds, interpolation, original heading
+predicates or turning rates further. This is limited physical acceptance, not complete orientation
+accuracy or proof that subtype9 cured every case. Development focus returns to **Stage4D.2 quest
+readiness and departure**, using the established section10 dependency order.
+
+Reviewed existing console `local/stage4d1/ppsspp-mhnet-target-pose-20261204-203433.txt`:
+1986 iPad receives on10000, comprising960×186 bytes,595×74,417×24,5×218,4×206,2×119,
+and one each59/216/35. First/last receives35:16.483→41:55.783 span399.300s (6m39s).
+The595 74-byte records are compatible with several supported pose types; their size does not
+prove subtype9 identity or its count. No per-packet payload decoding is claimed.
+
+At41:55.846 PSP `sceNetAdhocctlDisconnect` returns00000000 with successful disconnect callback;
+server records PSP group leave, then native group leave42:55.488. Server shutdown43:45.931 and
+`Leaving main` close the console normally. No networking error indicator was found in this
+console review. A startup missing `/font/zh_gb.pgf` warning is unrelated to subtype9 evidence.
+Matched native evidence is now available: `/Users/kolynlin/Downloads/mhnet-native-20261205T013444Z-37908.log`,
+runtime `4D.1.4-hunter-target-pose-1`. Final accounting reconciles15087 dequeued =1986 translated
++12686 rejected +415 stale-peer discards;15088 accepted queue entries =15087 popped +1 flushed.
+All1986 translations were submitted, with zero eligibility/routing/expiry suppression;
+1986 socket attempts succeeded, zero socket failures, and1986 PSP receives match in aggregate.
+This establishes aggregate delivery, not individual subtype9 transmissions. Sampled6402 records
+and74-byte PSP lengths do not distinguish9/10/15; subtype9-specific activity remains unverified.
+Incoming2002 bridge results =1992 deliveries +10 bridge rejections; their individual causes are
+not exposed here. Presence ends at193 refreshes,19 retentions, zero expirations. Stale-peer
+counts begin after the peer roster drops to1 at1999336566.979, consistent with PSP's voluntary
+exit approximately59s before native matchEnd; they are not evidence of active-session expiry.
+Final owner cleanup is graceful=1, forced=0, uncertain=0, outstanding=0; queues drain to0.
+Frequent77-byte6402/status21 rejections persist; stable membership and this review do not
+establish their necessity. Both optional diagnostic writers report write failure (fidelity line75,
+hunter line2918), so binary/JSONL evidence cannot establish packet-specific pose activity.
+The text logs do not expose the filesystem failure cause; no new diagnostic tooling is warranted.
+
+Disposition: **limited physical acceptance; remaining visual discrepancy deferred; no networking
+regression identified in the matched logs**. Retain the structurally verified subtype9 correction.
+Existing offline19-suite and4-suite sanitizer PASS results remain unchanged. Development returns
+to Stage4D.2. No new experiment, tooling, tests, build, IPA, production change, commit or push.
+
+### Departure observation — Stage4D.2 remains OPEN
+
+The operator reports a PSP quest departure attempt displaying **“A communications error has
+occurred”** in this session. This is a game/UI observation, not an error string independently
+recovered from the console, and its exact timestamp/packet cause is unestablished. Aggregate
+successful socket sends and later graceful disconnect do not establish departure success or
+exclude a game-level transition failure. Readiness, departure, loading and gameplay remain
+unaccepted. Track this separately in Stage4D.2; no causal attribution to subtype9, Lobi traffic,
+PDP or PTP is justified by this review. See `STAGE4D1_4_PHYSICAL_ACCEPTANCE.md`.

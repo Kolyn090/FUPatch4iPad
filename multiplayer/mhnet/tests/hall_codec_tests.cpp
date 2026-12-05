@@ -349,6 +349,31 @@ void movement_messages() {
     auto length = x_record(true, 0x6402, 10, 0, payload(clean)); put16(length, 40, 27);
     fails(f, f.context(P2N), length, Status::malformed_record);
 }
+void target_pose_messages() {
+    Fixture f;
+    for (const auto flag : {0, 1}) {
+        Move pose; pose.area = 0x7f; pose.flag = static_cast<std::uint8_t>(flag);
+        pose.state = 6; pose.motion = 15; pose.tail = {0x55, 0x66};
+        pose.position_heading[8] = 0x34; pose.position_heading[9] = 0xab;
+        Move expected = pose; expected.area = 0; expected.tail = {};
+        for (const auto d : {P2N, N2P}) {
+            const auto input = x_record(psp(d), 0x6402, 9, 0, payload(pose));
+            ok(f, d, input, x_record(!psp(d), 0x6402, 9, 0, payload(expected)));
+            fails(f, f.context(d), x_record(psp(d), 0x6404, 9, 3, payload(pose)), Status::unsupported_schema);
+            fails(f, f.context(d), x_record(psp(d), 0x6402, 9, 3, payload(pose)), Status::malformed_record);
+            for (const auto offset : {0U, 4U}) {
+                Move bad = pose;
+                const LobbyBytes nan{0, 0, 0xc0, 0x7f};
+                std::copy(nan.begin(), nan.end(), bad.position_heading.begin() + offset);
+                fails(f, f.context(d), x_record(psp(d), 0x6402, 9, 0, payload(bad)), Status::malformed_record);
+            }
+            fails(f, f.context(d), x_record(psp(d), 0x6402, 9, 0, LobbyBytes(15)), Status::malformed_record);
+            fails(f, f.context(d), x_record(psp(d), 0x6402, 20, 0, LobbyBytes{0}), Status::unsupported_schema);
+            auto mismatch = input; mismatch[psp(d) ? 46 : 56] ^= 1;
+            fails(f, f.context(d), mismatch, Status::malformed_record);
+        }
+    }
+}
 void directed_state_request() {
     Fixture f;
     for(auto d:{P2N,N2P}) {
@@ -529,6 +554,7 @@ void quest_workflow() {
     }
 }
 void suite() {
+    target_pose_messages();
     quest_maintenance();
     quest_workflow();
     directed_state_request();

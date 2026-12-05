@@ -132,7 +132,8 @@ bool outbound_lobby_eligible(const std::uint8_t* data, std::size_t size) noexcep
             const unsigned type = h[52];
             eligible = h[53] == 0 && h[54] == 0 && h[55] == 0 &&
                 ((body == 43 && type == 14) ||
-                 (body == 58 && type == (key == 0x6402 ? 10U : 15U)));
+                 (body == 58 && (type == (key == 0x6402 ? 10U : 15U) ||
+                                (key == 0x6402 && type == 9))));
         }
         eligible = eligible || quest_lobby_record_eligible({h, 30 + body});
         if (!eligible) return false;

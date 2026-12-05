@@ -114,6 +114,32 @@ void quest_maintenance() {
         CHECK(r.bridge->finish_native_send(permit, false) == Status::refused && r.calls.sent.empty());
     }
 }
+void target_pose() {
+    auto native = message(false, 0x6402, 9, kBroadcastMac);
+    auto expected = message(true, 0x6402, 9, kBroadcastMac);
+    native[84] = expected[66] = 0x34; native[85] = expected[67] = 0xab;
+    native[86] = 0x7f; // Producer-owned area/residue, unread by9 consumers.
+    native[87] = expected[69] = 6; native[88] = expected[70] = 15;
+    native[89] = expected[71] = 1; // Real flag must reach the PSP.
+    native[90] = 0x55; native[91] = 0x66;
+    CHECK(outbound_lobby_eligible(native.data(), native.size()));
+    Rig r; r.submit(native); r.send(); r.send();
+    CHECK(r.calls.sent.size() == 2 && r.calls.sent[0] == expected && r.calls.sent[1] == expected);
+    for (const auto& bad : {message(false, 0x6404, 9, a.mac),
+                            message(false, 0x6402, 9, kBroadcastMac, 1),
+                            message(false, 0x6402, 20, kBroadcastMac, 1),
+                            message(false, 0x6402, 8, kBroadcastMac)})
+        CHECK(!outbound_lobby_eligible(bad.data(), bad.size()));
+    for (std::size_t n = 0; n < native.size(); ++n)
+        CHECK(!outbound_lobby_eligible(native.data(), n));
+    auto batch = native; auto bad = message(false, 0x6402, 20, kBroadcastMac, 1);
+    batch.insert(batch.end(), bad.begin() + 4, bad.end());
+    CHECK(!outbound_lobby_eligible(batch.data(), batch.size()));
+    Rig retired; retired.submit(native); SendPermit permit;
+    CHECK(retired.bridge->prepare_native_send(permit) == Status::ok);
+    retired.adapter.udp_close(); CHECK(!retired.adapter.commit_send(permit));
+    CHECK(retired.bridge->finish_native_send(permit, false) == Status::refused && retired.calls.sent.empty());
+}
 void atomic_admission_and_fifo() {
     Rig r; auto bytes=poll(); auto e=r.entry(bytes); bytes[0]=99;
     CHECK(e.bytes[0]==0 && e.stamp.count==2 && e.stamp.peers[0].mac==a.mac && e.stamp.peers[1].mac==b.mac);
@@ -326,6 +352,6 @@ void quest_permits() {
     { Rig r; const auto request = quest_join_request(false, a.mac); r.submit(request, a.mac); r.send();
       CHECK(r.calls.sent.size() == 1 && r.calls.sent[0] == quest_join_request(true, a.mac)); }
 }
-void suite() { quest_maintenance(); quest_permits(); eligibility(); atomic_admission_and_fifo(); revocation_and_consume_once(); gates_errors_and_reuse(); routing_and_bookkeeping(); admission_clock_expiry(); send_fidelity(); initialization_exchange(); }
+void suite() { target_pose(); quest_maintenance(); quest_permits(); eligibility(); atomic_admission_and_fifo(); revocation_and_consume_once(); gates_errors_and_reuse(); routing_and_bookkeeping(); admission_clock_expiry(); send_fidelity(); initialization_exchange(); }
 }
 int main() { return test::run("native_send",suite); }
