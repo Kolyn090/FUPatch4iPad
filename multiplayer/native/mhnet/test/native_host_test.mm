@@ -824,14 +824,14 @@ static NSData* envelope(const std::vector<std::uint8_t>& payload, std::uint8_t t
 static std::string broadcast_alias() {
     NativePeerAlias a{}; CHECK(encode_broadcast(kBroadcastMac, a) == Status::ok); return std::string(a.begin(), a.end());
 }
-static void reset_lobby(FakePro& pro, const std::string& config, const std::string& capture_dir = {}, std::uint64_t limit = 0,
+static void reset_lobby(FakePro& pro, const std::string& config, const std::string& capture_dir = {},
                         std::function<void()> tap_hook = nullptr,
                         LobbyUdpMode lobby_mode = LobbyUdpMode::disabled,
                         PdpSocketSyscalls* udp_calls = nullptr) {
     MHNetNativeTestEnvironment e;
     e.config_path = config; e.calls = &pro; e.interfaces = &g_ifs;
     e.thread.busy_interval_ms = 1; e.thread.idle_interval_ms = 5;
-    e.capture_directory = capture_dir; e.capture_limit_bytes = limit; e.lobby_tap_hook = std::move(tap_hook);
+    e.capture_directory = capture_dir; e.lobby_tap_hook = std::move(tap_hook);
     e.lobby_mode = lobby_mode; e.udp_calls = udp_calls;
     CHECK(mhnet_native_test_reset_runtime(e));
     clear_calls();
@@ -863,7 +863,7 @@ static void test_receive_fidelity(GameCenterSupport* g) {
         if(scenario==3) e.fidelity_write=[&](int fd,const void* b,std::size_t n)->ssize_t {
             if(writes++==0) return ::write(fd,b,std::min<std::size_t>(n,8)); errno=EIO; return -1;
         };
-        if(scenario==4) { // Retention refusal, no deletion or overwrite.
+        if(scenario==4) { // Existing files never limit, delete or overwrite a new record (standing requirement).
             CHECK(::mkdir((base+"Fidelity").c_str(),0700)==0);
             for(int i=0;i<8;++i) { FILE* f=std::fopen((base+"Fidelity/mhnet-rxfidelity-old"+std::to_string(i)).c_str(),"wb"); CHECK(f); if(f) std::fclose(f); }
         }
@@ -892,9 +892,9 @@ static void test_receive_fidelity(GameCenterSupport* g) {
                 CHECK(owner->stop()==Status::ok); writer_release.store(true);
             }
             CHECK(wait_for([&]{ const auto state=fidelity->state.load(); return state==FidelityState::written || state==FidelityState::write_failed; }));
-            const bool failure=scenario==3 || scenario==4;
+            const bool failure=scenario==3;
             CHECK(fidelity->state.load()==(failure?FidelityState::write_failed:FidelityState::written));
-            if(scenario==4) CHECK(files_in(base+"Fidelity")==8);
+            if(scenario==4) CHECK(files_in(base+"Fidelity")==9);   // All 8 earlier files kept, new record added.
             else {
                 const auto directory=base+"Fidelity"; DIR* d=::opendir(directory.c_str()); CHECK(d); std::string path;
                 if(d) { while(auto* entry=::readdir(d)) if(std::strncmp(entry->d_name,"mhnet-rxfidelity-",17)==0) path=directory+"/"+entry->d_name; ::closedir(d); }
@@ -921,7 +921,7 @@ static void test_lobby_receive(GameCenterSupport* g) {
     FakePro pro; pro.members = {remote()};
     FakeUdp udp;
     reset_lobby(pro, write_config("lobby-receive.json", config_with("\"lobby_udp\": \"receive_only\"").c_str()),
-                {}, 0, nullptr, LobbyUdpMode::receive_only, &udp);
+                {}, nullptr, LobbyUdpMode::receive_only, &udp);
     g_return_int = 99;
     [g authenticatePlayer];
     enter(g);
@@ -1029,7 +1029,7 @@ static void test_lobby_receive_bind_failure(GameCenterSupport* g) {
     FakePro pro; pro.members = {remote()};
     FakeUdp udp; udp.bind_error_after = 1;
     reset_lobby(pro, write_config("lobby-receive-bind.json", config_with("\"lobby_udp\": \"receive_only\"").c_str()),
-                {}, 0, nullptr, LobbyUdpMode::receive_only, &udp);
+                {}, nullptr, LobbyUdpMode::receive_only, &udp);
     [g authenticatePlayer];
     enter(g);
     CHECK(wait_for([&] { return mhnet_native_test_owner() &&
@@ -1044,7 +1044,7 @@ static void test_lobby_receive_transport_failure(GameCenterSupport* g) {
         for (bool uncertain : {false, true}) {
             FakePro pro; pro.members = {remote()}; FakeUdp udp;
             reset_lobby(pro, write_config("lobby-transport-failure.json", config_with("\"lobby_udp\": \"receive_only\"").c_str()),
-                        {}, 0, nullptr, LobbyUdpMode::receive_only, &udp);
+                        {}, nullptr, LobbyUdpMode::receive_only, &udp);
             [g authenticatePlayer]; enter(g); CHECK(poll_first(g, kFlagSuccess) == kFlagSuccess);
             OwnerThread* o = mhnet_native_test_owner(); Adapter* a = mhnet_native_test_adapter(); CHECK(o && a);
             CHECK([g UdpOpen] == 1);
@@ -1119,7 +1119,7 @@ static void test_barrier_close_diagnostic(GameCenterSupport* g) {
     CHECK(mhnet_native_test_open_log(directory.c_str()));
     FakePro pro; pro.members = {remote()}; FakeUdp udp;
     reset_lobby(pro, write_config("ledger-diagnostic.json", config_with("\"lobby_udp\": \"receive_only\"").c_str()),
-                {}, 0, nullptr, LobbyUdpMode::receive_only, &udp);
+                {}, nullptr, LobbyUdpMode::receive_only, &udp);
     [g authenticatePlayer]; enter(g); CHECK(poll_first(g, kFlagSuccess) == kFlagSuccess);
     auto* o = mhnet_native_test_owner(); auto* a = mhnet_native_test_adapter();
     CHECK([g UdpOpen] == 1);
@@ -1188,7 +1188,7 @@ static void test_send_fidelity(GameCenterSupport* g) {
     for(const char* mode:{"disabled","dry_run","receive_only"}) {
         FakePro pro; FakeUdp udp;
         reset_lobby(pro,write_config((std::string("send-inactive-")+mode+".json").c_str(),
-            config_with((std::string("\"lobby_udp\": \"")+mode+"\", \"lobby_send_fidelity\": true").c_str()).c_str()),{},0,nullptr,LobbyUdpMode::disabled,&udp);
+            config_with((std::string("\"lobby_udp\": \"")+mode+"\", \"lobby_send_fidelity\": true").c_str()).c_str()),{},nullptr,LobbyUdpMode::disabled,&udp);
         [g authenticatePlayer]; CHECK(!mhnet_native_test_send_fidelity()); mhnet_native_shutdown();
     }
     for(int scenario=0;scenario<4;++scenario) {
@@ -1210,7 +1210,8 @@ static void test_send_fidelity(GameCenterSupport* g) {
         CHECK(wait_for([&] { std::lock_guard<std::mutex> lock(udp.m); return udp.sent.size()==1; }));
         if(fidelity) {
             CHECK(wait_for([&] { (void)[g update]; return fidelity->state.load()==FidelityState::written || fidelity->state.load()==FidelityState::write_failed; }));
-            CHECK(fidelity->state.load()==(scenario>=2 ? FidelityState::write_failed : FidelityState::written));
+            CHECK(fidelity->state.load()==(scenario==2 ? FidelityState::write_failed : FidelityState::written));
+            if(scenario==3) CHECK(files_in(base+"SendFidelity")==9);   // No file-count limit; earlier files kept.
             CHECK(compare_send_fidelity(fidelity->record));
             if(scenario==1) {
                 const auto directory=base+"SendFidelity"; DIR* d=::opendir(directory.c_str()); CHECK(d); std::string path;
@@ -1229,7 +1230,7 @@ static void test_send_fidelity(GameCenterSupport* g) {
 static void test_lobby_bidirectional(GameCenterSupport* g) {
     FakePro pro; pro.members={remote()}; FakeUdp udp;
     reset_lobby(pro,write_config("bidirectional.json",config_with("\"lobby_udp\": \"bidirectional\"").c_str()),
-                {},0,nullptr,LobbyUdpMode::bidirectional,&udp);
+                {},nullptr,LobbyUdpMode::bidirectional,&udp);
     [g authenticatePlayer];
     auto view=mhnet_native_test_lobby(); CHECK(view.effective_mode==LobbyUdpMode::bidirectional && view.outbound && view.inbound);
     const auto packet=lobby_record(0x6003,2,broadcast_alias().c_str());
@@ -1388,7 +1389,7 @@ static void test_quest_workflow(GameCenterSupport* g) {
     for (bool writer_failure : {false,true}) {
         FakePro pro; pro.members={remote()}; FakeUdp udp;
         reset_lobby(pro,write_config("quest.json",config_with("\"lobby_udp\": \"bidirectional\"").c_str()),
-                    {},0,nullptr,LobbyUdpMode::bidirectional,&udp);
+                    {},nullptr,LobbyUdpMode::bidirectional,&udp);
         [g authenticatePlayer]; enter(g); CHECK(poll_first(g,kFlagSuccess)==kFlagSuccess); CHECK([g UdpOpen]==1);
         auto* adapter=mhnet_native_test_adapter(); auto* owner=mhnet_native_test_owner();
         CHECK(wait_for([&] { ReceiveContext c; return adapter->receive_request(c)&&adapter->receive_ready(c); }));
@@ -1513,7 +1514,7 @@ static void test_lobby_dry_run(GameCenterSupport* g, const std::string& log_path
     FakePro pro; pro.members = {remote()};
     const std::string cap = g_dir + "/cap-default"; mkdir(cap.c_str(), 0700);
     std::mutex gate_m; std::condition_variable gate_cv; bool gate_closed = false; std::atomic<int> tapped{0};
-    reset_lobby(pro, write_config("lobby-dry.json", config_with("\"lobby_udp\": \"dry_run\"").c_str()), cap, 0, [&] {
+    reset_lobby(pro, write_config("lobby-dry.json", config_with("\"lobby_udp\": \"dry_run\"").c_str()), cap, [&] {
         ++tapped;
         std::unique_lock<std::mutex> l(gate_m); gate_cv.wait(l, [&] { return !gate_closed; });
     });
@@ -1605,11 +1606,11 @@ static void test_lobby_dry_run(GameCenterSupport* g, const std::string& log_path
 static void test_lobby_capture(GameCenterSupport* g) {
     const std::string ball = broadcast_alias();
     const auto all = lobby_record(0x6003, 2, ball.c_str());
-    // Opt-in: bounded per launch. Header 16 + one record (40 + 34 native + 24 PSP = 98) = 114 bytes.
+    // Opt-in, no size cap. Header 16 + one record (40 + 34 native + 24 PSP = 98) = 114 bytes.
     {
         FakePro pro; pro.members = {remote()};
         const std::string cap = g_dir + "/cap-on";
-        reset_lobby(pro, write_config("lobby-cap.json", config_with("\"lobby_udp\": \"dry_run\", \"lobby_capture\": true").c_str()), cap, 250);
+        reset_lobby(pro, write_config("lobby-cap.json", config_with("\"lobby_udp\": \"dry_run\", \"lobby_capture\": true").c_str()), cap);
         [g authenticatePlayer];
         enter(g); CHECK(poll_first(g, kFlagSuccess) == kFlagSuccess);
         OwnerThread* o = mhnet_native_test_owner();
@@ -1620,13 +1621,13 @@ static void test_lobby_capture(GameCenterSupport* g) {
         }
         CHECK(wait_for([&] { return o->stats().lobby_dequeued == 4; }));
         const auto v = mhnet_native_test_lobby();
-        CHECK(v.capture_records == 2 && v.capture_dropped == 2 && v.capture_bytes == 16 + 2 * 98 && v.capture_bytes <= 250);
+        CHECK(v.capture_records == 4 && v.capture_dropped == 0 && v.capture_bytes == 16 + 4 * 98);
         const std::string path = only_capture(cap);
         CHECK(!path.empty());
-        struct stat st{}; CHECK(stat(path.c_str(), &st) == 0 && (st.st_mode & 0777) == 0600 && st.st_size == 16 + 2 * 98);
+        struct stat st{}; CHECK(stat(path.c_str(), &st) == 0 && (st.st_mode & 0777) == 0600 && st.st_size == 16 + 4 * 98);
         struct stat ds{}; CHECK(stat(cap.c_str(), &ds) == 0 && (ds.st_mode & 0777) == 0700);
         const std::string bytes = read_file(path);
-        CHECK(bytes.size() == 212 && bytes.compare(0, 8, "MHNLCAP1") == 0);
+        CHECK(bytes.size() == 16 + 4 * 98 && bytes.compare(0, 8, "MHNLCAP1") == 0);
         CHECK(static_cast<unsigned char>(bytes[16]) == 98 && static_cast<unsigned char>(bytes[16 + 30]) == 1);   // Size, kind (outbound).
         CHECK(bytes.compare(16 + 40, 34, std::string(all.begin(), all.end())) == 0);                         // Native copy intact.
         CHECK(static_cast<unsigned char>(bytes[16 + 40 + 34]) == 0x11 && static_cast<unsigned char>(bytes[16 + 40 + 34 + 4]) == 2);  // PSP record.
@@ -1635,7 +1636,7 @@ static void test_lobby_capture(GameCenterSupport* g) {
         [g matchEnd];
         mhnet_native_shutdown();
     }
-    // File-count bound: with 8 capture files present, no new file is created (counted, never fatal).
+    // No file-count limit: with 8 capture files present, a new file is still created and the old ones are kept.
     {
         FakePro pro; pro.members = {remote()};
         const std::string cap = g_dir + "/cap-full"; mkdir(cap.c_str(), 0700);
@@ -1646,7 +1647,7 @@ static void test_lobby_capture(GameCenterSupport* g) {
         OwnerThread* o = mhnet_native_test_owner();
         CHECK([g sendUDPALL:envelope(all)] == 0 && [g sendUDPALL:envelope(all)] == 0);
         CHECK(wait_for([&] { return o->stats().lobby_dequeued == 2; }));
-        CHECK(files_in(cap) == 8 && mhnet_native_test_lobby().capture_records == 0 && o->stats().lobby_translated == 2);
+        CHECK(files_in(cap) == 9 && mhnet_native_test_lobby().capture_records == 2 && o->stats().lobby_translated == 2);
         cancel_wrapper(g, false);
         CHECK(wait_for([&] { return pro.live() == 0; }));
         [g matchEnd];
@@ -1654,11 +1655,10 @@ static void test_lobby_capture(GameCenterSupport* g) {
     }
 }
 
-// Stage 4C.3B.1 (review L5): the actual default 4 MiB capture limit, exercised with large
-// multi-record datagrams. Record = 40 + native (4 + 240*30 = 7204) + psp (4 + 240*20 = 4804)
-// = 12048 bytes; header 16; capacity 4194304 - 16 = 4194288 -> 348 complete records
-// (349*12048 = 4204752 > 4194288). 360 accepted datagrams: 348 captured, 12 dropped at the limit.
-static void test_lobby_capture_default_limit(GameCenterSupport* g) {
+// Capture has no size cap (standing requirement, AGENTS.md): 360 large multi-record datagrams,
+// record = 40 + native (4 + 240*30 = 7204) + psp (4 + 240*20 = 4804) = 12048 bytes, total past
+// the former 4 MiB limit. Every record is captured, none dropped.
+static void test_lobby_capture_unbounded(GameCenterSupport* g) {
     FakePro pro; pro.members = {remote()};
     const std::string cap = g_dir + "/cap-limit";
     reset_lobby(pro, write_config("lobby-limit.json", config_with("\"lobby_udp\": \"dry_run\", \"lobby_capture\": true").c_str()), cap);
@@ -1674,12 +1674,12 @@ static void test_lobby_capture_default_limit(GameCenterSupport* g) {
     CHECK(wait_for([&] { return o->stats().lobby_dequeued == 360; }));
     const auto v = mhnet_native_test_lobby();
     const unsigned long long record_bytes = 40 + big.size() + (4 + 240 * 20);
-    CHECK(v.capture_records == 348 && v.capture_dropped == 12);
-    CHECK(v.capture_bytes == 16 + 348 * record_bytes && v.capture_bytes <= (4ull << 20));
+    CHECK(v.capture_records == 360 && v.capture_dropped == 0);
+    CHECK(v.capture_bytes == 16 + 360 * record_bytes);
     const std::string path = only_capture(cap);
     struct stat st{}; CHECK(!path.empty() && stat(path.c_str(), &st) == 0);
-    CHECK(st.st_size == static_cast<off_t>(16 + 348 * record_bytes) && (st.st_mode & 0777) == 0600);
-    CHECK(o->stats().lobby_translated == 360 && o->stats().lobby_rejected == 0);   // The limit never affects translation.
+    CHECK(st.st_size == static_cast<off_t>(16 + 360 * record_bytes) && (st.st_mode & 0777) == 0600);
+    CHECK(o->stats().lobby_translated == 360 && o->stats().lobby_rejected == 0);   // Capture never affects translation.
     cancel_wrapper(g, false);
     CHECK(wait_for([&] { return pro.live() == 0 && mhnet_native_test_adapter()->outstanding() == 0; }));
     [g matchEnd];
@@ -1980,7 +1980,7 @@ int main(int argc, char** argv) {
         test_questnet_transport(g);
         test_lobby_dry_run(g, mhnet_probe::log_path());
         test_lobby_capture(g);
-        test_lobby_capture_default_limit(g);
+        test_lobby_capture_unbounded(g);
         test_lobby_capture_failures(g);
         test_lobby_concurrency(g);
         test_lobby_shutdown_race(g);

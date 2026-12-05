@@ -79,20 +79,10 @@ bool write_all(const char* data, std::size_t size) {
     return true;
 }
 
-// Appends one formatted line unless it would exceed the file cap. Writer-thread only.
+// Appends one formatted line. Writer-thread only. Standing requirement (PROJECT_HANDOFF.md,
+// AGENTS.md): no file-size cap, file-count limit or retention restriction on diagnostics.
 void emit_line(const char* line, std::size_t size) {
     if (g_fd < 0) return;
-    if (g_file_limit.load()) {
-        g_dropped_file.fetch_add(1);
-        return;
-    }
-    static const char kNotice[] = "LOG LIMIT REACHED: further records dropped and counted\n";
-    if (g_bytes.load() + size + sizeof(kNotice) > g_config.max_file_bytes) {
-        g_file_limit.store(true);
-        if (write_all(kNotice, sizeof(kNotice) - 1)) g_bytes.fetch_add(sizeof(kNotice) - 1);
-        g_dropped_file.fetch_add(1);
-        return;
-    }
     if (write_all(line, size)) {
         g_bytes.fetch_add(size);
         g_written.fetch_add(1);

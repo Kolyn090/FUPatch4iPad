@@ -116,13 +116,13 @@ int main() {
         flush();
     }
     s = stats();
-    CHECK(s.file_limit_reached);
-    CHECK(s.dropped_file_limit > 0);
+    CHECK(!s.file_limit_reached);            // Standing requirement: no log size cap.
+    CHECK(s.dropped_file_limit == 0);
     struct stat st{};
     CHECK(::stat(path.c_str(), &st) == 0);
-    CHECK(static_cast<std::size_t>(st.st_size) <= cfg.max_file_bytes);
+    CHECK(static_cast<std::size_t>(st.st_size) > cfg.max_file_bytes);   // Written past the old cap.
     text = read_file(path.c_str());
-    CHECK(text.find("LOG LIMIT REACHED") != std::string::npos);
+    CHECK(text.find("LOG LIMIT REACHED") == std::string::npos);
 
     // Every line carries a monotonic timestamp and a thread id.
     CHECK(text.find(" tid=") != std::string::npos);

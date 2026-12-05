@@ -52,12 +52,8 @@ private:
  dispatch_queue_t queue;
  bool write() noexcept {
     if(directory.empty()||(::mkdir(directory.c_str(),0700)!=0&&errno!=EEXIST))return false;
-    unsigned files=0,scanned=0;DIR* d=::opendir(directory.c_str());if(!d)return false;
-    while(dirent* e=::readdir(d)){
-        if(++scanned>256){::closedir(d);return false;}
-        if(std::strncmp(e->d_name,"mhnet-hunter-",13)==0&&++files>=8)break;
-    }
-    ::closedir(d);if(files>=8)return false;
+    // Standing requirement: no file-count limit, rotation or archival; existing evidence stays where
+    // it is and exclusive create (O_EXCL) never overwrites it.
     char stamp[32],path[1024];std::time_t t=std::time(nullptr);std::tm tm{};
     if(!gmtime_r(&t,&tm)||!std::strftime(stamp,sizeof stamp,"%Y%m%dT%H%M%SZ",&tm))return false;
     int n=std::snprintf(path,sizeof path,"%s/mhnet-hunter-%s-%d.jsonl",directory.c_str(),stamp,getpid());

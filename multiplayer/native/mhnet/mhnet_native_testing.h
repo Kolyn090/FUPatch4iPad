@@ -29,7 +29,6 @@ struct MHNetNativeTestEnvironment {
     std::function<ssize_t(int, const void*, std::size_t)> fidelity_write;
     std::function<void()> fidelity_before_write;
     std::string capture_directory;                 // Stage 4C.3B raw capture directory ("" = none).
-    std::uint64_t capture_limit_bytes{};           // 0: default (4 MiB).
     std::function<void()> lobby_tap_hook;          // Runs on the owner thread before each lobby tap record.
     // Stage 4C.3C: the EFFECTIVE lobby mode for the reset runtime (the configuration file still
     // decides in production) and the UDP syscall seam (nullptr: POSIX).

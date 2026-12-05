@@ -98,7 +98,7 @@ public:
 // ------------------------------------------------------------------------------- lobby (4C.3B)
 // Opt-in raw capture of outbound native lobby datagrams (dry run). Payloads contain the hunter's
 // name, persistent save ID and other character data: local only (app Documents/MHNetCapture),
-// never logged, bounded per launch, exclusive create, at most kMaxCaptureFiles files. Written only
+// never logged, exclusive create, no file-count or size limit (standing requirement). Written only
 // on the owner thread (from the lobby tap).
 #ifdef MHNET_NATIVE_TESTING
 // Stage 4C.3B.1 (review L2/L5) host-test fault injection for capture storage. Empty functions
@@ -113,10 +113,8 @@ CaptureInject g_capture_inject;
 #endif
 class LobbyCapture {
 public:
-    static constexpr unsigned kMaxCaptureFiles = 8;
     bool enabled{};
     std::string directory;
-    std::uint64_t limit_bytes{4u << 20};
     std::uint64_t written{}, records{}, dropped{};
     bool failed{}, limit_logged{};
     ~LobbyCapture() { if (fd_ >= 0) ::close(fd_); }
@@ -129,11 +127,6 @@ public:
         // write failure the file is cut back to the last complete record, but if that truncation
         // itself fails (logged), the file can end with an incomplete final record.
         const std::uint64_t size = 40 + t.native_size + t.psp_size;
-        if (written + size > limit_bytes) {
-            ++dropped;
-            if (!limit_logged) { limit_logged = true; const Field f[] = {{"bytes", static_cast<long long>(written)}}; mhnet_probe::post("lobby.capture_limit", f, 1); }
-            return;
-        }
         std::uint8_t h[40] = {};
         put(h, 0, static_cast<std::uint32_t>(size)); put64(h, 4, now_ms); put64(h, 12, t.generation); put64(h, 20, t.sequence);
         h[28] = static_cast<std::uint8_t>(t.key & 0xFF); h[29] = static_cast<std::uint8_t>(t.key >> 8);
@@ -175,16 +168,9 @@ private:
     }
     bool open_file() noexcept {
         if (directory.empty()) return false;
-        // Retention (4C.3B.1 L3): eight files is a refusal limit, not rotation: existing captures
-        // are never deleted or rewritten, and an existing directory's permissions are never
-        // changed (mkdir is create-only). New directories are 0700 and new files 0600.
+        // Existing captures are never deleted or rewritten and there is no file-count or size limit
+        // (standing requirement). mkdir is create-only; new directories 0700, new files 0600.
         ::mkdir(directory.c_str(), 0700);
-        unsigned existing = 0;
-        if (DIR* d = ::opendir(directory.c_str())) {
-            while (dirent* e = ::readdir(d)) if (std::strncmp(e->d_name, "mhnet-lobby-", 12) == 0) ++existing;
-            ::closedir(d);
-        } else return false;
-        if (existing >= kMaxCaptureFiles) { mhnet_probe::post("lobby.capture", "file limit reached"); return false; }
         char stamp[32]; const std::time_t now = std::time(nullptr); std::tm tm{}; gmtime_r(&now, &tm);
         std::strftime(stamp, sizeof stamp, "%Y%m%dT%H%M%SZ", &tm);
         const std::string path = directory + "/mhnet-lobby-" + stamp + "-" + std::to_string(getpid()) + ".cap";
@@ -235,12 +221,7 @@ private:
     bool write_file() noexcept {
         // No C++ allocations on the writer or caller paths. Names and encoded bytes are bounded.
         if (directory_.empty() || (::mkdir(directory_.c_str(),0700)!=0 && errno!=EEXIST)) return false;
-        unsigned count=0, scanned=0; DIR* dir=::opendir(directory_.c_str()); if (!dir) return false;
-        while (dirent* e=::readdir(dir)) {
-            if (++scanned>256) { ::closedir(dir); return false; }
-            if (std::strncmp(e->d_name,"mhnet-rxfidelity-",17)==0 && ++count>=8) break;
-        }
-        ::closedir(dir); if (count>=8) return false;
+        // No file-count limit (standing requirement); exclusive create never overwrites.
         std::array<std::uint8_t,kFidelityFileLimit> bytes{}; std::size_t size=0;
         if (!encode_fidelity(capture.record,bytes.data(),bytes.size(),size)) return false;
         char stamp[32], path[1024]; const std::time_t now=std::time(nullptr); std::tm tm{};
@@ -300,12 +281,7 @@ private:
     bool write_file() noexcept {
         // No C++ allocations on the writer or caller paths. Names and encoded bytes are bounded.
         if (directory_.empty() || (::mkdir(directory_.c_str(),0700)!=0 && errno!=EEXIST)) return false;
-        unsigned count=0, scanned=0; DIR* dir=::opendir(directory_.c_str()); if (!dir) return false;
-        while (dirent* e=::readdir(dir)) {
-            if (++scanned>256) { ::closedir(dir); return false; }
-            if (std::strncmp(e->d_name,"mhnet-txfidelity-",17)==0 && ++count>=8) break;
-        }
-        ::closedir(dir); if (count>=8) return false;
+        // No file-count limit (standing requirement); exclusive create never overwrites.
         std::array<std::uint8_t,kFidelityFileLimit> bytes{}; std::size_t size=0;
         if (!encode_send_fidelity(capture.record,bytes.data(),bytes.size(),size)) return false;
         char stamp[32], path[1024]; const std::time_t now=std::time(nullptr); std::tm tm{};
@@ -417,7 +393,6 @@ struct Runtime {
     NativeReceiveStats lobby_rx;                  // Written by the delivery hook (game threads).
     std::atomic<unsigned long long> lobby_rx_closed_flushed{0};   // UdpClose-to-zero queue discards.
     std::string capture_directory;
-    std::uint64_t capture_limit_bytes{4u << 20};
     // Stage 4C.3B.3: startup diagnostic capability, decided once by mhnet_native_initialize.
     // It says the log FILE was opened; it does not prove later storage writes succeed (those
     // failures are already counted, non-blocking drops in the writer). Experimental modes and
@@ -506,7 +481,6 @@ ConfigStatus Bootstrap::load(NativeConfig& out) {
             runtime->lobby_tap.clock = runtime->clock;
             runtime->lobby_tap.capture.enabled = out.lobby_capture;
             runtime->lobby_tap.capture.directory = runtime->capture_directory;
-            runtime->lobby_tap.capture.limit_bytes = runtime->capture_limit_bytes;
             runtime->environment.lobby_outbound = runtime->lobby_out.get();
             runtime->environment.lobby_inbound = runtime->lobby_in.get();
             runtime->environment.lobby_tap = &runtime->lobby_tap;
@@ -1574,7 +1548,6 @@ bool mhnet_native_test_reset_runtime(const MHNetNativeTestEnvironment& e) {
     r->fidelity_output_hook = e.fidelity_output_hook;
     r->send_fidelity_test_write = e.send_fidelity_write; r->send_fidelity_before_write = e.send_fidelity_before_write;
     r->fidelity_test_write = e.fidelity_write; r->fidelity_before_write = e.fidelity_before_write;
-    if (e.capture_limit_bytes) r->capture_limit_bytes = e.capture_limit_bytes;
     // Stage 4C.3B.3: mirror the production startup decision — diagnostics availability is the
     // live logger state at (re)initialization time.
     r->diagnostics_available = mhnet_probe::is_open();

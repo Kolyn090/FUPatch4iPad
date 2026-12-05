@@ -17,7 +17,9 @@ void suite(){
  std::ifstream file(evidence);std::stringstream text;text<<file.rdbuf();CHECK(text.str().find("\"format\":\"MHNHUNT1\"")!=std::string::npos);CHECK(text.str().find("notification_sequence")!=std::string::npos);CHECK(text.str().find("name18_hex")!=std::string::npos);CHECK(text.str().find("binding_matches_store")!=std::string::npos);CHECK(text.str().find("\"complete\":true")!=std::string::npos);CHECK(fs::file_size(evidence)<2048*(mhnet::native::HunterDiagnostic::capacity+2));CHECK(text.str().find("\"records\":1024")!=std::string::npos);CHECK(text.str().find("4C.3D-notification-attribution-1")!=std::string::npos);
  struct stat st{};CHECK(stat(evidence.c_str(),&st)==0&&(st.st_mode&0777)==0600);CHECK(stat((base/"good").c_str(),&st)==0&&(st.st_mode&0777)==0700);
  fs::create_directory(base/"limit");for(unsigned i=0;i<8;++i){std::ofstream f(base/"limit"/("mhnet-hunter-"+std::to_string(i)));f<<"keep";}
- mhnet_hunter::test_write((base/"limit").c_str(),true);CHECK(mhnet_hunter::test_wait(3000));CHECK(!mhnet_hunter::test_success());n=0;for(auto& p:fs::directory_iterator(base/"limit")){(void)p;++n;}CHECK(n==8);
+ mhnet_hunter::test_write((base/"limit").c_str(),true);CHECK(mhnet_hunter::test_wait(3000));CHECK(mhnet_hunter::test_success());
+ // Standing requirement: no file-count limit or archival; every existing file stays in place.
+ n=0;for(auto& p:fs::directory_iterator(base/"limit")){if(p.is_regular_file())++n;}CHECK(n==9);CHECK(!fs::exists(base/"limit"/"archive"));
  {std::ofstream f(base/"not-directory");f<<"keep";}mhnet_hunter::test_write((base/"not-directory").c_str(),true);CHECK(mhnet_hunter::test_wait(3000));CHECK(!mhnet_hunter::test_success());CHECK(fs::is_regular_file(base/"not-directory"));
  CHECK(mhnet_hunter::test_late_callback());
  fs::remove_all(base);
