@@ -54,6 +54,9 @@ public:
     Status send(SimResource resource, TransportEndpoint remote, const TransportBytes& bytes, TransportWriteResult& out) noexcept;
     native::SendFidelity* send_fidelity{}; // Borrowed owner-only diagnostic, never authorizes a send.
     Status send_permitted(native::SendPermit&, TransportWriteResult&) noexcept;
+    // Stage 4D.2C QuestNet gameplay datagrams: one-shot send on the bound 20001 endpoint only,
+    // to remote port 20001 (offset 0). Authorization is the owner's (joined, receive-ready session).
+    Status send_gameplay(SimResource resource, TransportEndpoint remote, const TransportBytes& bytes, TransportWriteResult& out) noexcept;
     SimResource resource(std::uint16_t port) const noexcept;
     Status receive(std::uint16_t local_port, TransportBytes& buffer, PdpSocketRead& out) noexcept;
     bool bound(std::uint16_t local_port) const noexcept;
@@ -80,6 +83,9 @@ struct PdpBridgeOptions {
     // The receive-only owner sets this to false; transmission stages set it true.
     bool transmit{true};
     bool native_permits{}; // Separate native submission/one-shot service; legacy pump never sends it.
+    // Stage 4D.2C: keep received 20001 datagrams for receive_gameplay instead of dropping them, and
+    // permit send_gameplay. Requires the Session's questnet_gameplay.
+    bool gameplay{};
 };
 // Exactly one terminal result per accepted physical send operation. status ok means local UDP
 // send completion only, never remote receipt. bookkeeping reports a later Session report failure
@@ -102,6 +108,7 @@ struct PdpBridgeStats {
     std::uint64_t transport_accepted{}, lobby_translated{};
     std::uint64_t gameplay_dropped{}, lobby_rejected{}, sends_completed{}, sends_failed{}, sends_finalized{};
     std::uint64_t native_parents{}, native_destinations{}, permits_committed{}, native_refused{}, native_expired{}, native_flushed{}, native_stale{};
+    std::uint64_t gameplay_received{}, gameplay_filtered{}, gameplay_sent{}, gameplay_send_failed{};
     std::size_t pending{}, completions{}, in_flight{};
 };
 // closed: no owned endpoints. open: both endpoints bound in the current generation. degraded: an
@@ -155,6 +162,13 @@ public:
     // Every syscall (including EINTR/EAGAIN) consumes remaining_calls. Never decodes or sends.
     Status discard_receive_step(PdpReceiveBarrier& progress, std::size_t& remaining_calls) noexcept;
     Status drain_sends(std::vector<PdpBridgeSend>& out) noexcept;
+    // Stage 4D.2C QuestNet gameplay (options.gameplay). Native-form frame in; Session filters and
+    // translates it; each physical destination is sent once (UDP, no retry, like the original's
+    // unreliable mode). `sent` counts successful local sends.
+    Status send_gameplay(const MacAddress& destination, TransportInput native_frame, std::size_t& sent) noexcept;
+    // Next received gameplay datagram in native form; consumed datagrams that filtered to nothing
+    // are skipped. would_block when none is queued.
+    SessionLobbyReceiveResult receive_gameplay(NativeLobbyDatagram& out) noexcept;
     PdpBridgeStats stats() const noexcept;
 private:
     native::SendFidelity* send_fidelity_{};

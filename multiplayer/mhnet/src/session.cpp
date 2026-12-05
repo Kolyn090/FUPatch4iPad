@@ -24,6 +24,7 @@ Session::Session(SessionConfiguration c, SimulatedTransportIo& io, std::unique_p
 Session::~Session() { pdp_.reset(); ptp_.reset(); clear_framing(); }
 Status Session::create(const SessionConfiguration& c, SimulatedTransportIo& io, std::unique_ptr<Session>& out) noexcept {
     if (c.events < 8 || c.events > 256 || c.diagnostics == 0 || c.diagnostics > 128 || !ipv4(c.server.ipv4) || c.server.port == 0) return Status::invalid_argument;
+    if (c.questnet_gameplay && (!c.experimental_hall || !c.ptp.ephemeral_connector_ports)) return Status::invalid_argument;
     if (c.lan) {
         const auto lan = validate_lan_policy(*c.lan); if (lan != Status::ok) return lan;
         if (c.lan->server.ipv4 != c.server.ipv4 || c.lan->server.port != c.server.port || c.local.ipv4 != c.lan->local) return Status::invalid_endpoint;
@@ -61,7 +62,7 @@ Status Session::emit(SessionEventData data) noexcept {
     if (event_sequence_ == max_counter) { cleanup(Status::generation_exhausted, SessionLayer::lifecycle, true); fatal_counter_ = true; return Status::generation_exhausted; }
     events_[event_count_++] = SessionEvent{++event_sequence_, now_, std::move(data)}; return Status::ok;
 }
-void Session::clear_framing() noexcept { lobby_stream_.reset(); for (auto& f : framers_) f.reset(); }
+void Session::clear_framing() noexcept { lobby_stream_.reset(); for (auto& f : framers_) f.reset(); for (auto& g : gameplay_) g.reset(); }
 void Session::cleanup(Status reason, SessionLayer layer, bool stop) noexcept {
     const bool first = !control_blocked_ || membership_ != 0 || joined_;
     const auto generation = membership_;
@@ -102,7 +103,7 @@ Status Session::refresh_transports() noexcept {
         if (status == Status::resource_exhausted) return status;
         if (status != Status::ok) {
             for (auto& f : framers_) if (f && same_handle(f->key.connection, *h)) f.reset();
-            h.reset();
+            forget_gameplay(*h); h.reset();
         }
     }
     return Status::ok;
@@ -477,6 +478,7 @@ Status Session::ptp_close(TransportHandle h) noexcept {
     s = ptp_.close(h); if (s == Status::ok) {
         for (auto& slot : ptp_handles_) if (slot && same_handle(*slot, h)) slot.reset();
         for (auto& f : framers_) if (f && same_handle(f->key.connection, h)) f.reset();
+        forget_gameplay(h);
     } return s;
 }
 LobbyContext Session::lobby_context(const MacAddress& source, LobbyDirection direction) const noexcept {
@@ -593,5 +595,97 @@ Status Session::finish_gameplay_diagnostic(TransportHandle h) noexcept {
     auto* f = diagnostic(h, false, s); if (!f) return s;
     for (const auto& stream : framers_) if (stream && same_handle(stream->key.connection, h)) return f->finish(stream->key);
     return Status::not_found;
+}
+// ---------------------------------------------------------------- Stage 4D.2C QuestNet gameplay
+Session::GameplayStreams* Session::gameplay_streams(TransportHandle h) noexcept {
+    for (auto& g : gameplay_) if (g && same_handle(g->handle, h)) return &*g;
+    for (auto& g : gameplay_) if (!g) {
+        g.emplace(); g->handle = h;
+        g->out.reset({LobbyDirection::native_to_psp, kGameplayHunters});
+        g->in.reset({LobbyDirection::psp_to_native, kGameplayHunters});
+        return &*g;
+    }
+    return nullptr;
+}
+void Session::forget_gameplay(TransportHandle h) noexcept {
+    for (auto& g : gameplay_) if (g && same_handle(g->handle, h)) g.reset();
+}
+namespace {
+void add(GameplayFilterStats& a, const GameplayFilterStats& b) noexcept {
+    a.frames += b.frames; a.frames_forwarded += b.frames_forwarded; a.frames_emptied += b.frames_emptied;
+    a.frames_malformed += b.frames_malformed; a.records += b.records; a.records_forwarded += b.records_forwarded;
+    a.records_translated += b.records_translated; a.records_dropped += b.records_dropped; a.records_oversize += b.records_oversize;
+    a.records_unrepresentable += b.records_unrepresentable;
+}
+GameplayFilterStats delta(const GameplayFilterStats& after, const GameplayFilterStats& before) noexcept {
+    GameplayFilterStats d;
+    d.frames = after.frames - before.frames; d.frames_forwarded = after.frames_forwarded - before.frames_forwarded;
+    d.frames_emptied = after.frames_emptied - before.frames_emptied; d.frames_malformed = after.frames_malformed - before.frames_malformed;
+    d.records = after.records - before.records; d.records_forwarded = after.records_forwarded - before.records_forwarded;
+    d.records_translated = after.records_translated - before.records_translated; d.records_dropped = after.records_dropped - before.records_dropped;
+    d.records_oversize = after.records_oversize - before.records_oversize;
+    d.records_unrepresentable = after.records_unrepresentable - before.records_unrepresentable;
+    return d;
+}
+} // namespace
+Status Session::ptp_send_gameplay(TransportHandle h, TransportInput input) noexcept {
+    auto s = before(true); if (s != Status::ok) return s;
+    if (!config_.questnet_gameplay) return Status::unsupported_profile;
+    if (input.size == 0) return Status::invalid_length;
+    if (!input.data) return Status::invalid_argument;
+    PtpConnectionView v; s = ptp_.view(h, v); if (s != Status::ok) return s;
+    if (v.phase != PtpPhase::connected) return Status::disconnected;
+    // Movement grows by 4 bytes per 24 native bytes: reserve the worst case before consuming.
+    const auto worst = input.size + input.size / 6 + 16;
+    if (v.outbound_bytes > config_.ptp.outbound_bytes || worst > config_.ptp.outbound_bytes - v.outbound_bytes ||
+        v.writes >= config_.ptp.writes_per_connection) return Status::capacity_reached;
+    auto* g = gameplay_streams(h); if (!g) return Status::capacity_reached;
+    TransportBytes wire; const auto before_stats = g->out.stats();
+    s = g->out.feed(input, wire);
+    add(gameplay_stats_, delta(g->out.stats(), before_stats));
+    if (s != Status::ok) { (void)ptp_.transport_failed(h, 0); forget_gameplay(h); return Status::malformed_record; }
+    if (wire.empty()) return Status::ok;
+    TransportOperation op; s = ptp_.send(h, {wire.data(), wire.size()}, op);
+    if (s == Status::ok) track(SessionLayer::ptp, op);
+    else { (void)ptp_.transport_failed(h, 0); forget_gameplay(h); } // Input consumed: never leave a gap.
+    trace(SessionLayer::ptp, s, 0, s == Status::ok ? op.id : 0, h.incarnation, 0, wire.size(), true, {}, h.generation);
+    return s;
+}
+Status Session::ptp_receive_gameplay(TransportHandle h, std::size_t capacity, TransportBytes& out) noexcept {
+    auto s = before(true); if (s != Status::ok) return s;
+    if (!config_.questnet_gameplay) return Status::unsupported_profile;
+    TransportBytes wire; s = ptp_.receive(h, capacity, wire); if (s != Status::ok) return s;
+    auto* g = gameplay_streams(h); if (!g) return Status::capacity_reached;
+    TransportBytes native; const auto before_stats = g->in.stats();
+    s = g->in.feed({wire.data(), wire.size()}, native);
+    add(gameplay_stats_, delta(g->in.stats(), before_stats));
+    if (s != Status::ok) { (void)ptp_.transport_failed(h, 0); forget_gameplay(h); return Status::malformed_record; }
+    out = std::move(native); return Status::ok;
+}
+Status Session::pdp_send_gameplay(TransportHandle h, const MacAddress& mac, TransportInput input, std::vector<TransportOperation>& out) noexcept {
+    auto s = before(true); if (s != Status::ok) return s;
+    if (!config_.questnet_gameplay) return Status::unsupported_profile;
+    bool gameplay = false; for (const auto& o : pdp_owners_) if (o && same_handle(o->handle, h) && o->port == 20001) gameplay = true;
+    if (!gameplay) return Status::invalid_endpoint;
+    TransportBytes wire; GameplayFilterStats f;
+    s = filter_gameplay_frame({LobbyDirection::native_to_psp, kGameplayHunters}, input, wire, f);
+    add(gameplay_stats_, f);
+    if (s != Status::ok) return s;
+    if (wire.empty()) { out.clear(); return Status::ok; }
+    s = pdp_.send(h, mac, 20001, {wire.data(), wire.size()}, out);
+    if (s == Status::ok) for (const auto op : out) track(SessionLayer::pdp, op);
+    trace(SessionLayer::pdp, s, 0, 0, h.incarnation, 20001, wire.size(), true); return s;
+}
+PdpReceiveResult Session::pdp_receive_gameplay(TransportHandle h, PdpDatagram& out) noexcept {
+    const auto s = before(true); if (s != Status::ok) return {s, 0};
+    if (!config_.questnet_gameplay) return {Status::unsupported_profile, 0};
+    PdpDatagram d; const auto r = pdp_.receive(h, 8192, d, false);
+    if (r.status != Status::ok) return r;
+    GameplayFilterStats f; TransportBytes native;
+    const auto filtered = filter_gameplay_frame({LobbyDirection::psp_to_native, kGameplayHunters}, {d.bytes.data(), d.bytes.size()}, native, f);
+    add(gameplay_stats_, f);
+    // Consumed either way; a malformed or fully filtered datagram is returned empty.
+    d.bytes = filtered == Status::ok ? std::move(native) : TransportBytes{};
+    out = std::move(d); return {filtered == Status::ok || filtered == Status::malformed_record ? Status::ok : filtered, 0};
 }
 } // namespace mhnet

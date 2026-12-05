@@ -144,7 +144,7 @@ ConfigStatus parse_native_config(std::string_view text, NativeConfig& out) {
     Value root; Parser parser(text);
     auto st = parser.document(root); if (st != ConfigStatus::ok) return st;
     static constexpr std::string_view kKeys[] = {"schema", "server", "port", "local", "peers", "mac", "nickname", "halls"};
-    static constexpr std::string_view kOptional[] = {"lobby_udp", "lobby_capture", "lobby_receive_fidelity", "lobby_send_fidelity", "hunter_diagnostic"};   // Stage 4C.3.
+    static constexpr std::string_view kOptional[] = {"lobby_udp", "lobby_capture", "lobby_receive_fidelity", "lobby_send_fidelity", "hunter_diagnostic", "questnet"};   // Stage 4C.3.
     for (const auto& m : root.members) {
         if (std::find(std::begin(kKeys), std::end(kKeys), m.first) == std::end(kKeys) &&
             std::find(std::begin(kOptional), std::end(kOptional), m.first) == std::end(kOptional)) return ConfigStatus::unknown_key;
@@ -237,6 +237,11 @@ ConfigStatus parse_native_config(std::string_view text, NativeConfig& out) {
     if (const Value* f = member(root, "lobby_send_fidelity")) {
         if (f->kind != Value::Kind::literal || (f->text != "true" && f->text != "false")) return ConfigStatus::wrong_type;
         cfg.lobby_send_fidelity = f->text == "true";
+    }
+    if (const Value* f = member(root, "questnet")) {
+        if (f->kind != Value::Kind::literal || (f->text != "true" && f->text != "false")) return ConfigStatus::wrong_type;
+        cfg.questnet = f->text == "true";
+        if (cfg.questnet && cfg.lobby_udp != LobbyUdpMode::bidirectional) return ConfigStatus::invalid_lobby_udp;
     }
     out = std::move(cfg);
     return ConfigStatus::ok;

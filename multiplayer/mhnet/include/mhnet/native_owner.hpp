@@ -24,6 +24,7 @@
 #include "mhnet/control_socket.hpp"
 #include "mhnet/native_adapter.hpp"
 #include "mhnet/pdp_socket.hpp"
+#include "mhnet/ptp_socket.hpp"
 #include "mhnet/native_lobby.hpp"
 #include <condition_variable>
 #include <cstddef>
@@ -80,6 +81,11 @@ struct OwnerEnvironment {
     PdpSocketSyscalls* udp_calls{};
     SendFidelity* send_fidelity{};
     ReceiveFidelity* fidelity{};
+    // Stage 4D.2C QuestNet gameplay (bidirectional only). All three are required together.
+    bool questnet{};
+    OutboundLobbyQueue* gameplay_outbound{};
+    NativeStreamSlots* streams{};
+    PtpSocketSyscalls* tcp_calls{};          // nullptr selects POSIX TCP.
 };
 struct OwnerOptions {
     std::uint64_t departure_grace_ms{500};   // Joined session: keep processing before DISCONNECT (0..5000).
@@ -135,6 +141,11 @@ struct OwnerStats {
     std::uint64_t lobby_rx_queue_full{}, lobby_rx_rejected{}, lobby_in_flushed{};
     std::uint64_t udp_opens{}, udp_open_failures{}, udp_graceful_closes{}, udp_forced_closes{};
     std::uint64_t udp_uncertain_closes{};
+    // Stage 4D.2C QuestNet gameplay (owner side).
+    std::uint64_t gameplay_tx_dequeued{}, gameplay_tx_stale{}, gameplay_tx_expired{}, gameplay_tx_sent{}, gameplay_tx_filtered{}, gameplay_tx_failed{}, gameplay_tx_flushed{};
+    std::uint64_t gameplay_rx_enqueued{}, gameplay_rx_no_peer{}, gameplay_rx_closed{}, gameplay_rx_rejected{};
+    std::uint64_t stream_opens{}, stream_listens{}, stream_connected{}, stream_accepted{}, stream_broken{}, stream_closed{}, stream_errors{};
+    std::uint64_t stream_out_bytes{}, stream_in_bytes{};
     std::uint64_t barrier_attempts{}, barrier_activated{}, barrier_failures{}, barrier_restarts{};
     std::uint64_t barrier_socket_calls{}, barrier_socket_discarded{}, barrier_staged_discarded{};
     StartFailure last_start_failure{};       // The most recent one.
@@ -214,6 +225,18 @@ private:
     LobbyUdpMode lobby_mode_; PdpSocketSyscalls* udp_calls_;
     void process_lobby() noexcept;
     void service_sends() noexcept;
+    void process_gameplay() noexcept;
+    void receive_gameplay(const ReceiveContext& context, std::uint64_t core_generation) noexcept;
+    void service_streams() noexcept;
+    void close_streams() noexcept;
+    void retire_data_plane() noexcept;
+    bool questnet_{};
+    OutboundLobbyQueue* gameplay_outbound_{}; NativeStreamSlots* streams_{}; PtpSocketSyscalls* tcp_calls_{};
+    std::unique_ptr<PtpSocketIo> ptp_io_;
+    std::unique_ptr<DataSocketIo> data_io_;
+    std::unique_ptr<PtpBridge> ptp_bridge_;
+    struct StreamLink { int slot{-1}; std::uint64_t incarnation{}; TransportHandle handle{}, listener{}; bool connected{}, failed{}; };
+    std::array<std::optional<StreamLink>, kStreamSlots> links_{};
     std::unique_ptr<SendPermit> send_permit_;
     ReceiveTransportAccounting receive_accounting() const noexcept;
     ReceiveTransportAccounting retired_receive_accounting_{};

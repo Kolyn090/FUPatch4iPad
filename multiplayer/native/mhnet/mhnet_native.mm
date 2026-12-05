@@ -62,7 +62,7 @@ using namespace mhnet::native;
 
 namespace {
 
-constexpr const char* kVersion = "4D.1.4-hunter-target-pose-1";
+constexpr const char* kVersion = "4D.2E-hunter-area-sync-1";
 constexpr const char* kExpectedBundleId = "local.fupatch.mhfu.mhnet";   // Compared only; never logged.
 
 // Diagnostic channels (rate limiting and call summaries); at most mhnet_probe::kChannels.
@@ -399,6 +399,10 @@ struct Runtime {
     std::atomic<int> lobby_mode{static_cast<int>(LobbyUdpMode::disabled)};
     std::unique_ptr<OutboundLobbyQueue> lobby_out;
     std::unique_ptr<InboundLobbyQueue> lobby_in;
+    // Stage 4D.2C QuestNet gameplay: separate datagram queue (port 20001) and the Tcp* slots.
+    std::atomic<bool> questnet{false};
+    std::unique_ptr<OutboundLobbyQueue> gameplay_out;
+    std::unique_ptr<NativeStreamSlots> streams;
     NativeLobbyTap lobby_tap;
     LobbyHookStats lobby_hooks;
     std::unique_ptr<SendFidelityWriter> send_fidelity_writer;
@@ -524,6 +528,17 @@ ConfigStatus Bootstrap::load(NativeConfig& out) {
             }
             if (effective == LobbyUdpMode::receive_only && runtime->fidelity_writer)
                 runtime->environment.fidelity = &runtime->fidelity_writer->capture;
+            if (effective == LobbyUdpMode::bidirectional && out.questnet) {
+                try {
+                    runtime->gameplay_out.reset(new OutboundLobbyQueue(32));
+                    runtime->streams.reset(new NativeStreamSlots());
+                    runtime->environment.questnet = true;
+                    runtime->environment.gameplay_outbound = runtime->gameplay_out.get();
+                    runtime->environment.streams = runtime->streams.get();
+                    runtime->questnet.store(true);
+                    mhnet_probe::post("questnet", "enabled; verified gameplay record subset, two hunters");
+                } catch (...) { runtime->gameplay_out.reset(); runtime->streams.reset(); mhnet_probe::post("questnet", "initialization failed; disabled"); }
+            }
         } else {
             runtime->environment.lobby_mode = LobbyUdpMode::disabled;
         }
@@ -1102,7 +1117,10 @@ int lobby_send(Runtime* r, Adapter* a, id data, id player) {
     if (length < 4 || !bytes) { ++hs.malformed; return 1; }
     if (bytes[0] != 0) { ++hs.unsupported_type; return 1; }
     const unsigned port = static_cast<unsigned>(bytes[2]) | (static_cast<unsigned>(bytes[3]) << 8);
-    if (port != kLobbyPort) { ++hs.unsupported_port; return 1; }
+    // Stage 4D.2C: QuestNet gameplay datagrams use their own queue; the Session filter decides
+    // what is carried. Without questnet, port 20001 stays refused exactly as before.
+    const bool gameplay = port == 20001 && r->questnet.load() && r->gameplay_out;
+    if (port != kLobbyPort && !gameplay) { ++hs.unsupported_port; return 1; }
     const std::size_t size = length - 4;
     if (size == 0) { ++hs.malformed; return 1; }
     if (size > kLobbyEntryBytes) { ++hs.too_large; return 1; }
@@ -1114,7 +1132,7 @@ int lobby_send(Runtime* r, Adapter* a, id data, id player) {
         NativePeerAlias alias{}; std::memcpy(alias.data(), text, 12);
         if (decode_unicast(alias, destination) != Status::ok) { ++hs.bad_destination; return 1; }
     }
-    const auto admitted = a->admit_outbound(destination, bytes + 4, size, r->clock->now_ms());
+    const auto admitted = a->admit_outbound(destination, bytes + 4, size, r->clock->now_ms(), static_cast<std::uint16_t>(port));
     switch (admitted) {
     case OutboundAdmission::ok: ++hs.accepted; wake_owner(); return 0;
     case OutboundAdmission::unmatched: ++hs.unmatched; return -1;
@@ -1232,16 +1250,23 @@ void h_setForceDisconnect(id self, SEL cmd, bool value) {
     if (value) kick();
 }
 
-// Unsupported gameplay TCP in MHNet mode: the original "not available" values; out-parameters
-// (sender, port, recvdata, recvlen) are never touched.
+// Gameplay TCP in MHNet mode. Without QuestNet: the original "not available" values; out-parameters
+// (sender, port, recvdata, recvlen) are never touched. With QuestNet (Stage 4D.2C): the four
+// NativeStreamSlots with the original GameCenterSupport return contract; the owner thread connects
+// them to Session PTP handles. matchingFlg gates connect/accept/send/recv like the originals.
 void tcp_note(const char* name, int r) {
     if (mhnet_probe::allow(cTcp)) { const Field f[] = {{"result", r}}; mhnet_probe::post("tcp.unsupported", f, 1, name); }
+}
+NativeStreamSlots* questnet_streams() {
+    Runtime* r = runtime();
+    return r && r->questnet.load() ? r->streams.get() : nullptr;
 }
 int (*o_TcpOpen)(id, SEL, const char*, unsigned short);                 // i28@0:8r*16S24
 int h_TcpOpen(id self, SEL cmd, const char* peer, unsigned short port) {
     COUNT(cTcp);
     Adapter* a = mhnet_mode();
     if (!a) return o_TcpOpen(self, cmd, peer, port);
+    if (auto* s = questnet_streams()) { const int r = s->open(peer, port, a->generation()); wake_owner(); return r; }
     const int r = a->tcp_open(); tcp_note("TcpOpen", r); return r;
 }
 void (*o_TcpClose)(id, SEL, int);                                       // v20@0:8i16
@@ -1249,6 +1274,7 @@ void h_TcpClose(id self, SEL cmd, int slot) {
     COUNT(cTcp);
     Adapter* a = mhnet_mode();
     if (!a) { o_TcpClose(self, cmd, slot); return; }
+    if (auto* s = questnet_streams()) { s->close(slot); wake_owner(); return; }
     a->tcp_close();
 }
 int (*o_TcpConnect)(id, SEL, int);                                      // i20@0:8i16
@@ -1256,6 +1282,7 @@ int h_TcpConnect(id self, SEL cmd, int slot) {
     COUNT(cTcp);
     Adapter* a = mhnet_mode();
     if (!a) return o_TcpConnect(self, cmd, slot);
+    if (auto* s = questnet_streams()) { const int r = s->connect(slot, a->matching_flg()); if (r == 0) wake_owner(); return r; }
     const int r = a->tcp_connect(); tcp_note("TcpConnect", r); return r;
 }
 int (*o_TcpListen)(id, SEL, unsigned short);                            // i20@0:8S16
@@ -1263,6 +1290,7 @@ int h_TcpListen(id self, SEL cmd, unsigned short port) {
     COUNT(cTcp);
     Adapter* a = mhnet_mode();
     if (!a) return o_TcpListen(self, cmd, port);
+    if (auto* s = questnet_streams()) { const int r = s->listen(port, a->generation()); wake_owner(); return r; }
     const int r = a->tcp_listen(); tcp_note("TcpListen", r); return r;
 }
 int (*o_TcpAccept)(id, SEL, int, char*, unsigned short*);               // i36@0:8i16*20^S28
@@ -1270,6 +1298,7 @@ int h_TcpAccept(id self, SEL cmd, int slot, char* sender, unsigned short* port) 
     COUNT(cTcp);
     Adapter* a = mhnet_mode();
     if (!a) return o_TcpAccept(self, cmd, slot, sender, port);
+    if (auto* s = questnet_streams()) return s->accept(slot, a->matching_flg(), sender, port);
     const int r = a->tcp_accept(); tcp_note("TcpAccept", r); return r;
 }
 int (*o_TcpSend)(id, SEL, int, const void*, int);                       // i32@0:8i16r^v20i28
@@ -1277,6 +1306,7 @@ int h_TcpSend(id self, SEL cmd, int slot, const void* data, int length) {
     COUNT(cTcp);
     Adapter* a = mhnet_mode();
     if (!a) return o_TcpSend(self, cmd, slot, data, length);
+    if (auto* s = questnet_streams()) { const int r = s->send(slot, a->matching_flg(), data, length); if (r == 0) wake_owner(); return r; }
     const int r = a->tcp_send(); tcp_note("TcpSend", r); return r;
 }
 int (*o_TcpRecv)(id, SEL, int, void*, int);                             // i32@0:8i16^v20i28
@@ -1284,6 +1314,7 @@ int h_TcpRecv(id self, SEL cmd, int slot, void* data, int length) {
     COUNT(cTcp);
     Adapter* a = mhnet_mode();
     if (!a) return o_TcpRecv(self, cmd, slot, data, length);
+    if (auto* s = questnet_streams()) return s->recv(slot, a->matching_flg(), data, length);
     const int r = a->tcp_recv(); tcp_note("TcpRecv", r); return r;
 }
 #undef COUNT
@@ -1373,7 +1404,8 @@ void stop_runtime(Runtime* r) noexcept {
     OwnerThread* o = nullptr;
     { std::lock_guard<std::mutex> l(r->lifecycle); r->shut_down.store(true); o = r->owner.load();
       r->adapter.disable_backend();
-      if (r->lobby_out) r->lobby_out->close(); }   // Same critical section as production (L1).
+      if (r->lobby_out) r->lobby_out->close();
+      if (r->gameplay_out) r->gameplay_out->close(); }   // Same critical section as production (L1).
     if (r->probe) r->probe->shutdown();
     if (o) (void)o->stop();                        // Joins the worker.
 }
@@ -1500,6 +1532,7 @@ extern "C" void mhnet_native_shutdown(void) {
         // dequeued by the owner run to completion on the owner thread (translated or rejected,
         // still counted); entries still queued are discarded and counted as flushed.
         if (r->lobby_out) r->lobby_out->close();
+        if (r->gameplay_out) r->gameplay_out->close();
     }
     if (first) mhnet_probe::post("backend.shutdown", "permanent");
     // Outside the lifecycle lock (it joins the worker). Every caller, including a repeated or
@@ -1556,6 +1589,13 @@ bool mhnet_native_test_reset_runtime(const MHNetNativeTestEnvironment& e) {
         r->environment.lobby_outbound = r->lobby_out.get();
         r->environment.lobby_inbound = r->lobby_in.get();
         r->environment.lobby_tap = &r->lobby_tap;
+    }
+    if (e.questnet && e.lobby_mode == LobbyUdpMode::bidirectional) {
+        r->gameplay_out.reset(new OutboundLobbyQueue(32));
+        r->streams.reset(new NativeStreamSlots());
+        r->environment.questnet = true; r->environment.gameplay_outbound = r->gameplay_out.get();
+        r->environment.streams = r->streams.get(); r->environment.tcp_calls = e.tcp_calls;
+        r->questnet.store(true);
     }
     { mhnet_native::ProbeOptions o; if (e.probe_timeout_ms) o.timeout_ms = e.probe_timeout_ms; r->init_probe(o); }
     g_runtime.store(r, std::memory_order_release);

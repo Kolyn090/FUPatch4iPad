@@ -109,6 +109,11 @@ Status PdpSocketIo::send(SimResource id, TransportEndpoint remote, const Transpo
     if (send_policy_ != PdpSendPolicy::legacy) { ++stats_.send_refused; return Status::refused; }
     return send_once(*s, remote, bytes.data(), bytes.size(), out);
 }
+Status PdpSocketIo::send_gameplay(SimResource id, TransportEndpoint remote, const TransportBytes& bytes, TransportWriteResult& out) noexcept {
+    auto* s = find(id); if (!s || !s->bound) return Status::invalid_endpoint;
+    if (s->local.port != 20001 || remote.port != 20001 || bytes.empty()) { ++stats_.send_refused; return Status::invalid_endpoint; }
+    return send_once(*s, remote, bytes.data(), bytes.size(), out);
+}
 SimResource PdpSocketIo::resource(std::uint16_t port) const noexcept {
     for (const auto& s : sockets_) if (s && s->bound && s->local.port == port) return s->id;
     return 0;
@@ -474,12 +479,47 @@ Status PdpBridge::read_endpoint(TransportHandle handle, std::uint16_t port, bool
             s == Status::retiring_identity || s == Status::identity_conflict) { ++stats_.rejected_source; continue; }
         if (s != Status::ok) { ++stats_.rejected_other; continue; }
         ++stats_.transport_accepted;
+        if (port == 20001 && options_.gameplay) { ++stats_.gameplay_received; continue; } // Left for receive_gameplay.
         if (port == 20001) { // Gameplay schemas are not established: consumed, never delivered or translated.
             PdpDatagram dropped;
             if (session_.pdp_receive(handle, kMaxPdpDatagram, dropped, true).status == Status::ok) ++stats_.gameplay_dropped;
         }
     }
     return Status::ok;
+}
+Status PdpBridge::send_gameplay(const MacAddress& destination, TransportInput frame, std::size_t& sent) noexcept {
+    sent = 0;
+    if (!options_.gameplay || !options_.transmit) return Status::unsupported_profile;
+    if (!healthy()) return Status::invalid_state;
+    std::vector<TransportOperation> ops;
+    auto status = session_.pdp_send_gameplay(gameplay_, destination, frame, ops);
+    if (status != Status::ok) { ++stats_.gameplay_send_failed; return status; }
+    if (ops.empty()) { ++stats_.gameplay_filtered; return Status::ok; }
+    for (const auto op : ops) {
+        PdpPendingSend send; TransportWriteResult w{TransportWriteDisposition::failure, 0, EINVAL};
+        if (session_.pdp_pending(op, send) == Status::ok) (void)io_.send_gameplay(send.resource, send.remote, send.bytes, w);
+        // One-shot: EAGAIN/EINTR are reported as failures, never retried (unreliable channel).
+        const auto report = w.disposition == TransportWriteDisposition::would_block ? TransportWriteResult{TransportWriteDisposition::failure, 0, EAGAIN} : w;
+        (void)session_.pdp_report(op, report);
+        if (report.disposition == TransportWriteDisposition::progress) { ++sent; ++stats_.gameplay_sent; } else ++stats_.gameplay_send_failed;
+    }
+    return Status::ok;
+}
+SessionLobbyReceiveResult PdpBridge::receive_gameplay(NativeLobbyDatagram& out) noexcept {
+    if (!options_.gameplay) return {Status::unsupported_profile, false};
+    if (!healthy()) return {Status::invalid_state, false};
+    for (std::size_t n = 0; n < 16; ++n) {
+        PdpDatagram d;
+        const auto r = session_.pdp_receive_gameplay(gameplay_, d);
+        if (r.status != Status::ok) return {r.status, false};
+        if (d.bytes.empty()) { ++stats_.gameplay_filtered; continue; }
+        NativeLobbyDatagram native;
+        native.generation = d.generation; native.source = d.source; native.source_port = d.source_port;
+        native.destination_port = d.destination_port; native.bytes = std::move(d.bytes);
+        if (encode_unicast(native.source, native.source_alias) != Status::ok) { ++stats_.gameplay_filtered; continue; }
+        out = std::move(native); return {Status::ok, true};
+    }
+    return {Status::would_block, false};
 }
 Status PdpBridge::pump() noexcept {
     if (!healthy()) return Status::invalid_state;

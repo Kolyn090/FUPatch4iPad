@@ -36,7 +36,8 @@ const char* start_operation_name(StartOperation o) noexcept {
 BackendOwner::BackendOwner(Adapter& adapter, Clock& clock, const OwnerEnvironment& e, const OwnerOptions& o) noexcept
     : adapter_(adapter), clock_(clock), calls_(e.calls ? *e.calls : posix_control_socket_syscalls()),
       interfaces_(e.interfaces), send_fidelity_(e.lobby_mode == LobbyUdpMode::bidirectional ? e.send_fidelity : nullptr), fidelity_(e.fidelity), lobby_outbound_(e.lobby_outbound), lobby_inbound_(e.lobby_inbound),
-      lobby_tap_(e.lobby_tap), lobby_mode_(e.lobby_mode), udp_calls_(e.udp_calls), options_(o) {}
+      lobby_tap_(e.lobby_tap), lobby_mode_(e.lobby_mode), udp_calls_(e.udp_calls), questnet_(e.questnet),
+      gameplay_outbound_(e.gameplay_outbound), streams_(e.streams), tcp_calls_(e.tcp_calls), options_(o) {}
 
 Status BackendOwner::create(Adapter& adapter, Clock& clock, const OwnerEnvironment& environment,
                             const OwnerOptions& o, std::unique_ptr<BackendOwner>& out) noexcept {
@@ -45,6 +46,8 @@ Status BackendOwner::create(Adapter& adapter, Clock& clock, const OwnerEnvironme
     if (ProControl(o.control).configuration_status() != Status::ok) return Status::invalid_argument;
     if (receives(environment.lobby_mode) && !environment.lobby_inbound) return Status::invalid_argument;
     if (environment.lobby_mode == LobbyUdpMode::bidirectional && (!environment.lobby_outbound || environment.fidelity)) return Status::invalid_argument;
+    if (environment.questnet && (environment.lobby_mode != LobbyUdpMode::bidirectional || !environment.gameplay_outbound || !environment.streams))
+        return Status::invalid_argument;
     std::unique_ptr<BackendOwner> owner;
     try { owner.reset(new BackendOwner(adapter, clock, environment, o)); }
     catch (const std::bad_alloc&) { return Status::resource_exhausted; }
@@ -58,6 +61,7 @@ Status BackendOwner::create(Adapter& adapter, Clock& clock, const OwnerEnvironme
     if (adapter.attach_backend(unretired) != Status::ok) return Status::invalid_state;
     owner->attached_ = true; owner->inherited_ = unretired;
     if (environment.lobby_outbound) adapter.configure_outbound(*environment.lobby_outbound, environment.lobby_mode);
+    if (environment.questnet) adapter.configure_gameplay_outbound(*environment.gameplay_outbound);
     if (receives(environment.lobby_mode)) {
         // Diagnostic allocation failure disables only evidence, never the receive-only owner.
         if (owner->fidelity_) {
@@ -138,6 +142,7 @@ void BackendOwner::drive(std::uint64_t t) noexcept {
     // Control and accepted receive/failure service precede bounded outbound work.
     if (active_ && active_->lobby_dry_run && active_->joined && !active_->leave_issued) process_lobby();
     if (active_ && lobby_mode_ == LobbyUdpMode::bidirectional) service_sends();
+    if (active_ && questnet_ && active_->joined && !active_->leave_issued) { process_gameplay(); service_streams(); }
     settle();
 }
 
@@ -209,7 +214,7 @@ void BackendOwner::pump_receive(std::uint64_t t) noexcept {
             // Empty/backpressured API calls own no datagram. A consumed codec failure
             // (even allocation failure) below does own one and must still be counted.
             if (lobby_bridge_->is_open() &&
-                (s == Status::would_block || s == Status::pending || pressure(s))) return;
+                (s == Status::would_block || s == Status::pending || pressure(s))) break;
             fail_receive_transport(); return;
         }
         ++stats_.lobby_rx_bridge;
@@ -232,6 +237,7 @@ void BackendOwner::pump_receive(std::uint64_t t) noexcept {
         }
         ++stats_.lobby_rx_enqueued;
     }
+    if (questnet_) receive_gameplay(context, core_generation);
 }
 
 void BackendOwner::fail_receive_transport() noexcept {
@@ -330,6 +336,7 @@ void BackendOwner::service_sends() noexcept {
 
 void BackendOwner::flush_lobby() noexcept {
     if (lobby_outbound_) stats_.lobby_flushed += lobby_outbound_->flush();
+    if (gameplay_outbound_) stats_.gameplay_tx_flushed += gameplay_outbound_->flush();
     if (lobby_inbound_) stats_.lobby_in_flushed += receives(lobby_mode_)
         ? adapter_.flush_receive() : lobby_inbound_->flush();
     receive_context_present_ = barrier_active_ = false; barrier_ = {};
@@ -496,9 +503,9 @@ void BackendOwner::settle() noexcept {
                 udp_uncertain = true;
             }
         }
-        flush_lobby();
-        retired_receive_accounting_ = receive_accounting(); lobby_bridge_.reset(); lobby_io_.reset();
-        retire_socket(); socket_.reset();
+        flush_lobby(); close_streams();
+        retired_receive_accounting_ = receive_accounting(); lobby_bridge_.reset();
+        retire_socket(); socket_.reset(); retire_data_plane();
         if (udp_uncertain || uncertain_ == a.generation)
             deliver(ResultKind::lost, a.generation);
         else
@@ -512,8 +519,10 @@ void BackendOwner::settle() noexcept {
             else if (!close_udp_bridge(false))
                 uncertain_ = g;
         }
-        flush_lobby();
-        retired_receive_accounting_ = receive_accounting(); lobby_bridge_.reset(); lobby_io_.reset();
+        flush_lobby(); close_streams();
+        // The socket (and the Session holding transport resources) is retained, so the data-plane
+        // io it borrows is retained with it; nothing is closed twice.
+        retired_receive_accounting_ = receive_accounting(); lobby_bridge_.reset();
         retire_socket(); ++stats_.uncertain_closes; uncertain_ = g;   // Socket retained, never reset.
         deliver(ResultKind::lost, g);
     }
@@ -537,6 +546,14 @@ void BackendOwner::start_pending(std::uint64_t) noexcept {
         // run. Stage 4C.3C: receive-only shares it (both directions translate through it).
         sc.experimental_hall = (c.lobby_udp == LobbyUdpMode::dry_run || receives(c.lobby_udp)) &&
                                (lobby_outbound_ != nullptr || receives(lobby_mode_));
+        // Stage 4D.2C: QuestNet gameplay only when the runtime enabled it and the config still does.
+        if (questnet_ && c.questnet && sc.experimental_hall) {
+            sc.questnet_gameplay = true;
+            sc.ptp.ephemeral_connector_ports = true;
+            // Transport deadlines sit beyond the games' own 15.0 connect deadline and 10.0 retry,
+            // so the original timers decide; MHNet never retries a connection by itself.
+            sc.ptp.connect_timeout_ms = 20000; sc.ptp.accept_timeout_ms = 60000; sc.ptp.write_timeout_ms = 10000;
+        }
     } catch (const std::bad_alloc&) {
         ++stats_.create_failures; note_start_failure(p.generation, StartOperation::configuration, Status::resource_exhausted, 0);
         deliver(ResultKind::failed, p.generation); return;
@@ -559,14 +576,20 @@ void BackendOwner::start_pending(std::uint64_t) noexcept {
         try {
             lobby_io_.reset(new PdpSocketIo(udp_calls_ ? *udp_calls_ : posix_pdp_socket_syscalls(),
                 lobby_mode_ == LobbyUdpMode::bidirectional ? PdpSendPolicy::native_permit : PdpSendPolicy::blocked));
+            if (sc.questnet_gameplay) {
+                ptp_io_.reset(new PtpSocketIo(tcp_calls_ ? *tcp_calls_ : posix_ptp_socket_syscalls()));
+                data_io_.reset(new DataSocketIo(*lobby_io_, *ptp_io_));
+            }
         } catch (const std::bad_alloc&) {
+            retire_data_plane();
             ++stats_.create_failures; note_start_failure(p.generation, StartOperation::configuration, Status::resource_exhausted, 0);
             deliver(ResultKind::failed, p.generation); return;
         }
     }
-    const Status made = lobby_io_ ? ControlSocket::create(sc, so, created, calls_, *lobby_io_) : ControlSocket::create(sc, so, created, calls_);
+    SimulatedTransportIo* data_io = data_io_ ? static_cast<SimulatedTransportIo*>(data_io_.get()) : lobby_io_.get();
+    const Status made = data_io ? ControlSocket::create(sc, so, created, calls_, *data_io) : ControlSocket::create(sc, so, created, calls_);
     if (made != Status::ok) {
-        lobby_io_.reset();
+        retire_data_plane();
         ++stats_.create_failures; note_start_failure(p.generation, StartOperation::create, made, 0);
         deliver(ResultKind::failed, p.generation); return;
     }
@@ -587,11 +610,13 @@ void BackendOwner::start_pending(std::uint64_t) noexcept {
             bo.experimental_hall = sc.experimental_hall;   // Must equal the Session configuration.
             bo.transmit = lobby_mode_ == LobbyUdpMode::bidirectional;
             bo.native_permits = bo.transmit;
+            bo.gameplay = sc.questnet_gameplay;
             lobby_bridge_.reset(new PdpBridge(*socket_->data_plane_session(), *lobby_io_, bo));
+            if (ptp_io_) ptp_bridge_.reset(new PtpBridge(*socket_->data_plane_session(), *ptp_io_));
             if (send_fidelity_) lobby_bridge_->observe_sends(send_fidelity_);
         } catch (const std::bad_alloc&) {
             ++stats_.create_failures; note_start_failure(p.generation, StartOperation::configuration, Status::resource_exhausted, 0);
-            socket_.reset(); lobby_io_.reset();
+            lobby_bridge_.reset(); ptp_bridge_.reset(); socket_.reset(); retire_data_plane();
             deliver(ResultKind::failed, p.generation); return;
         }
     }
@@ -604,13 +629,165 @@ void BackendOwner::start_pending(std::uint64_t) noexcept {
     { const StartFailure f = classify_start_failure(p.generation, s); note_start_failure(f.generation, f.operation, f.status, f.error); }
     if (socket_->view().phase == ControlSocketPhase::closure_uncertain) {
         retire_socket(); ++stats_.uncertain_closes; uncertain_ = p.generation;
-        retired_receive_accounting_ = receive_accounting(); lobby_bridge_.reset(); lobby_io_.reset();
-        deliver(ResultKind::lost, p.generation); return;
+        retired_receive_accounting_ = receive_accounting(); lobby_bridge_.reset(); ptp_bridge_.reset();
+        deliver(ResultKind::lost, p.generation); return;   // Socket retained: its data io stays alive.
     }
     retired_receive_accounting_ = receive_accounting();
     retire_socket(); socket_.reset();                          // Descriptor (if any) confirmed closed.
-    lobby_bridge_.reset(); lobby_io_.reset();
+    lobby_bridge_.reset(); retire_data_plane();
     deliver(ResultKind::failed, p.generation);
+}
+
+// ---------------------------------------------------------------- Stage 4D.2C QuestNet gameplay
+// Data-plane objects are destroyed only after the Session that borrows them (socket_) is gone.
+void BackendOwner::retire_data_plane() noexcept {
+    ptp_bridge_.reset();
+    if (socket_) return;
+    data_io_.reset(); ptp_io_.reset(); lobby_io_.reset();
+}
+void BackendOwner::close_streams() noexcept {
+    // Session cleanup closes the Session's PTP handles; here only the native view is retired.
+    for (auto& l : links_) l.reset();
+    if (streams_) streams_->reset();
+}
+// Native gameplay datagrams (port 20001) -> Session gameplay filter -> one-shot UDP. Lifetime checks
+// mirror the lobby path (generation, peer ticket, outbound stamp, receive-ready context).
+void BackendOwner::process_gameplay() noexcept {
+    if (!gameplay_outbound_) return;
+    if (!lobby_bridge_ || active_->leave_requested || !adapter_.receive_ready(receive_context_)) {
+        stats_.gameplay_tx_flushed += gameplay_outbound_->flush(); return;
+    }
+    static thread_local OutboundLobbyEntry entry;
+    for (std::size_t n = 0; n < options_.lobby_per_step && active_; ++n) {
+        if (!gameplay_outbound_->pop(entry)) return;
+        ++stats_.gameplay_tx_dequeued;
+        if (entry.port != 20001 || entry.destination.generation != active_->generation ||
+            !adapter_.ticket_valid(entry.destination) || !adapter_.outbound_valid(entry.stamp)) { ++stats_.gameplay_tx_stale; continue; }
+        if (now() - entry.enqueued_ms >= 1000) { ++stats_.gameplay_tx_expired; continue; }
+        std::size_t sent = 0;
+        const auto s = lobby_bridge_->send_gameplay(entry.destination.broadcast ? kBroadcastMac : entry.destination.mac,
+                                                     {entry.bytes.data(), entry.size}, sent);
+        if (s != Status::ok) ++stats_.gameplay_tx_failed;
+        else if (sent == 0) ++stats_.gameplay_tx_filtered;
+        else stats_.gameplay_tx_sent += sent;
+    }
+}
+void BackendOwner::receive_gameplay(const ReceiveContext& context, std::uint64_t core_generation) noexcept {
+    for (std::size_t n = 0; n < options_.lobby_rx_per_step && lobby_bridge_; ++n) {
+        NativeLobbyDatagram d{};
+        const auto r = lobby_bridge_->receive_gameplay(d);
+        if (!r.consumed) return;
+        const auto health = socket_->health();
+        if (d.generation != core_generation || health.generation != core_generation || !health.backend_joined || health.requires_control_closure) {
+            ++stats_.gameplay_rx_closed; continue;
+        }
+        const PeerTicket* ticket = nullptr;
+        for (std::size_t i = 0; i < context.count; ++i) if (context.peers[i].mac == d.source) ticket = &context.peers[i];
+        if (!ticket) { ++stats_.gameplay_rx_no_peer; continue; }
+        const auto pushed = adapter_.admit_receive(context, *ticket, 20001, false, d.bytes.data(), d.bytes.size(), nullptr, 0);
+        if (pushed == InboundLobbyQueue::Push::ok || pushed == InboundLobbyQueue::Push::evicted_oldest_normal) ++stats_.gameplay_rx_enqueued;
+        else if (pushed == InboundLobbyQueue::Push::udp_closed_epoch || pushed == InboundLobbyQueue::Push::closed) ++stats_.gameplay_rx_closed;
+        else ++stats_.gameplay_rx_rejected;
+    }
+}
+// Native Tcp* slots <-> Session PTP handles. Connect/listen start only on the game's own request;
+// failures leave the game's slot pending so its original 10.0 retry / 15.0 deadline decide.
+void BackendOwner::service_streams() noexcept {
+    if (!streams_ || !ptp_bridge_ || !socket_) return;
+    Session* session = socket_->data_plane_session();
+    if (!session || active_->leave_requested || !adapter_.receive_ready(receive_context_)) return;
+    (void)ptp_bridge_->pump();
+    std::array<StreamSlotView, kStreamSlots> views{};
+    const auto count = streams_->views(views);
+    SessionSnapshot snap;
+    if (session->snapshot(snap) != Status::ok) return;
+    const auto find_view = [&](TransportHandle h) -> const PtpConnectionView* {
+        for (const auto& c : snap.connections) if (same_handle(c.handle, h)) return &c;
+        return nullptr;
+    };
+    // Retire links whose native slot was closed or reused.
+    for (auto& l : links_) if (l) {
+        bool alive = false;
+        for (std::size_t i = 0; i < count; ++i) if (views[i].slot == l->slot && views[i].incarnation == l->incarnation) alive = true;
+        if (alive) continue;
+        if (l->handle.incarnation) (void)session->ptp_close(l->handle);
+        if (l->listener.incarnation) (void)session->ptp_close(l->listener);
+        ++stats_.stream_closed; l.reset();
+    }
+    for (std::size_t i = 0; i < count; ++i) {
+        const auto& v = views[i];
+        if (v.generation != active_->generation || v.slot < 0) continue;
+        auto& link = links_[static_cast<std::size_t>(v.slot)];
+        if (link && link->incarnation != v.incarnation) link.reset();
+        if (!link) {
+            if (v.port < 20000 || v.port > 20003) { link = StreamLink{v.slot, v.incarnation, {}, {}, false, true}; ++stats_.stream_errors; continue; }
+            const auto index = static_cast<std::uint32_t>(v.port - 20000);
+            if (v.state == StreamSlotState::connector && v.connect_requested) {
+                MacAddress mac{}; TransportHandle h{}; TransportOperation op{};
+                const bool ok = decode_unicast(v.peer, mac) == Status::ok && session->ptp_open(0, mac, index, h) == Status::ok;
+                link = StreamLink{v.slot, v.incarnation, ok ? h : TransportHandle{}, {}, false, !ok};
+                if (ok) { (void)session->ptp_connect(h, op); ++stats_.stream_opens; } else ++stats_.stream_errors;
+            } else if (v.state == StreamSlotState::listener) {
+                TransportHandle h{}; TransportOperation op{};
+                const bool ok = session->ptp_listen(index, std::nullopt, 0, h) == Status::ok;
+                link = StreamLink{v.slot, v.incarnation, {}, ok ? h : TransportHandle{}, false, !ok};
+                if (ok) { (void)session->ptp_accept(h, op); ++stats_.stream_listens; } else ++stats_.stream_errors;
+            }
+            continue;
+        }
+        if (link->failed) continue;
+        if (!link->connected && link->listener.incarnation) {
+            const auto* lv = find_view(link->listener);
+            if (!lv) { link->failed = true; continue; }
+            const PtpConnectionView* accepted = nullptr;
+            for (const auto& c : snap.connections) if (c.phase == PtpPhase::connected && c.local.port == lv->local.port && c.peer) {
+                bool linked = false;
+                for (const auto& o : links_) if (o && same_handle(o->handle, c.handle)) linked = true;
+                if (!linked) { accepted = &c; break; }
+            }
+            if (accepted) {
+                NativePeerAlias alias{};
+                if (encode_unicast(*accepted->peer, alias) != Status::ok) { link->failed = true; continue; }
+                link->handle = accepted->handle; link->connected = true;
+                (void)session->ptp_close(link->listener); link->listener = {};   // The slot itself is the connection.
+                streams_->mark_connected(v.slot, v.incarnation, alias); ++stats_.stream_accepted;
+            } else if (!lv->pending) {
+                TransportOperation op{}; (void)session->ptp_accept(link->listener, op);   // Accept deadline renewed.
+            }
+            continue;
+        }
+        const auto* cv = find_view(link->handle);
+        if (!cv || cv->phase == PtpPhase::draining_eof) {
+            if (link->connected) { streams_->mark_broken(v.slot, v.incarnation); ++stats_.stream_broken; }
+            else if (cv) (void)session->ptp_close(link->handle);
+            link->failed = true; continue;
+        }
+        if (!link->connected) {
+            if (cv->phase == PtpPhase::connected && cv->peer) {
+                NativePeerAlias alias{}; (void)encode_unicast(*cv->peer, alias);
+                link->connected = true; streams_->mark_connected(v.slot, v.incarnation, alias); ++stats_.stream_connected;
+            }
+            continue;
+        }
+        // Native -> PSP: whole frames are filtered/translated by the Session stream filter.
+        std::array<std::uint8_t, 2048> out{};
+        const auto n = streams_->peek_outbound(v.slot, v.incarnation, out.data(), out.size());
+        if (n) {
+            const auto s = session->ptp_send_gameplay(link->handle, {out.data(), n});
+            if (s == Status::ok) { streams_->drop_outbound(v.slot, v.incarnation, n); stats_.stream_out_bytes += n; }
+            else if (s != Status::capacity_reached) { streams_->mark_broken(v.slot, v.incarnation); ++stats_.stream_broken; link->failed = true; continue; }
+        }
+        // PSP -> native: filtered output never exceeds the bytes read, so it always fits.
+        if (v.inbound_space >= 512) {
+            TransportBytes native;
+            const auto s = session->ptp_receive_gameplay(link->handle, std::min<std::size_t>(v.inbound_space, 4096), native);
+            if (s == Status::ok) {
+                if (!native.empty() && streams_->put_inbound(v.slot, v.incarnation, native.data(), native.size())) stats_.stream_in_bytes += native.size();
+            } else if (s != Status::would_block) {
+                streams_->mark_broken(v.slot, v.incarnation); ++stats_.stream_broken; link->failed = true;
+            }
+        }
+    }
 }
 
 void BackendOwner::deliver(ResultKind kind, std::uint64_t generation, const PeerSnapshot* roster) noexcept {
@@ -646,7 +823,7 @@ void BackendOwner::shutdown() noexcept {
         if (open_phase(socket_->view().phase)) force_close();
         settle();
     }
-    flush_lobby();
+    flush_lobby(); close_streams();
     shut_down_ = true;
 }
 

@@ -30,6 +30,13 @@ void valid() {
     CHECK(parse_native_config(with("\"schema\": 1", "\"schema\": 1, \"lobby_send_fidelity\": true"),send)==ConfigStatus::ok && send.lobby_send_fidelity);
     CHECK(parse(with("\"schema\": 1", "\"schema\": 1, \"lobby_send_fidelity\": 1"))==ConfigStatus::wrong_type);
     CHECK(parse(with("\"schema\": 1", "\"schema\": 1, \"lobby_send_fidelity\": true, \"lobby_send_fidelity\": false"))==ConfigStatus::duplicate_key);
+    // Stage 4D.2C: "questnet" is optional, boolean, and valid only with bidirectional lobby UDP.
+    NativeConfig q; CHECK(!q.questnet);
+    CHECK(parse_native_config(with("\"schema\": 1", "\"schema\": 1, \"lobby_udp\": \"bidirectional\", \"questnet\": true"),q)==ConfigStatus::ok && q.questnet);
+    CHECK(parse(with("\"schema\": 1", "\"schema\": 1, \"lobby_udp\": \"receive_only\", \"questnet\": true"))==ConfigStatus::invalid_lobby_udp);
+    CHECK(parse(with("\"schema\": 1", "\"schema\": 1, \"questnet\": true"))==ConfigStatus::invalid_lobby_udp);
+    CHECK(parse(with("\"schema\": 1", "\"schema\": 1, \"lobby_udp\": \"bidirectional\", \"questnet\": 1"))==ConfigStatus::wrong_type);
+    CHECK(parse(with("\"schema\": 1", "\"schema\": 1, \"questnet\": false"))==ConfigStatus::ok);
     NativeConfig c; CHECK(parse_native_config(kValid, c) == ConfigStatus::ok);
     CHECK((c.lan.server.ipv4 == Ipv4Address{192,168,1,10}) && c.lan.server.port == 27312);
     CHECK((c.lan.local == Ipv4Address{192,168,1,20}) && c.lan.peer_count == 2);

@@ -41,6 +41,9 @@ struct NativeConfig {
     bool lobby_send_fidelity{}; // One-shot outgoing evidence, default off.
     bool lobby_receive_fidelity{}; // Optional, one-shot receive evidence; default off.
     bool lobby_capture{};      // Optional "lobby_capture": explicit opt-in raw capture (bounded, local).
+    // Stage 4D.2C optional "questnet": QuestNet gameplay transport (PTP + PDP 20001, verified record
+    // subset only). Default off; valid only with lobby_udp "bidirectional".
+    bool questnet{};
 };
 
 // The game's own retained-descriptor formula on the standard (Q) task path, CONFIRMED in

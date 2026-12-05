@@ -3,6 +3,7 @@
 #include "mhnet/pro_control.hpp"
 #include "mhnet/pdp_transport.hpp"
 #include "mhnet/ptp_transport.hpp"
+#include "mhnet/gameplay_filter.hpp"
 #include "mhnet/lobby_codec.hpp"
 #include "mhnet/gameplay_framer.hpp"
 #include "mhnet/lan_policy.hpp"
@@ -24,6 +25,10 @@ struct SessionConfiguration {
     // Stage 4B.5/4B.6 opt-in, default off: experimental minimum Gathering Hall lobby schemas.
     // Never enabled implicitly by joining; grants no gameplay (port 20001) translation.
     bool experimental_hall{};
+    // Stage 4D.2C opt-in, default off: QuestNet gameplay on PTP and PDP 20001. Only frames and
+    // records accepted by gameplay_filter (verified compatible subset, subtype-10 translation)
+    // are carried; everything else is removed. Requires experimental_hall.
+    bool questnet_gameplay{};
     // Stage 4C.2.0 opt-in, default absent (loopback-only owners). When present, the server and
     // local identity address must match it and PRO peers outside its allowlist are not admitted.
     std::optional<LanPolicy> lan{};
@@ -142,6 +147,16 @@ public:
     Status translate_outbound_lobby(const MacAddress& outer_destination, LobbyInput native_datagram, LobbyBytes& out) noexcept;
     Status synthetic_lobby_feed(const MacAddress& source, LobbyDirection direction, LobbyInput input, LobbyBytes& out) noexcept;
     Status synthetic_lobby_finish(const MacAddress& source, LobbyDirection direction, LobbyBytes& out) noexcept;
+    // Stage 4D.2C QuestNet gameplay (questnet_gameplay only). Native-form bytes in, PSP-form on the
+    // wire; receive returns native form. Stream state is per PTP handle and dies with it. A
+    // malformed stream fails the handle (ptp_failed); a malformed datagram is consumed and dropped.
+    // ptp_send_gameplay consumes all input or none (capacity_reached).
+    Status ptp_send_gameplay(TransportHandle handle, TransportInput native_bytes) noexcept;
+    Status ptp_receive_gameplay(TransportHandle handle, std::size_t capacity, TransportBytes& native_out) noexcept;
+    Status pdp_send_gameplay(TransportHandle owner, const MacAddress& destination, TransportInput native_frame,
+                             std::vector<TransportOperation>& out) noexcept;
+    PdpReceiveResult pdp_receive_gameplay(TransportHandle owner, PdpDatagram& native_out) noexcept;
+    GameplayFilterStats gameplay_stats() const noexcept { return gameplay_stats_; }
     Status diagnose_gameplay(TransportHandle handle, TransportInput input, std::vector<TransportBytes>& out) noexcept;
     Status finish_gameplay_diagnostic(TransportHandle handle) noexcept;
 private:
@@ -170,6 +185,11 @@ private:
     std::array<std::optional<SessionPendingOperation>, 128> operations_{}; // Token bookkeeping, no routing/roster.
     struct DiagnosticStream { GameplayStreamKey key{}; GameplayDiagnosticFramer framer; };
     std::array<std::optional<DiagnosticStream>, 16> framers_{};
+    struct GameplayStreams { TransportHandle handle{}; GameplayStreamFilter out{}, in{}; };
+    std::array<std::optional<GameplayStreams>, 16> gameplay_{};
+    GameplayFilterStats gameplay_stats_{};
+    GameplayStreams* gameplay_streams(TransportHandle handle) noexcept;
+    void forget_gameplay(TransportHandle handle) noexcept;
     std::vector<ProControlEvent> control_batch_{}; std::size_t control_cursor_{};
     std::vector<TransportOutcome> pdp_batch_{}; std::size_t pdp_cursor_{};
     std::vector<PtpOutcome> ptp_batch_{}; std::size_t ptp_cursor_{};

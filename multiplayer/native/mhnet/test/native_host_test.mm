@@ -1296,6 +1296,93 @@ static std::vector<std::uint8_t> quest_test_participant(bool psp) {
     body.push_back(0); body.push_back(static_cast<std::uint8_t>(n)); body.resize(body.size()+n,0);
     body[22+(psp?0x9f:0xb9)]=2; return body;
 }
+// Stage 4D.2C: QuestNet gameplay through the installed hooks, owner thread and scripted sockets.
+class FakeTcp final : public PtpSocketSyscalls {
+public:
+    mutable std::mutex m;
+    int next_fd{400}; std::map<int, TransportEndpoint> connected_to; std::map<int, std::vector<std::uint8_t>> sent;
+    std::map<int, std::deque<std::vector<std::uint8_t>>> inbox; std::vector<int> closed; bool connect_done{};
+    PtpSocketCall open() noexcept override { std::lock_guard<std::mutex> l(m); return {next_fd++, 0}; }
+    PtpSocketCall configure(int) noexcept override { return {0, 0}; }
+    PtpSocketCall bind(int, TransportEndpoint) noexcept override { return {0, 0}; }
+    PtpSocketCall listen(int) noexcept override { return {0, 0}; }
+    PtpSocketCall connect(int fd, TransportEndpoint e) noexcept override { std::lock_guard<std::mutex> l(m); connected_to[fd] = e; return {0, 0}; }
+    PtpSocketCall connected(int) noexcept override { std::lock_guard<std::mutex> l(m); return {connect_done ? 1 : 0, 0}; }
+    PtpSocketCall accept(int, TransportEndpoint&) noexcept override { return {-1, EAGAIN}; }
+    PtpSocketCall send(int fd, const std::uint8_t* d, std::size_t n) noexcept override {
+        std::lock_guard<std::mutex> l(m); sent[fd].insert(sent[fd].end(), d, d + n); return {static_cast<std::int64_t>(n), 0};
+    }
+    PtpSocketCall receive(int fd, std::uint8_t* d, std::size_t cap) noexcept override {
+        std::lock_guard<std::mutex> l(m); auto& q = inbox[fd];
+        if (q.empty()) return {-1, EAGAIN};
+        const auto k = std::min(cap, q.front().size()); std::copy_n(q.front().begin(), k, d);
+        q.front().erase(q.front().begin(), q.front().begin() + static_cast<std::ptrdiff_t>(k)); if (q.front().empty()) q.pop_front();
+        return {static_cast<std::int64_t>(k), 0};
+    }
+    PtpSocketCall close(int fd) noexcept override { std::lock_guard<std::mutex> l(m); closed.push_back(fd); return {0, 0}; }
+};
+static std::vector<std::uint8_t> qn_record(unsigned family, unsigned subtype, std::size_t payload) {
+    std::vector<std::uint8_t> r(4 + payload); r[0] = static_cast<std::uint8_t>(4 + payload); r[2] = static_cast<std::uint8_t>(subtype); r[3] = static_cast<std::uint8_t>(family);
+    for (std::size_t i = 4; i < r.size(); ++i) r[i] = static_cast<std::uint8_t>(0x20 + i); return r;
+}
+static std::vector<std::uint8_t> qn_movement(bool psp) {
+    auto r = qn_record(2, 10, psp ? 0x18 : 0x14); r[1] = 1;
+    if (psp) { r[0x12] = r[0x13] = 0; r[0x18] = 0x5A; r[0x19] = 0xA5; r[0x1A] = r[0x1B] = 0; } else { r[0x12] = 0x5A; r[0x13] = 0xA5; }
+    return r;
+}
+static std::vector<std::uint8_t> qn_frame(unsigned category, std::initializer_list<std::vector<std::uint8_t>> records) {
+    std::vector<std::uint8_t> f{0, static_cast<std::uint8_t>(category), 1, 2, 0, 7};   // Sender: game index 1.
+    for (const auto& r : records) f.insert(f.end(), r.begin(), r.end());
+    f[0] = static_cast<std::uint8_t>(f.size()); return f;
+}
+static void test_questnet_transport(GameCenterSupport* g) {
+    FakePro pro; pro.members={remote()}; FakeUdp udp; FakeTcp tcp;
+    MHNetNativeTestEnvironment e;
+    e.config_path = write_config("questnet.json", config_with("\"lobby_udp\": \"bidirectional\", \"questnet\": true").c_str());
+    e.calls = &pro; e.interfaces = &g_ifs; e.thread.busy_interval_ms = 1; e.thread.idle_interval_ms = 5;
+    e.lobby_mode = LobbyUdpMode::bidirectional; e.udp_calls = &udp; e.questnet = true; e.tcp_calls = &tcp;
+    CHECK(mhnet_native_test_reset_runtime(e)); clear_calls();
+    [g authenticatePlayer];
+    NativePeerAlias alias{}; CHECK(encode_unicast(remote().mac, alias) == Status::ok);
+    CHECK([g TcpConnect:0] == -1);                                      // No slot yet.
+    enter(g); CHECK(poll_first(g,kFlagSuccess)==kFlagSuccess);
+    auto* owner=mhnet_native_test_owner(); auto* adapter=mhnet_native_test_adapter();
+    CHECK([g UdpOpen]==1);
+    CHECK(wait_for([&] { ReceiveContext c; return adapter->receive_request(c) && adapter->receive_ready(c); }));
+    // PDP 20001 native -> PSP: subtype-10 movement translated, monster record removed.
+    const auto native_dgram = qn_frame(3, {qn_movement(false), qn_record(8, 1, 6)});
+    CHECK([g sendUDPALL:envelope(native_dgram,0,20001)]==0);
+    CHECK(wait_for([&] { std::lock_guard<std::mutex> lock(udp.m); return udp.sent.size()==1; }));
+    { std::lock_guard<std::mutex> lock(udp.m); CHECK(udp.sent[0] == qn_frame(3, {qn_movement(true)})); }
+    // PSP -> native on 20001.
+    udp.inject(20001, remote().ipv4, 20001, qn_frame(3, {qn_movement(true), qn_record(7, 1, 2)}));
+    CHECK(wait_for([&] { return owner->stats().gameplay_rx_enqueued==1; }));
+    std::uint8_t data[256]; char sender[16]; unsigned short port{};
+    const auto expected = qn_frame(3, {qn_movement(false)});
+    CHECK([g receiveUDP:data maxLength:256 sender:sender recvPort:&port]==static_cast<int>(expected.size()) && port==20001);
+    CHECK(std::equal(expected.begin(), expected.end(), data) && std::memcmp(sender, alias.data(), 16) == 0);
+    // Native TcpOpen/Connect -> real TCP connect to the peer at 20000 + index; original return values.
+    const int slot = [g TcpOpen:reinterpret_cast<const char*>(alias.data()) port:20001];
+    CHECK(slot == 0 && [g TcpConnect:slot] == 0);
+    CHECK(wait_for([&] { std::lock_guard<std::mutex> l(tcp.m); return tcp.connected_to.count(400) == 1; }));
+    { std::lock_guard<std::mutex> l(tcp.m); CHECK(tcp.connected_to[400].port == 20001 && tcp.connected_to[400].ipv4 == remote().ipv4); tcp.connect_done = true; }
+    CHECK(wait_for([&] { return [g TcpConnect:slot] == 1; }));
+    const auto stream_native = qn_frame(2, {qn_record(2, 1, 0x2C), qn_movement(false)});
+    CHECK([g TcpSend:slot senddata:stream_native.data() sendlen:static_cast<int>(stream_native.size())] == 0);
+    const auto stream_wire = qn_frame(2, {qn_record(2, 1, 0x2C), qn_movement(true)});
+    CHECK(wait_for([&] { std::lock_guard<std::mutex> l(tcp.m); return tcp.sent[400] == stream_wire; }));
+    { std::lock_guard<std::mutex> l(tcp.m); tcp.inbox[400].push_back(std::vector<std::uint8_t>(stream_wire.begin(), stream_wire.begin() + 9));
+      tcp.inbox[400].push_back(std::vector<std::uint8_t>(stream_wire.begin() + 9, stream_wire.end())); }
+    std::vector<std::uint8_t> got;
+    CHECK(wait_for([&] { int n = [g TcpRecv:slot recvdata:data recvlen:256]; if (n > 0) got.insert(got.end(), data, data + n); return got.size() >= stream_native.size(); }));
+    CHECK(got == stream_native);
+    // Session end retires the slots and closes the TCP descriptor.
+    cancel_wrapper(g,false); CHECK(wait_for([&] { return adapter->outstanding()==0 && pro.live()==0; }));
+    CHECK(wait_for([&] { std::lock_guard<std::mutex> l(tcp.m); return std::find(tcp.closed.begin(), tcp.closed.end(), 400) != tcp.closed.end(); }));
+    CHECK([g TcpConnect:slot] == -1 && [g TcpRecv:slot recvdata:data recvlen:8] == -1);
+    CHECK(owner->stats().stream_connected == 1 && owner->stats().gameplay_tx_sent == 1);
+    CHECK(calls_total()==0); mhnet_native_shutdown();
+}
 static void test_quest_workflow(GameCenterSupport* g) {
     const MacAddress local{2,0x4d,0x48,0,0,1};
     for (bool writer_failure : {false,true}) {
@@ -1890,6 +1977,7 @@ int main(int argc, char** argv) {
         test_lobby_modes(g);
         test_lobby_bidirectional(g);
         test_quest_workflow(g);
+        test_questnet_transport(g);
         test_lobby_dry_run(g, mhnet_probe::log_path());
         test_lobby_capture(g);
         test_lobby_capture_default_limit(g);

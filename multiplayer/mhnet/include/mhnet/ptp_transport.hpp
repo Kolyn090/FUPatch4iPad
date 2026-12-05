@@ -14,6 +14,10 @@ struct PtpOptions {
     std::size_t resources{8}, outbound_bytes{0x2000}, receive_bytes{8192};
     std::size_t writes_per_connection{16}, completions{128};
     TransportTime connect_timeout_ms{5000}, accept_timeout_ms{5000}, write_timeout_ms{5000};
+    // Stage 4D.2C QuestNet port rule: connectors bind an ephemeral source port (PSP 088A754C and
+    // native 100009248 open with source port 0) and listeners accept any remote source port; the
+    // peer is still resolved and checked by IPv4 identity. Default keeps the Stage 4A model.
+    bool ephemeral_connector_ports{};
 };
 struct PtpPendingWrite { TransportWriteToken token{}; SimResource resource{}; TransportBytes bytes{}; };
 struct PtpConnectionView {

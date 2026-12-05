@@ -99,7 +99,7 @@ Status PtpTransport::make(MembershipGeneration gen, std::uint32_t local_index, s
         ((listener && c->phase == PtpPhase::listening) || (!listener && c->peer == peer && c->remote.port == remote_port && c->phase != PtpPhase::listening))) return Status::endpoint_conflict;
     detail::ResourceGuard resource(io_);
     status = io_.create(SimResourceKind::stream, resource.id); if (status != Status::ok) return status;
-    const TransportEndpoint local{s.peers.front().peer.ipv4, local_port};
+    const TransportEndpoint local{s.peers.front().peer.ipv4, static_cast<std::uint16_t>(!listener && options_.ephemeral_connector_ports ? 0 : local_port)};
     status = io_.bind(resource.id, local); if (status != Status::ok) return status;
     if (listener) { status = io_.listen(resource.id); if (status != Status::ok) return status; }
     const TransportHandle key{gen, ++next_id_};
@@ -169,7 +169,7 @@ Status PtpTransport::complete_accept(TransportOperation op, Status result, Trans
     detail::ResourceGuard resource(io_);
     status = io_.accept(c->resource, resource.id);
     if (status != Status::ok) { complete(*c, status); return Status::ok; }
-    if (resolved != Status::ok || peer.local || (c->peer && *c->peer != peer.peer.mac) || c->remote.port != remote.port) {
+    if (resolved != Status::ok || peer.local || (c->peer && *c->peer != peer.peer.mac) || (!options_.ephemeral_connector_ports && c->remote.port != remote.port)) {
         complete(*c, resolved != Status::ok ? resolved : peer.local ? Status::local_identity : Status::endpoint_conflict);
         return Status::ok; // Guard closes rejected accepted resource; listener remains usable.
     }

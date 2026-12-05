@@ -619,11 +619,15 @@ void Adapter::configure_outbound(OutboundLobbyQueue& queue, LobbyUdpMode effecti
     std::lock_guard<std::mutex> lock(state_mutex_);
     outbound_queue_ = &queue; outbound_mode_ = effective;
 }
+void Adapter::configure_gameplay_outbound(OutboundLobbyQueue& queue) noexcept {
+    std::lock_guard<std::mutex> lock(state_mutex_); gameplay_queue_ = &queue;
+}
 OutboundAdmission Adapter::admit_outbound(const MacAddress& destination, const std::uint8_t* bytes,
-                                         std::size_t size, std::uint64_t now) {
+                                         std::size_t size, std::uint64_t now, std::uint16_t port) {
     std::lock_guard<std::mutex> lock(state_mutex_);
     if (mode() != BackendMode::mhnet || attempt_ != AttemptState::matched || backend_disabled_) return OutboundAdmission::unmatched;
-    if (!outbound_queue_ || !bytes || size == 0) return OutboundAdmission::invalid;
+    auto* queue = port == 10000 ? outbound_queue_ : port == 20001 ? gameplay_queue_ : nullptr;
+    if (!queue || !bytes || size == 0) return OutboundAdmission::invalid;
     if (size > kLobbyEntryBytes) return OutboundAdmission::too_large;
     OutboundStamp stamp;
     stamp.lifetime = receive_token_locked(); stamp.core_generation = core_generation_;
@@ -638,7 +642,7 @@ OutboundAdmission Adapter::admit_outbound(const MacAddress& destination, const s
     if (!broadcast && stamp.count != 1) return OutboundAdmission::invalid;
     if (outbound_mode_ == LobbyUdpMode::bidirectional && (!receive_eligible_locked() ||
         !stamp.core_generation || !stamp.routing_revision || !stamp.resource)) return OutboundAdmission::invalid;
-    switch (outbound_queue_->push(outer, bytes, size, now, stamp)) {
+    switch (queue->push(outer, bytes, size, now, stamp, port)) {
     case OutboundLobbyQueue::Push::ok: return OutboundAdmission::ok;
     case OutboundLobbyQueue::Push::full: return OutboundAdmission::full;
     case OutboundLobbyQueue::Push::closed: return OutboundAdmission::closed;

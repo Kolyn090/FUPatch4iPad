@@ -22,6 +22,7 @@ inline constexpr std::uint16_t kLobbyPort = 10000;      // Logical lobby port (g
 
 struct OutboundLobbyEntry {
     PeerTicket destination{};
+    std::uint16_t port{kLobbyPort};      // 10000 lobby; 20001 QuestNet gameplay (separate queue).
     OutboundStamp stamp{};
     std::uint64_t sequence{}, enqueued_ms{};
     std::size_t size{};
@@ -38,7 +39,8 @@ public:
     explicit OutboundLobbyQueue(std::size_t capacity = 32);   // Allocates once (not on a game thread).
     OutboundLobbyQueue(const OutboundLobbyQueue&) = delete; OutboundLobbyQueue& operator=(const OutboundLobbyQueue&) = delete;
     // Producer (game thread): copies `size` bytes; the caller's buffer may be released on return.
-    Push push(const PeerTicket& destination, const std::uint8_t* data, std::size_t size, std::uint64_t now_ms, const OutboundStamp& stamp = {}) noexcept;
+    Push push(const PeerTicket& destination, const std::uint8_t* data, std::size_t size, std::uint64_t now_ms, const OutboundStamp& stamp = {},
+              std::uint16_t port = kLobbyPort) noexcept;
     // Consumer (owner thread): FIFO.
     bool pop(OutboundLobbyEntry& out) noexcept;
     // Discards every queued entry (generation end); returns how many.
@@ -145,4 +147,70 @@ std::uint16_t native_lobby_key(const std::uint8_t* data, std::size_t size) noexc
 // A queue-policy scan over codec-validated bytes, not new codec validation: a malformed walk
 // conservatively returns false. Used by the inbound producer to set the §9.3 critical flag.
 bool native_lobby_critical(const std::uint8_t* data, std::size_t size) noexcept;
+
+// Stage 4D.2C native QuestNet stream slots. The game's seven GameCenterSupport Tcp* methods keep their
+// original return contract (CONFIRMED 0x100455DAC..0x100456374, ORIGINAL_MULTIPLAYER_LOGIC section 16):
+// four slots; open/listen return a slot or -1; connect returns -1 unused, -2 not matching,
+// -3 empty peer, 0 pending, 1 connected; accept turns the listening slot itself into the
+// connection and returns 1 once (sender alias + listen port), 0 while pending; send copies the whole
+// buffer and returns 0, or 1 on failure; recv returns -1 when not matching / unused / not connected,
+// otherwise the number of bytes copied (0 = none). Unlike the original GameKit message queue, recv is
+// a byte stream and never drops the unread remainder (the game's framer accumulates records).
+// Game threads use the public API; the owner thread uses the owner API. One leaf mutex; no I/O.
+inline constexpr std::size_t kStreamSlots = 4;
+inline constexpr std::size_t kStreamRingBytes = 65536;
+enum class StreamSlotState : std::uint8_t { free, connector, listener, connected, broken };
+struct StreamSlotView {
+    int slot{-1}; std::uint64_t incarnation{}, generation{};
+    StreamSlotState state{StreamSlotState::free};
+    bool connect_requested{}; std::uint16_t port{}; NativePeerAlias peer{};
+    std::size_t outbound{}, inbound_space{};
+};
+struct StreamSlotStats {
+    std::uint64_t opened{}, listened{}, connected{}, accepted{}, broken{}, closed{}, reset{};
+    std::uint64_t sent_bytes{}, send_failures{}, received_bytes{}, owner_out_bytes{}, owner_in_bytes{};
+};
+class NativeStreamSlots {
+public:
+    NativeStreamSlots();
+    NativeStreamSlots(const NativeStreamSlots&) = delete; NativeStreamSlots& operator=(const NativeStreamSlots&) = delete;
+    // Game threads.
+    int open(const char* peer16, std::uint16_t port, std::uint64_t generation) noexcept;
+    int listen(std::uint16_t port, std::uint64_t generation) noexcept;
+    int connect(int slot, bool matching) noexcept;
+    int accept(int slot, bool matching, char* sender16, unsigned short* port) noexcept;
+    int send(int slot, bool matching, const void* data, int length) noexcept;
+    int recv(int slot, bool matching, void* data, int length) noexcept;
+    void close(int slot) noexcept;
+    // Owner thread.
+    std::size_t views(std::array<StreamSlotView, kStreamSlots>& out) const noexcept;
+    void mark_connected(int slot, std::uint64_t incarnation, const NativePeerAlias& peer) noexcept;
+    void mark_broken(int slot, std::uint64_t incarnation) noexcept;
+    std::size_t peek_outbound(int slot, std::uint64_t incarnation, std::uint8_t* out, std::size_t max) const noexcept;
+    void drop_outbound(int slot, std::uint64_t incarnation, std::size_t n) noexcept;
+    bool put_inbound(int slot, std::uint64_t incarnation, const std::uint8_t* data, std::size_t n) noexcept;
+    void reset() noexcept;                                // Session end: every slot becomes unused.
+    StreamSlotStats stats() const noexcept;
+private:
+    struct Ring {
+        std::vector<std::uint8_t> bytes; std::size_t head{}, size{};
+        std::size_t space() const noexcept { return bytes.size() - size; }
+        void clear() noexcept { head = size = 0; }
+        bool push(const std::uint8_t* d, std::size_t n) noexcept;
+        std::size_t peek(std::uint8_t* d, std::size_t n) const noexcept;
+        void drop(std::size_t n) noexcept;
+    };
+    struct Slot {
+        StreamSlotState state{StreamSlotState::free}; std::uint64_t incarnation{}, generation{};
+        bool connect_requested{}, accept_reported{}; std::uint16_t port{}; NativePeerAlias peer{};
+        Ring out, in;
+    };
+    Slot* live(int slot, std::uint64_t incarnation) noexcept;
+    const Slot* live(int slot, std::uint64_t incarnation) const noexcept;
+    int claim(std::uint16_t port, std::uint64_t generation, StreamSlotState state) noexcept;
+    mutable std::mutex mutex_;
+    std::array<Slot, kStreamSlots> slots_{};
+    std::uint64_t next_incarnation_{};
+    StreamSlotStats stats_{};
+};
 } // namespace mhnet::native

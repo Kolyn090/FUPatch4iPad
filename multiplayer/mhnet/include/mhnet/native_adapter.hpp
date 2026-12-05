@@ -231,7 +231,11 @@ public:
     std::uint64_t receive_flushed() const;
     ReceiveLedgerSnapshot receive_ledger(const NativeReceiveStats& stats) const;
     void configure_outbound(OutboundLobbyQueue& queue, LobbyUdpMode effective);
-    OutboundAdmission admit_outbound(const MacAddress& destination, const std::uint8_t*, std::size_t, std::uint64_t now);
+    OutboundAdmission admit_outbound(const MacAddress& destination, const std::uint8_t*, std::size_t, std::uint64_t now,
+                                     std::uint16_t port = 10000);
+    // Stage 4D.2C: separate bounded queue for QuestNet gameplay datagrams (port 20001), so gameplay
+    // volume can never displace lobby datagrams. Without it, port 20001 admission is refused.
+    void configure_gameplay_outbound(OutboundLobbyQueue& queue) noexcept;
     bool outbound_valid(const OutboundStamp&) const;
     bool commit_send(SendPermit&);
     void settle_send(SendPermit&);
@@ -327,6 +331,7 @@ private:
     ReceiveAdmissionSnapshot receive_admission_{};
     InboundLobbyQueue* receive_queue_{};
     OutboundLobbyQueue* outbound_queue_{};
+    OutboundLobbyQueue* gameplay_queue_{};
     LobbyUdpMode outbound_mode_{LobbyUdpMode::disabled};
     MembershipGeneration core_generation_{};
     std::uint64_t routing_revision_{};

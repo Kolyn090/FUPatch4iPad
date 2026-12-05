@@ -9,7 +9,8 @@ namespace mhnet::native {
 OutboundLobbyQueue::OutboundLobbyQueue(std::size_t capacity) : slots_(capacity == 0 ? 1 : capacity) {}
 
 OutboundLobbyQueue::Push OutboundLobbyQueue::push(const PeerTicket& destination, const std::uint8_t* data,
-                                                  std::size_t size, std::uint64_t now_ms, const OutboundStamp& stamp) noexcept {
+                                                  std::size_t size, std::uint64_t now_ms, const OutboundStamp& stamp,
+                                                  std::uint16_t port) noexcept {
     if (size > kLobbyEntryBytes || (size != 0 && data == nullptr)) {
         std::lock_guard<std::mutex> l(mutex_); ++stats_.too_large; return Push::too_large;
     }
@@ -17,7 +18,7 @@ OutboundLobbyQueue::Push OutboundLobbyQueue::push(const PeerTicket& destination,
     if (closed_) { ++stats_.closed; return Push::closed; }
     if (count_ == slots_.size()) { ++stats_.full; return Push::full; }
     auto& e = slots_[(head_ + count_) % slots_.size()];
-    e.stamp = stamp; e.destination = destination; e.sequence = ++next_sequence_; e.enqueued_ms = now_ms; e.size = size;
+    e.stamp = stamp; e.destination = destination; e.port = port; e.sequence = ++next_sequence_; e.enqueued_ms = now_ms; e.size = size;
     if (size) std::memcpy(e.bytes.data(), data, size);       // Copy before the caller releases its buffer.
     ++count_; ++stats_.pushed; stats_.high_water = std::max(stats_.high_water, count_);
     return Push::ok;
@@ -27,7 +28,7 @@ bool OutboundLobbyQueue::pop(OutboundLobbyEntry& out) noexcept {
     std::lock_guard<std::mutex> l(mutex_);
     if (count_ == 0) return false;
     auto& e = slots_[head_];
-    out.stamp = e.stamp; out.destination = e.destination; out.sequence = e.sequence; out.enqueued_ms = e.enqueued_ms; out.size = e.size;
+    out.stamp = e.stamp; out.destination = e.destination; out.port = e.port; out.sequence = e.sequence; out.enqueued_ms = e.enqueued_ms; out.size = e.size;
     std::memcpy(out.bytes.data(), e.bytes.data(), e.size);
     head_ = (head_ + 1) % slots_.size(); --count_; ++stats_.popped;
     return true;
@@ -159,4 +160,143 @@ bool native_lobby_critical(const std::uint8_t* data, std::size_t size) noexcept 
     }
     return false;
 }
+
+// ---------------------------------------------------------------- Stage 4D.2C stream slots
+bool NativeStreamSlots::Ring::push(const std::uint8_t* d, std::size_t n) noexcept {
+    if (n > space()) return false;
+    for (std::size_t i = 0; i < n; ++i) bytes[(head + size + i) % bytes.size()] = d[i];
+    size += n; return true;
+}
+std::size_t NativeStreamSlots::Ring::peek(std::uint8_t* d, std::size_t n) const noexcept {
+    const auto count = std::min(n, size);
+    for (std::size_t i = 0; i < count; ++i) d[i] = bytes[(head + i) % bytes.size()];
+    return count;
+}
+void NativeStreamSlots::Ring::drop(std::size_t n) noexcept {
+    n = std::min(n, size); head = (head + n) % bytes.size(); size -= n;
+}
+NativeStreamSlots::NativeStreamSlots() {
+    for (auto& s : slots_) { s.out.bytes.assign(kStreamRingBytes, 0); s.in.bytes.assign(kStreamRingBytes, 0); }
+}
+NativeStreamSlots::Slot* NativeStreamSlots::live(int slot, std::uint64_t incarnation) noexcept {
+    if (slot < 0 || static_cast<std::size_t>(slot) >= kStreamSlots) return nullptr;
+    auto& s = slots_[static_cast<std::size_t>(slot)];
+    return s.state != StreamSlotState::free && s.incarnation == incarnation ? &s : nullptr;
+}
+const NativeStreamSlots::Slot* NativeStreamSlots::live(int slot, std::uint64_t incarnation) const noexcept {
+    return const_cast<NativeStreamSlots*>(this)->live(slot, incarnation);
+}
+int NativeStreamSlots::claim(std::uint16_t port, std::uint64_t generation, StreamSlotState state) noexcept {
+    for (std::size_t i = 0; i < kStreamSlots; ++i) {
+        auto& s = slots_[i];
+        if (s.state != StreamSlotState::free) continue;
+        s.state = state; s.incarnation = ++next_incarnation_; s.generation = generation; s.port = port;
+        s.connect_requested = s.accept_reported = false; s.peer = {}; s.out.clear(); s.in.clear();
+        return static_cast<int>(i);
+    }
+    return -1;
+}
+int NativeStreamSlots::open(const char* peer16, std::uint16_t port, std::uint64_t generation) noexcept {
+    std::lock_guard<std::mutex> l(mutex_);
+    const int slot = claim(port, generation, StreamSlotState::connector);
+    if (slot >= 0) {
+        if (peer16) std::memcpy(slots_[static_cast<std::size_t>(slot)].peer.data(), peer16, 16);
+        ++stats_.opened;
+    }
+    return slot;
+}
+int NativeStreamSlots::listen(std::uint16_t port, std::uint64_t generation) noexcept {
+    std::lock_guard<std::mutex> l(mutex_);
+    const int slot = claim(port, generation, StreamSlotState::listener);
+    if (slot >= 0) ++stats_.listened;
+    return slot;
+}
+int NativeStreamSlots::connect(int slot, bool matching) noexcept {
+    std::lock_guard<std::mutex> l(mutex_);
+    if (slot < 0 || static_cast<std::size_t>(slot) >= kStreamSlots || slots_[static_cast<std::size_t>(slot)].state == StreamSlotState::free) return -1;
+    if (!matching) return -2;
+    auto& s = slots_[static_cast<std::size_t>(slot)];
+    if (s.peer[0] == 0) return -3;
+    if (s.state == StreamSlotState::connected) return 1;
+    if (s.state == StreamSlotState::connector) s.connect_requested = true;
+    return 0;   // Pending; a failed attempt also stays pending until the game's own retry closes it.
+}
+int NativeStreamSlots::accept(int slot, bool matching, char* sender16, unsigned short* port) noexcept {
+    std::lock_guard<std::mutex> l(mutex_);
+    if (slot < 0 || static_cast<std::size_t>(slot) >= kStreamSlots || slots_[static_cast<std::size_t>(slot)].state == StreamSlotState::free) return -1;
+    if (!matching) return -2;
+    auto& s = slots_[static_cast<std::size_t>(slot)];
+    if (s.state != StreamSlotState::connected || s.accept_reported || !sender16 || !port) return 0;
+    std::memcpy(sender16, s.peer.data(), 16); *port = s.port; s.accept_reported = true;
+    return 1;
+}
+int NativeStreamSlots::send(int slot, bool matching, const void* data, int length) noexcept {
+    std::lock_guard<std::mutex> l(mutex_);
+    if (!matching || slot < 0 || static_cast<std::size_t>(slot) >= kStreamSlots) return -1;
+    auto& s = slots_[static_cast<std::size_t>(slot)];
+    if (s.state == StreamSlotState::free || (s.state != StreamSlotState::connected && s.state != StreamSlotState::broken)) return -1;
+    if (s.state == StreamSlotState::broken || length <= 0 || !data ||
+        !s.out.push(static_cast<const std::uint8_t*>(data), static_cast<std::size_t>(length))) { ++stats_.send_failures; return 1; }
+    stats_.sent_bytes += static_cast<std::uint64_t>(length);
+    return 0;
+}
+int NativeStreamSlots::recv(int slot, bool matching, void* data, int length) noexcept {
+    std::lock_guard<std::mutex> l(mutex_);
+    if (!matching || slot < 0 || static_cast<std::size_t>(slot) >= kStreamSlots) return -1;
+    auto& s = slots_[static_cast<std::size_t>(slot)];
+    if (s.state != StreamSlotState::connected && s.state != StreamSlotState::broken) return -1;
+    if (length <= 0 || !data) return 0;
+    const auto n = s.in.peek(static_cast<std::uint8_t*>(data), static_cast<std::size_t>(length));
+    s.in.drop(n); stats_.received_bytes += n;
+    return static_cast<int>(n);
+}
+void NativeStreamSlots::close(int slot) noexcept {
+    std::lock_guard<std::mutex> l(mutex_);
+    if (slot < 0 || static_cast<std::size_t>(slot) >= kStreamSlots) return;
+    auto& s = slots_[static_cast<std::size_t>(slot)];
+    if (s.state == StreamSlotState::free) return;
+    s.state = StreamSlotState::free; s.out.clear(); s.in.clear(); ++stats_.closed;
+}
+std::size_t NativeStreamSlots::views(std::array<StreamSlotView, kStreamSlots>& out) const noexcept {
+    std::lock_guard<std::mutex> l(mutex_);
+    std::size_t n = 0;
+    for (std::size_t i = 0; i < kStreamSlots; ++i) {
+        const auto& s = slots_[i];
+        if (s.state == StreamSlotState::free) continue;
+        out[n++] = StreamSlotView{static_cast<int>(i), s.incarnation, s.generation, s.state, s.connect_requested, s.port, s.peer, s.out.size, s.in.space()};
+    }
+    return n;
+}
+void NativeStreamSlots::mark_connected(int slot, std::uint64_t inc, const NativePeerAlias& peer) noexcept {
+    std::lock_guard<std::mutex> l(mutex_);
+    auto* s = live(slot, inc);
+    if (!s || (s->state != StreamSlotState::connector && s->state != StreamSlotState::listener)) return;
+    if (s->state == StreamSlotState::listener) { s->peer = peer; ++stats_.accepted; } else ++stats_.connected;
+    s->state = StreamSlotState::connected;
+}
+void NativeStreamSlots::mark_broken(int slot, std::uint64_t inc) noexcept {
+    std::lock_guard<std::mutex> l(mutex_);
+    auto* s = live(slot, inc);
+    if (s && s->state == StreamSlotState::connected) { s->state = StreamSlotState::broken; s->out.clear(); ++stats_.broken; }
+}
+std::size_t NativeStreamSlots::peek_outbound(int slot, std::uint64_t inc, std::uint8_t* out, std::size_t max) const noexcept {
+    std::lock_guard<std::mutex> l(mutex_);
+    const auto* s = live(slot, inc);
+    return s && s->state == StreamSlotState::connected ? s->out.peek(out, max) : 0;
+}
+void NativeStreamSlots::drop_outbound(int slot, std::uint64_t inc, std::size_t n) noexcept {
+    std::lock_guard<std::mutex> l(mutex_);
+    if (auto* s = live(slot, inc)) { s->out.drop(n); stats_.owner_out_bytes += n; }
+}
+bool NativeStreamSlots::put_inbound(int slot, std::uint64_t inc, const std::uint8_t* data, std::size_t n) noexcept {
+    std::lock_guard<std::mutex> l(mutex_);
+    auto* s = live(slot, inc);
+    if (!s || (s->state != StreamSlotState::connected && s->state != StreamSlotState::broken) || !s->in.push(data, n)) return false;
+    stats_.owner_in_bytes += n; return true;
+}
+void NativeStreamSlots::reset() noexcept {
+    std::lock_guard<std::mutex> l(mutex_);
+    for (auto& s : slots_) if (s.state != StreamSlotState::free) { s.state = StreamSlotState::free; s.out.clear(); s.in.clear(); ++stats_.reset; }
+}
+StreamSlotStats NativeStreamSlots::stats() const noexcept { std::lock_guard<std::mutex> l(mutex_); return stats_; }
 } // namespace mhnet::native
