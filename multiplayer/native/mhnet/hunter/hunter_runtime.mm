@@ -67,7 +67,7 @@ private:
     auto append=[&](const char* line,int length){if(length<0||static_cast<std::size_t>(length)>=2048||size+static_cast<std::size_t>(length)>byte_limit)return false;
         std::memcpy(bytes.get()+size,line,static_cast<std::size_t>(length));size+=static_cast<std::size_t>(length);return true;};
     char line[2048];
-    n=std::snprintf(line,sizeof line,"{\"format\":\"MHNHUNT1\",\"version\":\"4D.3B-monster-sync-1\",\"generation\":%llu,\"start_ms\":%llu,\"records\":%zu,\"finish_reason\":%u,\"collisions\":%u,\"read_failures\":%u}\n",
+    n=std::snprintf(line,sizeof line,"{\"format\":\"MHNHUNT1\",\"version\":\"4D.3C-peer-presence-2\",\"generation\":%llu,\"start_ms\":%llu,\"records\":%zu,\"finish_reason\":%u,\"collisions\":%u,\"read_failures\":%u}\n",
         static_cast<unsigned long long>(capture.generation),static_cast<unsigned long long>(capture.start),capture.count,capture.finish_reason,capture.collisions.load(),capture.read_failures.load());
     bool ok=append(line,n);
     for(std::size_t i=0;ok&&i<capture.count;++i){const auto& r=capture.records[i];

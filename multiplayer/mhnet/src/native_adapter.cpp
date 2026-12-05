@@ -277,7 +277,7 @@ void Adapter::delete_player(const char* name16, bool roster_timeout) {
         NativePeerAlias peer{};
         if (!p.ticket.incarnation || encode_unicast(p.ticket.mac,peer)!=Status::ok || peer!=alias) continue;
         if (roster_timeout && outbound_mode_==LobbyUdpMode::bidirectional && receive_eligible_locked() &&
-            receive_acknowledged_ && ticket_valid_locked(p.ticket) && same_receive_token(p.lifetime,receive_token_locked()) &&
+            (receive_acknowledged_ || presence_carried_) && ticket_valid_locked(p.ticket) && same_receive_token(p.lifetime,receive_token_locked()) &&
             p.credited && !p.departed && !p.retired && p.silent_ticks<kPresenceTimeoutTicks) {
             p.watching=true; ++stats_.presence_retained; return;
         }
@@ -313,7 +313,7 @@ void Adapter::invalidate_receive_locked() {
     // until the peer incarnation/session ends; old traffic cannot revive a departed peer.
     for (auto& p:presence_) {p.pending=p.credited=p.watching=p.sequence_seen=false;p.silent_ticks=kPresenceTimeoutTicks;p.sequence=0;p.transaction=0;}
     if (fidelity_) fidelity_->abandon();
-    receive_acknowledged_ = false;
+    receive_acknowledged_ = false; presence_carried_ = false;
     if (receive_revision_ == std::numeric_limits<std::uint64_t>::max()) receive_exhausted_ = true;
     else ++receive_revision_;
     if (receive_queue_) receive_flushed_ += receive_queue_->flush();
@@ -418,7 +418,7 @@ InboundPush Adapter::admit_receive(const ReceiveContext& c, const PeerTicket& so
 }
 std::size_t Adapter::flush_receive() {
     std::lock_guard<std::mutex> l(state_mutex_);
-    receive_acknowledged_ = false;
+    receive_acknowledged_ = false; presence_carried_ = false;
     if (fidelity_) fidelity_->abandon();
     const auto n = receive_queue_ ? receive_queue_->flush() : 0;
     receive_flushed_ += n; return n;
@@ -572,7 +572,7 @@ void Adapter::observe_presence(HunterRecord& out) noexcept {
 void Adapter::presence_tick(const PresenceTick& game) {
     const auto now=clock_.now_ms();
     std::lock_guard<std::mutex> l(state_mutex_);
-    if (outbound_mode_!=LobbyUdpMode::bidirectional || !receive_eligible_locked() || !receive_acknowledged_) return;
+    if (outbound_mode_!=LobbyUdpMode::bidirectional || !receive_eligible_locked() || !(receive_acknowledged_ || presence_carried_)) return;
     if (!game.valid || game.count>game.peers.size()) {
         for(auto& p:presence_) {
             p.pending=p.credited=false;
@@ -726,7 +726,38 @@ bool Adapter::publish_locked(const BackendResult& r) {
         routing_revision_ != r.routing_revision || lobby_resource_ != r.lobby_resource;
     for (std::size_t i = 0; i < r.remote_count; ++i)
         if (peers[i].mac != backend_peers_[i].mac || peers[i].incarnation != backend_peers_[i].incarnation) changed = true;
-    if (changed) invalidate_receive_locked();
+    if (changed) {
+        // Stage 4D.3C: a membership-only change (same core generation and lobby resource, so
+        // the same session generation and UDP lifetime) must not cost surviving peers their
+        // presence. Survivors are matched by MAC AND incarnation; their credit, silence count,
+        // sequence/transaction and tombstones carry over, rebound to the new receive token.
+        // The revision bump, queue flush and stale-traffic isolation below are unchanged; a
+        // departed peer's state is dropped, and new or returning incarnations start fresh.
+        const bool membership_only = core_generation_ == r.core_generation && lobby_resource_ == r.lobby_resource;
+        std::array<PresencePeer, kMaxPeers - 1> kept{}; std::size_t kept_count = 0;
+        if (membership_only) {
+            const auto token = receive_token_locked();
+            for (const auto& p : presence_) {
+                if (!p.ticket.incarnation || p.ticket.broadcast || p.ticket.generation != generation_) continue;
+                for (std::size_t i = 0; i < r.remote_count; ++i) {
+                    if (peers[i].mac != p.ticket.mac || peers[i].incarnation != p.ticket.incarnation) continue;
+                    auto k = p;
+                    if (!same_receive_token(p.lifetime, token)) {   // Credit from an older lifetime: tombstones only.
+                        k.pending = k.credited = k.watching = k.sequence_seen = false;
+                        k.silent_ticks = kPresenceTimeoutTicks; k.sequence = 0; k.transaction = 0;
+                    }
+                    kept[kept_count++] = k; break;
+                }
+            }
+        }
+        invalidate_receive_locked();
+        presence_ = {};
+        if (kept_count) {
+            const auto token = receive_token_locked();
+            for (std::size_t i = 0; i < kept_count; ++i) { presence_[i] = kept[i]; presence_[i].lifetime = token; }
+            presence_carried_ = true; ++stats_.presence_carried;
+        }
+    }
     core_generation_ = r.core_generation; routing_revision_ = r.routing_revision;
     lobby_resource_ = r.lobby_resource; remote_ipv4_ = r.remote_ipv4;
     backend_peers_ = peers; backend_peer_count_ = r.remote_count;

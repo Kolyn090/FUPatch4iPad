@@ -9,7 +9,7 @@
 using namespace mhnet;
 using namespace mhnet::native;
 namespace {
-constexpr MacAddress local{2,0x4d,0x48,0,0,1},aMac{0xf8,0x3c,0x60,0x7e,0x1b,0xb7},bMac{2,0x4d,0x48,0,0,3};
+constexpr MacAddress local{2,0x4d,0x48,0,0,1},aMac{0xf8,0x3c,0x60,0x7e,0x1b,0xb7},bMac{2,0x4d,0x48,0,0,3},cMac{2,0x4d,0x48,0,0,4};
 struct ClockFake:Clock {std::atomic<std::uint64_t> value{1000};std::uint64_t now_ms() noexcept override{return value.load();}};
 struct Config:ConfigSource {NativeConfig c;Config(){c.mac=local;c.nickname="MHNet";c.hall.hall=24000;CHECK(native_custom_descriptor(24000,c.hall.room));c.hall.group={'M','H','P','2','Q','0','0','0'};c.lobby_udp=LobbyUdpMode::bidirectional;}
  ConfigStatus load(NativeConfig& out) override{out=c;return ConfigStatus::ok;}};
@@ -33,7 +33,7 @@ struct F {
   if(drain&&(r==InboundPush::ok||r==InboundPush::evicted_oldest_normal)){std::array<std::uint8_t,1024> b{};char sender[16];unsigned short receivedPort=0;CHECK(adapter.deliver_receive(in,b.data(),static_cast<int>(b.size()),sender,&receivedPort,rx)==static_cast<int>(p.size()));CHECK(std::equal(p.begin(),p.end(),b.begin())&&receivedPort==port);}
   return r;
  }
- void pulse(){PresenceTick game;game.valid=true;game.peers[0]=alias();game.peers[1]=alias(bMac);game.count=2;adapter.presence_tick(game);}
+ void pulse(){PresenceTick game;game.valid=true;game.peers[0]=alias();game.peers[1]=alias(bMac);game.peers[2]=alias(cMac);game.count=3;adapter.presence_tick(game);}
  void tick(){clock.value+=33;pulse();}
  void credit(){CHECK(send(progress())==InboundPush::ok);tick();}
  std::vector<std::uint8_t> progress(){auto p=packet(0x6101,2,sequence,transaction);sequence+=186;transaction=static_cast<std::uint16_t>(transaction+3);return p;}
@@ -256,6 +256,53 @@ void quest_presence(){
  CHECK(stale.adapter.admit_receive(old,old.peers[0],kLobbyPort,false,room.data(),room.size())==InboundPush::udp_closed_epoch);
  stale.tick();stale.remove();CHECK(stale.adapter.roster_count()==1);
 }
-void suite(){active_silent();ordinary_departure();admission_and_freshness();identities_reconnection();lifetimes_teardown();callsites();paused_and_failed_observation();replay_progress_and_wrap();outstanding_expiry();concurrency();quest_presence();ready_presence();hall_state_reader();}
+// Stage 4D.3C: unrelated roster additions/removals keep surviving peers' presence.
+HunterRecord seen(F& f,MacAddress mac){HunterRecord h{};h.identity=f.alias(mac);f.adapter.observe_presence(h);return h;}
+void survivor_presence(){
+ // Four hunters (local + A, B, C): all credited, then C departs.
+ F f;CHECK(f.adapter.deliver(f.result(ResultKind::roster,{aMac,bMac,cMac}))==Status::ok);f.activate();
+ std::vector<std::uint8_t> lastA;
+ for(std::size_t i=0;i<3;++i){auto p=f.progress();if(i==0)lastA=p;CHECK(f.send(p,&f.context.peers[i])==InboundPush::ok);}
+ f.tick();for(unsigned i=0;i<50;++i)f.tick();
+ const auto a0=seen(f,aMac),b0=seen(f,bMac);CHECK(a0.presence_observation==1&&(a0.presence_flags&2U)&&a0.silence==50&&(b0.presence_flags&2U)&&b0.silence==50);
+ const auto old=f.context;const auto refreshes=f.adapter.stats().presence_refreshes;
+ CHECK(f.adapter.deliver(f.result(ResultKind::roster,{aMac,bMac}))==Status::ok);
+ CHECK(f.adapter.stats().presence_carried==1&&f.adapter.roster_count()==3);
+ const auto a1=seen(f,aMac),b1=seen(f,bMac);
+ CHECK(a1.incarnation==a0.incarnation&&a1.silence==50&&(a1.presence_flags&2U)&&a1.receive_revision>a0.receive_revision);
+ CHECK(b1.incarnation==b0.incarnation&&b1.silence==50&&(b1.presence_flags&2U));
+ CHECK(seen(f,cMac).presence_observation!=1);   // Departed peer's state removed.
+ // Watchdog immediately after removal, before the receive path is re-acknowledged.
+ f.remove(true,aMac);f.remove(true,bMac);CHECK(f.adapter.roster_count()==3&&f.adapter.stats().presence_retained==2);
+ // Revision bump / stale traffic: the old token and the departed ticket stay rejected.
+ auto data=f.progress();
+ CHECK(f.adapter.admit_receive(old,old.peers[0],kLobbyPort,false,data.data(),data.size())!=InboundPush::ok);
+ f.activate();CHECK(f.context.count==2);
+ CHECK(f.adapter.admit_receive(f.context,old.peers[2],kLobbyPort,false,data.data(),data.size())!=InboundPush::ok);
+ // Sequence state carried: A's replayed announcement does not refresh, fresh progress does.
+ CHECK(f.send(lastA)==InboundPush::ok);f.tick();CHECK(f.adapter.stats().presence_refreshes==refreshes);
+ CHECK(f.send(f.progress())==InboundPush::ok);f.tick();CHECK(f.adapter.stats().presence_refreshes==refreshes+1&&seen(f,aMac).silence==0);
+ // Unrelated addition: C returns with a new incarnation; A and B keep presence, C starts fresh.
+ CHECK(f.adapter.deliver(f.result(ResultKind::roster,{aMac,bMac,cMac}))==Status::ok);
+ CHECK(f.adapter.stats().presence_carried==2&&f.adapter.roster_count()==4);
+ f.remove(true,aMac);f.remove(true,bMac);CHECK(f.adapter.roster_count()==4);
+ f.remove(true,cMac);CHECK(f.adapter.roster_count()==3);   // Returning incarnation has no inherited credit.
+ f.activate();CHECK(f.context.peers[2].incarnation!=old.peers[2].incarnation);
+ // Carried presence still expires honestly: silent B is erased after 601 updates.
+ for(unsigned i=0;i<601;++i){if(i%8==0)CHECK(f.send(f.progress())==InboundPush::ok);f.tick();}
+ CHECK(f.adapter.roster_count()==2);   // B expired, A kept.
+ // Three hunters (local + A, B): B departs, A keeps presence through the watchdog.
+ F three;CHECK(three.adapter.deliver(three.result(ResultKind::roster,{aMac,bMac}))==Status::ok);three.activate();
+ three.credit();CHECK(three.adapter.deliver(three.result(ResultKind::roster,{aMac}))==Status::ok);
+ three.remove();CHECK(three.adapter.roster_count()==2&&three.adapter.stats().presence_retained==1);
+ // Full resets at lifetime boundaries: a UDP lifetime and a session generation still clear presence.
+ F udp;CHECK(udp.adapter.deliver(udp.result(ResultKind::roster,{aMac,bMac}))==Status::ok);udp.activate();udp.credit();
+ udp.adapter.udp_close();udp.adapter.udp_open();CHECK(udp.adapter.deliver(udp.result(ResultKind::roster,{aMac}))==Status::ok);
+ udp.remove();CHECK(udp.adapter.roster_count()==1);
+ F core;CHECK(core.adapter.deliver(core.result(ResultKind::roster,{aMac,bMac}))==Status::ok);core.activate();core.credit();
+ auto moved=core.result(ResultKind::roster,{aMac});moved.lobby_resource=0x55;moved.core_generation=7;
+ CHECK(core.adapter.deliver(moved)==Status::ok);core.remove();CHECK(core.adapter.roster_count()==1&&core.adapter.stats().presence_carried==0);
+}
+void suite(){active_silent();ordinary_departure();admission_and_freshness();identities_reconnection();lifetimes_teardown();callsites();paused_and_failed_observation();replay_progress_and_wrap();outstanding_expiry();concurrency();quest_presence();ready_presence();hall_state_reader();survivor_presence();}
 }
 int main(int argc,char** argv){return test::run("native_presence",argc==2&&std::strcmp(argv[1],"--diagnostic")==0?diagnostic_observation:suite);}

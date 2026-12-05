@@ -92,6 +92,7 @@ public:
 
 struct AdapterStats {
     std::uint64_t presence_refreshes{}, presence_retained{}, presence_expired{};
+    std::uint64_t presence_carried{};   // Stage 4D.3C: membership-only roster changes that kept survivor presence.
     std::uint64_t joins_issued{}, leaves_issued{}, joins_withdrawn{}, retirements{}, ledger_full{};
     std::uint64_t results_accepted{}, results_stale{}, results_rejected{}, config_loads{};
     std::uint64_t attempts{}, refusals{}, deadline_failures{}, udp_dropped{}, tcp_unsupported{};
@@ -312,6 +313,7 @@ private:
         bool pending{}, credited{}, watching{}, departed{}, retired{};
     };
     std::array<PresencePeer,kMaxPeers-1> presence_{};
+    bool presence_carried_{};   // Stage 4D.3C: survivor credit carried across a membership-only change, until re-acknowledged.
 
     ConfigSource& config_source_; Clock& clock_;
     // Single-flight initialization.
