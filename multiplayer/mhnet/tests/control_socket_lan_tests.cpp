@@ -15,6 +15,8 @@ public:
     Interfaces() { add({127,0,0,1}, true, true, true); add({192,168,1,1}, true, true, false); }
     void add(Ipv4Address a, bool up, bool running, bool loopback) { list_value.entries[list_value.count++] = {a, up, running, loopback}; }
     Status list(LocalInterfaceList& out) noexcept override { ++calls; if (result == Status::ok) out = list_value; return result; }
+    Ipv4Address routed{}; Status route_result{Status::not_found};
+    Status route(const TransportEndpoint&, Ipv4Address& out) noexcept override { if (route_result == Status::ok) out = routed; return route_result; }
 };
 
 class Calls final : public ControlSocketSyscalls {
@@ -87,7 +89,7 @@ void lan_creation() {
         auto c = config(); c.lan->server.ipv4 = ip(bad); c.server.ipv4 = c.lan->server.ipv4;
         CHECK(create(c, options(i), calls, s) == Status::invalid_endpoint);
     }
-    { auto c = config(); c.lan->peer_count = 0; CHECK(create(c, options(i), calls, s) == Status::invalid_argument); }
+    { auto c = config(); c.lan->peer_count = 0; CHECK(create(c, options(i), calls, s) == Status::ok && s); s.reset(); }   // Discovery.
     { auto c = config(); c.lan->peers[0] = {127,0,0,1}; CHECK(create(c, options(i), calls, s) == Status::invalid_endpoint); }
     // Local identity address must match the policy (Session check).
     { auto c = config(); c.local = peer(2); CHECK(create(c, options(i), calls, s) == Status::invalid_endpoint); }
@@ -222,7 +224,30 @@ void interface_enumeration_limits() {
     CHECK(c.opened == 0);
 }
 
-void suite() { default_policy_unchanged(); lan_creation(); connection(); interface_recheck_and_generations();
+// Automatic local address: the routed source toward the server when it is an active LAN
+// interface, otherwise the unique active LAN interface sharing the longest prefix with it.
+void local_selection() {
+    Ipv4Address out{};
+    { Interfaces i; CHECK(select_local_interface(kServer, i, out) == Status::ok && out == ip("192.168.1.1")); }   // Prefix fallback.
+    { Interfaces i; i.add(ip("10.0.0.5"), true, true, false); i.add(ip("192.168.2.7"), true, true, false);
+      CHECK(select_local_interface(kServer, i, out) == Status::ok && out == ip("192.168.1.1")); }
+    { Interfaces i; i.add(ip("10.0.0.5"), true, true, false); i.routed = ip("10.0.0.5"); i.route_result = Status::ok;
+      CHECK(select_local_interface(kServer, i, out) == Status::ok && out == ip("10.0.0.5")); }        // Route wins.
+    { Interfaces i; i.routed = ip("192.168.1.77"); i.route_result = Status::ok;                        // Route not an interface.
+      CHECK(select_local_interface(kServer, i, out) == Status::ok && out == ip("192.168.1.1")); }
+    { Interfaces i; i.routed = {127,0,0,1}; i.route_result = Status::ok;
+      CHECK(select_local_interface(kServer, i, out) == Status::ok && out == ip("192.168.1.1")); }
+    { Interfaces i; i.routed = kServer.ipv4; i.route_result = Status::ok; i.add(kServer.ipv4, true, true, false);
+      CHECK(select_local_interface(kServer, i, out) == Status::ok && out == ip("192.168.1.1")); }      // Never the server itself.
+    { Interfaces i; i.list_value.entries[1].ipv4 = ip("192.168.1.2"); i.add(ip("192.168.1.3"), true, true, false);
+      out = {}; CHECK(select_local_interface(kServer, i, out) == Status::endpoint_conflict && out == Ipv4Address{}); }   // Tie.
+    { Interfaces i; i.list_value.entries[1].running = false; CHECK(select_local_interface(kServer, i, out) == Status::not_found); }
+    { Interfaces i; i.list_value.entries[1].ipv4 = ip("8.8.4.4"); CHECK(select_local_interface(kServer, i, out) == Status::not_found); }
+    { Interfaces i; i.list_value.count = 1; i.list_value.truncated = true; CHECK(select_local_interface(kServer, i, out) == Status::transport_failure); }
+    { Interfaces i; i.result = Status::transport_failure; CHECK(select_local_interface(kServer, i, out) == Status::transport_failure); }
+}
+
+void suite() { local_selection(); default_policy_unchanged(); lan_creation(); connection(); interface_recheck_and_generations();
                errno_independence_and_ownership(); interface_enumeration_limits(); }
 }
 int main() { return test::run("control_socket_lan (scripted OS seam)", suite); }

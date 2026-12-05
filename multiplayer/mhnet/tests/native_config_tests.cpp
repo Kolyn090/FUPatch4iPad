@@ -34,7 +34,8 @@ void valid() {
     NativeConfig q; CHECK(!q.questnet);
     CHECK(parse_native_config(with("\"schema\": 1", "\"schema\": 1, \"lobby_udp\": \"bidirectional\", \"questnet\": true"),q)==ConfigStatus::ok && q.questnet);
     CHECK(parse(with("\"schema\": 1", "\"schema\": 1, \"lobby_udp\": \"receive_only\", \"questnet\": true"))==ConfigStatus::invalid_lobby_udp);
-    CHECK(parse(with("\"schema\": 1", "\"schema\": 1, \"questnet\": true"))==ConfigStatus::invalid_lobby_udp);
+    CHECK(parse(with("\"schema\": 1", "\"schema\": 1, \"questnet\": true"))==ConfigStatus::ok);   // Default lobby is bidirectional.
+    CHECK(parse(with("\"schema\": 1", "\"schema\": 1, \"lobby_udp\": \"disabled\", \"questnet\": true"))==ConfigStatus::invalid_lobby_udp);
     CHECK(parse(with("\"schema\": 1", "\"schema\": 1, \"lobby_udp\": \"bidirectional\", \"questnet\": 1"))==ConfigStatus::wrong_type);
     CHECK(parse(with("\"schema\": 1", "\"schema\": 1, \"questnet\": false"))==ConfigStatus::ok);
     NativeConfig c; CHECK(parse_native_config(kValid, c) == ConfigStatus::ok);
@@ -47,6 +48,21 @@ void valid() {
     // Key order and whitespace are irrelevant; uppercase MAC hex accepted.
     CHECK(parse("{\"halls\":{\"24000\":\"MHP2Q000\"},\"nickname\":\"N\",\"mac\":\"0A:00:00:00:00:01\",\"peers\":[\"10.0.0.2\"],"
                 "\"local\":\"10.0.0.1\",\"port\":1,\"server\":\"10.0.0.3\",\"schema\":1}") == ConfigStatus::ok);
+    // Automatic network configuration: only schema and server are required.
+    NativeConfig a; CHECK(parse_native_config("{\"schema\":1,\"server\":\"192.168.1.10\"}", a) == ConfigStatus::ok);
+    CHECK((a.lan.local == Ipv4Address{}) && a.lan.peer_count == 0 && a.lan.server.port == kDefaultProPort && a.mac_auto);
+    CHECK(a.nickname == kDefaultNickname && a.hall.hall == kDefaultHall && a.hall.room.family == RoomFamily::q && a.hall.room.index == 0);
+    CHECK(std::string(a.hall.group.begin(), a.hall.group.end()) == kDefaultGroup);
+    CHECK(a.lobby_udp == LobbyUdpMode::bidirectional && a.questnet && !a.lobby_capture && !a.hunter_diagnostic);
+    std::string autos = with("\"local\": \"192.168.1.20\"", "\"local\": \"auto\"");
+    autos.replace(autos.find("\"02:4d:48:00:00:01\""), 19, "\"auto\"");
+    NativeConfig b; CHECK(parse_native_config(autos, b) == ConfigStatus::ok);
+    CHECK((b.lan.local == Ipv4Address{}) && b.mac_auto && b.lan.peer_count == 2);
+    CHECK(parse("{\"server\":\"192.168.1.10\"}") == ConfigStatus::missing_field);
+    CHECK(parse("{\"schema\":1}") == ConfigStatus::missing_field);
+    CHECK(parse("{\"schema\":1,\"server\":\"192.168.1.10\",\"local\":\"Auto\"}") == ConfigStatus::invalid_address);
+    CHECK(parse("{\"schema\":1,\"server\":\"192.168.1.10\",\"mac\":\"AUTO\"}") == ConfigStatus::invalid_mac);
+    CHECK(!c.mac_auto);                                            // Explicit values are kept unchanged.
     // A failed parse leaves the output untouched.
     NativeConfig untouched; untouched.nickname = "keep";
     CHECK(parse_native_config(with("\"port\": 27312", "\"port\": 0"), untouched) == ConfigStatus::invalid_address && untouched.nickname == "keep");
@@ -103,7 +119,7 @@ void field_rules() {
     CHECK(parse(with("\"port\": 27312", "\"port\": 027312")) == ConfigStatus::malformed);
     CHECK(parse(with("\"port\": 27312", "\"port\": true")) == ConfigStatus::wrong_type);
     // Peers.
-    CHECK(parse(with("[\"192.168.1.10\", \"192.168.1.30\"]", "[]")) == ConfigStatus::invalid_policy);
+    CHECK(parse(with("[\"192.168.1.10\", \"192.168.1.30\"]", "[]")) == ConfigStatus::ok);   // Discovery.
     CHECK(parse(with("[\"192.168.1.10\", \"192.168.1.30\"]", "\"192.168.1.30\"")) == ConfigStatus::wrong_type);
     CHECK(parse(with("[\"192.168.1.10\", \"192.168.1.30\"]", "[\"192.168.1.30\", \"192.168.1.30\"]")) == ConfigStatus::invalid_policy);
     CHECK(parse(with("[\"192.168.1.10\", \"192.168.1.30\"]", "[\"192.168.1.20\"]")) == ConfigStatus::invalid_policy);   // local
@@ -155,11 +171,11 @@ void file_loading() {
     std::remove(path.c_str()); rmdir(dir);
 }
 
-// Stage 4C.3B optional lobby UDP fields. Absent: 4C.2 behaviour (disabled, no capture). An
+// Stage 4C.3B optional lobby UDP fields. Absent: bidirectional (automatic configuration), no capture. An
 // invalid value refuses the whole configuration (pass-through), so it can never enable UDP.
 void lobby_fields() {
     NativeConfig c; CHECK(parse_native_config(kValid, c) == ConfigStatus::ok);
-    CHECK(c.lobby_udp == LobbyUdpMode::disabled && !c.lobby_capture);
+    CHECK(c.lobby_udp == LobbyUdpMode::bidirectional && c.questnet && !c.lobby_capture);
     const std::string at = "\"schema\": 1,";
     struct { const char* text; LobbyUdpMode mode; } ok[] = {{"\"disabled\"", LobbyUdpMode::disabled}, {"\"dry_run\"", LobbyUdpMode::dry_run},
                                                          {"\"receive_only\"", LobbyUdpMode::receive_only}, {"\"bidirectional\"", LobbyUdpMode::bidirectional}};
@@ -174,7 +190,7 @@ void lobby_fields() {
     }
     CHECK(parse(with(at, at + " \"lobby_udp\": \"dry_run\", \"lobby_udp\": \"disabled\",")) == ConfigStatus::duplicate_key);
     NativeConfig x;
-    CHECK(parse_native_config(with(at, at + " \"lobby_capture\": true,"), x) == ConfigStatus::ok && x.lobby_capture && x.lobby_udp == LobbyUdpMode::disabled);
+    CHECK(parse_native_config(with(at, at + " \"lobby_capture\": true,"), x) == ConfigStatus::ok && x.lobby_capture && x.lobby_udp == LobbyUdpMode::bidirectional);
     CHECK(parse_native_config(with(at, at + " \"lobby_capture\": false,"), x) == ConfigStatus::ok && !x.lobby_capture);
     for (const char* bad : {"1", "\"true\"", "null"}) {
         const auto st = parse(with(at, at + " \"lobby_capture\": " + bad + ","));

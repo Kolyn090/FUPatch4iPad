@@ -1,7 +1,9 @@
 #pragma once
 // Stage 4C.2.1 native adapter configuration: Documents/MHNetConfig/mhnet.json (schema 1).
 // Strict and all-or-nothing: any problem leaves the output untouched and the caller selects
-// original pass-through behaviour. No DNS, no discovery, no defaults for required fields.
+// original pass-through behaviour. No DNS. Only "schema" and "server" are required; omitted (or
+// "auto") values take automatic defaults: local address per session from the route to the server,
+// peers from PRO membership, a persistent per-installation virtual MAC (filled by the loader).
 #include "mhnet/lan_policy.hpp"
 #include "mhnet/room.hpp"
 #include <cstdint>
@@ -13,6 +15,10 @@ inline constexpr std::size_t kMaxConfigBytes = 4096;
 inline constexpr std::uint64_t kConfigSchema = 1;
 inline constexpr std::uint32_t kMaxCustomHall = 999999999; // Game's Play with Friends range.
 inline constexpr std::size_t kMaxConfigNickname = 32;
+inline constexpr std::uint16_t kDefaultProPort = 27312;
+inline constexpr char kDefaultNickname[] = "MHNet";
+inline constexpr std::uint32_t kDefaultHall = 24000;            // Q index 24000 % 24 = 0.
+inline constexpr char kDefaultGroup[] = "MHP2Q000";
 
 enum class ConfigStatus : std::uint8_t {
     ok, missing, io_error, too_large, malformed, duplicate_key, unknown_key, missing_field,
@@ -32,8 +38,10 @@ enum class LobbyUdpMode : std::uint8_t { disabled, dry_run, receive_only, bidire
 const char* lobby_udp_mode_name(LobbyUdpMode mode) noexcept;
 
 struct NativeConfig {
-    LanPolicy lan{};           // local, server endpoint, peer allowlist (validated).
+    LanPolicy lan{};           // server endpoint; local 0.0.0.0 = automatic (resolved per session);
+                               // peer_count 0 = admit peers from PRO membership (no allowlist).
     MacAddress mac{};          // Locally administered unicast virtual MAC.
+    bool mac_auto{};           // "mac" omitted/"auto": the loader assigns the persistent installation MAC.
     std::string nickname{};    // Printable ASCII, 1..32 bytes, PRO nickname.
     HallMapping hall{};        // Exactly one explicit custom hall (experimental).
     LobbyUdpMode lobby_udp{LobbyUdpMode::disabled};   // Optional "lobby_udp".
@@ -51,6 +59,8 @@ struct NativeConfig {
 // hall range (rank keys 1,000,000,000..3 and bit-30 alternate values are refused).
 bool native_custom_descriptor(std::uint32_t hall, RoomSelection& out) noexcept;
 
+// Locally administered, unicast, nonzero "xx:xx:xx:xx:xx:xx".
+bool parse_virtual_mac(std::string_view text, MacAddress& out) noexcept;
 ConfigStatus parse_native_config(std::string_view text, NativeConfig& out);
 // Reads at most kMaxConfigBytes + 1 bytes from `path`; missing file -> ConfigStatus::missing.
 ConfigStatus load_native_config(const char* path, NativeConfig& out);

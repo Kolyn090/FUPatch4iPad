@@ -290,10 +290,14 @@ static std::string write_config(const char* name, const char* text) {
     const std::string path = g_dir + "/" + name;
     FILE* f = std::fopen(path.c_str(), "wb"); std::fputs(text, f); std::fclose(f); return path;
 }
-static const char* kValidConfig =
-    "{ \"schema\": 1, \"server\": \"192.168.1.10\", \"port\": 27312, \"local\": \"192.168.1.20\","
-    " \"peers\": [\"192.168.1.30\"], \"mac\": \"02:4d:48:00:00:01\", \"nickname\": \"Probe\","
-    " \"halls\": { \"24000\": \"MHP2Q000\" } }";
+#define MHNET_TEST_CONFIG_BODY \
+    " \"server\": \"192.168.1.10\", \"port\": 27312, \"local\": \"192.168.1.20\"," \
+    " \"peers\": [\"192.168.1.30\"], \"mac\": \"02:4d:48:00:00:01\", \"nickname\": \"Probe\"," \
+    " \"halls\": { \"24000\": \"MHP2Q000\" } }"
+// Explicit (pre-automatic) configuration; lobby UDP explicitly disabled keeps the 4C.2 behaviour
+// these tests assert. kBaseConfig omits lobby_udp (automatic default: bidirectional).
+static const char* kValidConfig = "{ \"schema\": 1, \"lobby_udp\": \"disabled\"," MHNET_TEST_CONFIG_BODY;
+static const char* kBaseConfig = "{ \"schema\": 1," MHNET_TEST_CONFIG_BODY;
 class SteadyClockForTest final : public Clock {
 public:
     std::uint64_t now_ms() noexcept override {
@@ -801,7 +805,7 @@ static void test_local_network_probe(GameCenterSupport* g, const std::string& lo
 
 // ---------------------------------------------------------------- Stage 4C.3B lobby dry run
 static std::string config_with(const char* extra) {
-    std::string s = kValidConfig; const auto at = s.find("\"schema\": 1,"); s.insert(at + 12, std::string(" ") + extra + ","); return s;
+    std::string s = kBaseConfig; const auto at = s.find("\"schema\": 1,"); s.insert(at + 12, std::string(" ") + extra + ","); return s;
 }
 static std::vector<std::uint8_t> lobby_record(std::uint16_t key, std::uint8_t family, const char* alias16) {
     std::vector<std::uint8_t> d(34, 0);
@@ -1247,9 +1251,50 @@ static void test_send_fidelity(GameCenterSupport* g) {
     }
 }
 
+// Automatic network configuration: a configuration with only schema and server. The installation
+// MAC is generated once next to the configuration and reused; the local address comes from the
+// interfaces and PRO membership admits the (unlisted) remote peer.
+static void test_automatic_configuration(GameCenterSupport* g) {
+    const char* minimal = "{ \"schema\": 1, \"server\": \"192.168.1.10\" }";
+    const std::string dir = g_dir + "/auto-config"; mkdir(dir.c_str(), 0700);
+    const std::string mac_path = dir + "/mhnet-mac";
+    std::string first;
+    for (int round = 0; round < 2; ++round) {
+        FakePro pro; pro.members = {remote()}; FakeUdp udp;   // Default lobby UDP: bidirectional.
+        reset_lobby(pro, write_config("auto-config/mhnet.json", minimal), {}, nullptr, LobbyUdpMode::bidirectional, &udp);
+        [g authenticatePlayer];
+        auto* a = mhnet_native_test_adapter();
+        CHECK(a->mode() == BackendMode::mhnet && a->config_status() == ConfigStatus::ok && calls_of("authenticatePlayer") == 0);
+        const std::string stored = read_file(mac_path);
+        MacAddress parsed{}; CHECK(stored.size() == 18 && stored.back() == '\n' && parse_virtual_mac(stored.substr(0, 17), parsed));
+        CHECK((parsed[0] & 0x03) == 0x02 && a->config().mac == parsed && a->config().mac_auto);
+        CHECK((a->config().lan.local == Ipv4Address{}) && a->config().lan.peer_count == 0 && a->config().nickname == "MHNet");
+        struct stat st{}; CHECK(stat(mac_path.c_str(), &st) == 0 && (st.st_mode & 0777) == 0600);
+        if (round == 0) first = stored; else CHECK(stored == first);   // Persistent per installation.
+        enter(g); CHECK(poll_first(g, kFlagSuccess) == kFlagSuccess);
+        gcMatchingInfo info{}; [g getMatchPlayers:&info]; CHECK(info.count == 2);
+        CHECK(mhnet_native_test_owner()->stats().local_auto_selected == 1);
+        CHECK(mhnet_native_test_lobby().effective_mode == LobbyUdpMode::bidirectional);
+        cancel_wrapper(g, false);
+        CHECK(wait_for([&] { return mhnet_native_test_owner()->view().phase == OwnerPhase::idle; }));
+    }
+    // An existing but invalid MAC file is never replaced: the configuration is refused (pass-through).
+    { const std::string bad = g_dir + "/auto-bad"; mkdir(bad.c_str(), 0700);
+      FILE* f = std::fopen((bad + "/mhnet-mac").c_str(), "wb"); std::fputs("not-a-mac\n", f); std::fclose(f);
+      FakePro pro; reset(pro, write_config("auto-bad/mhnet.json", minimal)); check_forwarding(g);
+      CHECK(mhnet_native_test_adapter()->mode() == BackendMode::pass_through && mhnet_native_test_adapter()->config_status() == ConfigStatus::invalid_mac);
+      CHECK(read_file(bad + "/mhnet-mac") == "not-a-mac\n"); }
+    // Explicit MAC: used unchanged, no installation file is created.
+    { const std::string ex = g_dir + "/explicit"; mkdir(ex.c_str(), 0700);
+      FakePro pro; reset(pro, write_config("explicit/mhnet.json", kValidConfig)); [g authenticatePlayer];
+      CHECK(mhnet_native_test_adapter()->mode() == BackendMode::mhnet && !mhnet_native_test_adapter()->config().mac_auto);
+      CHECK((mhnet_native_test_adapter()->config().mac == MacAddress{2,0x4d,0x48,0,0,1}));
+      struct stat st{}; CHECK(stat((ex + "/mhnet-mac").c_str(), &st) != 0); }
+}
+
 static void test_lobby_bidirectional(GameCenterSupport* g) {
     FakePro pro; pro.members={remote()}; FakeUdp udp;
-    reset_lobby(pro,write_config("bidirectional.json",config_with("\"lobby_udp\": \"bidirectional\"").c_str()),
+    reset_lobby(pro,write_config("bidirectional.json",config_with("\"lobby_udp\": \"bidirectional\", \"questnet\": false").c_str()),
                 {},nullptr,LobbyUdpMode::bidirectional,&udp);
     [g authenticatePlayer];
     auto view=mhnet_native_test_lobby(); CHECK(view.effective_mode==LobbyUdpMode::bidirectional && view.outbound && view.inbound);
@@ -1521,7 +1566,7 @@ static void test_quest_workflow(GameCenterSupport* g) {
     const MacAddress local{2,0x4d,0x48,0,0,1};
     for (bool writer_failure : {false,true}) {
         FakePro pro; pro.members={remote()}; FakeUdp udp;
-        reset_lobby(pro,write_config("quest.json",config_with("\"lobby_udp\": \"bidirectional\"").c_str()),
+        reset_lobby(pro,write_config("quest.json",config_with("\"lobby_udp\": \"bidirectional\", \"questnet\": false").c_str()),
                     {},nullptr,LobbyUdpMode::bidirectional,&udp);
         [g authenticatePlayer]; enter(g); CHECK(poll_first(g,kFlagSuccess)==kFlagSuccess); CHECK([g UdpOpen]==1);
         auto* adapter=mhnet_native_test_adapter(); auto* owner=mhnet_native_test_owner();
@@ -1604,11 +1649,11 @@ static void test_quest_workflow(GameCenterSupport* g) {
 
 static void test_lobby_modes(GameCenterSupport* g) {
     const auto rec = lobby_record(0x6003, 2, "024d48000002\0\0\0\0");
-    // Absent field (4C.2 config) and disabled:
+    // Explicitly disabled (4C.2 behaviour):
     // effective disabled, no queue, 4C.2 send/receive results. Receive-only is exercised by
     // the dedicated test_lobby_receive suite below.
     for (const std::string& cfg : {std::string(kValidConfig), config_with("\"lobby_udp\": \"disabled\""),
-                                   config_with("\"lobby_capture\": true")}) {
+                                   config_with("\"lobby_udp\": \"disabled\", \"lobby_capture\": true")}) {
         FakePro pro; pro.members = {remote()};
         const std::string cap = g_dir + "/cap-off"; mkdir(cap.c_str(), 0700);
         reset_lobby(pro, write_config("lobby-mode.json", cfg.c_str()), cap);
@@ -2097,6 +2142,7 @@ int main(int argc, char** argv) {
         test_mid_session_write_failure(g);
         test_undecided_and_pass_through(g);
         test_reachability_gate(g);
+        test_automatic_configuration(g);
         test_mhnet_dispatch(g, mhnet_probe::log_path());
         test_uncertain_close(g);
         test_concurrent_selection(g);

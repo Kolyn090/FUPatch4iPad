@@ -65,7 +65,8 @@ void validation() {
     p = policy(); p.server.ipv4 = ip("224.0.0.9"); CHECK(validate_lan_policy(p) == Status::invalid_endpoint);
     p = policy(); p.server.port = 0; CHECK(validate_lan_policy(p) == Status::invalid_endpoint);
     p = policy(); p.server.ipv4 = p.local; CHECK(validate_lan_policy(p) == Status::endpoint_conflict);
-    p = policy(); p.peer_count = 0; CHECK(validate_lan_policy(p) == Status::invalid_argument);
+    p = policy(); p.peer_count = 0; CHECK(validate_lan_policy(p) == Status::ok);              // Discovery from PRO membership.
+    p = policy(); p.local = {}; CHECK(validate_lan_policy(p) == Status::invalid_endpoint && validate_lan_template(p) == Status::ok);
     p = policy(); p.peer_count = kMaxLanPeers + 1; CHECK(validate_lan_policy(p) == Status::invalid_argument);
     p = policy(); p.peers[1] = p.peers[0]; CHECK(validate_lan_policy(p) == Status::endpoint_conflict);
     p = policy(); p.peers[1] = p.local; CHECK(validate_lan_policy(p) == Status::endpoint_conflict);
@@ -80,6 +81,11 @@ void validation() {
     p.peers[2] = ip("127.0.0.1"); p.peer_count = 3;           // Even if (invalidly) listed.
     CHECK(!lan_peer_allowed(p, ip("127.0.0.1")));
     p.peer_count = kMaxLanPeers + 1; CHECK(!lan_peer_allowed(p, ip("192.168.1.2")));
+    // No allow-list: any LAN unicast peer announced by PRO membership, never self or non-LAN.
+    p = policy(); p.peer_count = 0;
+    CHECK(lan_peer_allowed(p, ip("192.168.1.4")) && lan_peer_allowed(p, ip("10.0.0.7")) && lan_peer_allowed(p, p.server.ipv4));
+    CHECK(!lan_peer_allowed(p, p.local) && !lan_peer_allowed(p, ip("127.0.0.1")) && !lan_peer_allowed(p, ip("8.8.8.8")) &&
+          !lan_peer_allowed(p, ip("192.168.1.255")));
 }
 
 // ---- Session: configuration consistency and peer admission ----
@@ -119,7 +125,7 @@ void session_configuration() {
     { auto c = lan_configuration(); c.server.port = 27313; std::unique_ptr<Session> s; CHECK(Session::create(c, io, s) == Status::invalid_endpoint); }
     { auto c = lan_configuration(); c.local = peer(2); std::unique_ptr<Session> s; CHECK(Session::create(c, io, s) == Status::invalid_endpoint); }
     { auto c = lan_configuration(); c.lan->peers[0] = ip("8.8.8.8"); std::unique_ptr<Session> s; CHECK(Session::create(c, io, s) == Status::invalid_endpoint); }
-    { auto c = lan_configuration(); c.lan->peer_count = 0; std::unique_ptr<Session> s; CHECK(Session::create(c, io, s) == Status::invalid_argument); }
+    { auto c = lan_configuration(); c.lan->peer_count = 0; std::unique_ptr<Session> s; CHECK(Session::create(c, io, s) == Status::ok && s); }   // Discovery.
     // No policy: the Session layer behaves as before (any first-octet-valid peer address).
     SessionConfiguration plain; plain.local = peer(1); plain.server = {{127,0,0,1},27312}; plain.synthetic_transport_io = true;
     std::unique_ptr<Session> s; CHECK(Session::create(plain, io, s) == Status::ok && !plain.lan);

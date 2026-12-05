@@ -175,7 +175,7 @@ public:
     }
     SocketCall socket_error(int) noexcept override { std::lock_guard<std::mutex> l(m); return {so_error,0}; }
     SocketCall peer(int, TransportEndpoint& out) noexcept override { out = kServer; return {0,0}; }
-    SocketCall local(int, TransportEndpoint& out) noexcept override { out = {kLocal, 50000}; return {0,0}; }
+    SocketCall local(int, TransportEndpoint& out) noexcept override { std::lock_guard<std::mutex> l(m); out = {last_bind.ipv4 == Ipv4Address{} ? kLocal : last_bind.ipv4, 50000}; return {0,0}; }
     SocketCall send(int fd, const std::uint8_t* data, std::size_t size) noexcept override {
         std::vector<Event> events;
         {
@@ -250,7 +250,8 @@ std::size_t slots(const Adapter& a, SlotState s) {
 struct Rig {
     FakeClock clock; FakeConfig cfg; FakePro pro; Interfaces ifs;
     std::unique_ptr<Adapter> adapter; std::unique_ptr<BackendOwner> owner;
-    explicit Rig(OwnerOptions o = {}) {
+    explicit Rig(OwnerOptions o = {}, const std::function<void(NativeConfig&)>& tweak = {}) {
+        if (tweak) tweak(cfg.value);
         adapter = std::make_unique<Adapter>(cfg, clock); adapter->authenticate_player(); CHECK(adapter->mode() == BackendMode::mhnet);
         CHECK(BackendOwner::create(*adapter, clock, OwnerEnvironment{&pro, &ifs}, o, owner) == Status::ok);
     }
@@ -1539,8 +1540,32 @@ void concurrent_operations_and_shutdown() {
     }
 }
 
+// Automatic network configuration: no local address and no allow-list in the configuration.
+// The owner resolves the local address for every session start, and PRO membership admits any
+// LAN peer (still never a non-LAN address). A changed interface is picked up by the next join.
+void automatic_network_configuration() {
+    const auto auto_cfg = [](NativeConfig& c) { c.lan.local = {}; c.lan.peer_count = 0; };
+    { Rig r({}, auto_cfg);
+      r.join_matched({remote(2), PeerConfig{{2,0x4d,0x48,0,0,0x55}, kStranger, "Peer"}, PeerConfig{{2,0x4d,0x48,0,0,0x56}, {8,8,8,8}, "Peer"}});
+      CHECK(r.pro.last_bind.ipv4 == kLocal && r.owner->stats().local_auto_selected == 1);
+      CHECK(players(*r.adapter).count == 3 && r.owner->view().health.rejected_peers == 1);   // Stranger admitted; public refused.
+      cancel_wrapper(*r.adapter); r.idle();
+      // Network change between sessions: the next start binds the new interface.
+      r.ifs.value.entries[1].ipv4 = {192,168,1,44};
+      r.join_matched({remote(2)});
+      CHECK(r.pro.last_bind.ipv4 == (Ipv4Address{192,168,1,44}) && r.owner->stats().local_auto_selected == 2);
+      cancel_wrapper(*r.adapter); r.idle(); r.exactly_once(); }
+    { Rig r({}, auto_cfg); r.ifs.value.count = 1;                 // Loopback only: no LAN interface.
+      enter(*r.adapter); r.steps(4);
+      CHECK(r.adapter->is_first_match_making() == kFlagFailure && r.pro.opened() == 0);
+      CHECK(r.owner->stats().create_failures == 1 && r.owner->stats().local_auto_selected == 0); r.exactly_once(); }
+    { Rig r; r.join_matched({remote(2)});                         // Explicit local: no automatic selection.
+      CHECK(r.pro.last_bind.ipv4 == kLocal && r.owner->stats().local_auto_selected == 0); }
+}
+
 void suite() {
     configuration();
+    automatic_network_configuration();
     success_with_remote_peer();
     success_without_remote_peer_and_membership();
     unauthorized_peer_rejection();

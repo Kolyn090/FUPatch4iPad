@@ -441,15 +441,47 @@ std::atomic<Runtime*> g_runtime{nullptr};
 
 Runtime* runtime() noexcept { return g_runtime.load(std::memory_order_acquire); }
 
+// Persistent per-installation virtual MAC (MHNetConfig/mhnet-mac): read when valid, otherwise
+// generated once (random, locally administered, unicast) and stored with exclusive create. It never
+// overwrites an existing file; an unreadable/invalid existing file refuses the configuration.
+bool installation_mac(const std::string& config_path, MacAddress& out, bool& created) noexcept {
+    created = false;
+    const auto slash = config_path.rfind('/');
+    const std::string path = (slash == std::string::npos ? std::string(".") : config_path.substr(0, slash)) + "/mhnet-mac";
+    const auto read_existing = [&]() {
+        char text[32]{}; const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC); if (fd < 0) return -1;
+        const ssize_t n = ::read(fd, text, sizeof text - 1); ::close(fd);
+        std::size_t len = n > 0 ? static_cast<std::size_t>(n) : 0;
+        while (len && (text[len - 1] == '\n' || text[len - 1] == '\r' || text[len - 1] == ' ')) --len;
+        return parse_virtual_mac(std::string_view(text, len), out) ? 1 : 0;
+    };
+    const int existing = read_existing();
+    if (existing >= 0) return existing == 1;
+    MacAddress m{};
+    do { arc4random_buf(m.data(), m.size()); m[0] = static_cast<std::uint8_t>((m[0] & 0xFCU) | 0x02U); } while (!is_valid_unicast(m));
+    char text[19];
+    std::snprintf(text, sizeof text, "%02x:%02x:%02x:%02x:%02x:%02x\n", m[0], m[1], m[2], m[3], m[4], m[5]);
+    const int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+    if (fd < 0) return errno == EEXIST && read_existing() == 1;          // Lost a race: use the stored one.
+    const bool written = ::write(fd, text, 18) == 18 && ::fsync(fd) == 0; ::close(fd);
+    if (!written) { ::unlink(path.c_str()); return false; }               // Only a stored MAC is used.
+    out = m; created = true;
+    return true;
+}
+
 ConfigStatus Bootstrap::load(NativeConfig& out) {
-    const ConfigStatus s = load_native_config(runtime->config_path.c_str(), out);
+    ConfigStatus s = load_native_config(runtime->config_path.c_str(), out);
+    bool mac_created = false;
+    if (s == ConfigStatus::ok && out.mac_auto && !installation_mac(runtime->config_path, out.mac, mac_created)) s = ConfigStatus::invalid_mac;
     {
         // Only the acceptance result and the room selection; no address, MAC or nickname.
         const bool ok = s == ConfigStatus::ok;
         const Field f[] = {{"status", static_cast<long long>(s)}, {"hall", ok ? out.hall.hall : 0},
                            {"room", ok ? static_cast<long long>(out.hall.room.index) : -1},
-                           {"peers", ok ? static_cast<long long>(out.lan.peer_count) : 0}};
-        mhnet_probe::post("config", f, 4, config_status_name(s));
+                           {"peers", ok ? static_cast<long long>(out.lan.peer_count) : 0},
+                           {"local_auto", ok && out.lan.local == Ipv4Address{} ? 1 : 0},
+                           {"mac_auto", ok && out.mac_auto ? (mac_created ? 2 : 1) : 0}};
+        mhnet_probe::post("config", f, 6, config_status_name(s));
     }
     if (s != ConfigStatus::ok) return s;
     // Diagnostic initialization failure never changes configuration/effective transport mode.

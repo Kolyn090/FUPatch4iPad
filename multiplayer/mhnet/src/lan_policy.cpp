@@ -45,20 +45,26 @@ bool lan_unicast_address(const Ipv4Address& ip) noexcept {
     return true;
 }
 
-Status validate_lan_policy(const LanPolicy& p) noexcept {
-    if (!lan_unicast_address(p.local) || !lan_unicast_address(p.server.ipv4) || p.server.port == 0) return Status::invalid_endpoint;
-    if (p.server.ipv4 == p.local) return Status::endpoint_conflict;
-    if (p.peer_count == 0 || p.peer_count > kMaxLanPeers) return Status::invalid_argument;
+namespace {
+Status validate(const LanPolicy& p, bool local_required) noexcept {
+    const bool automatic = !local_required && p.local == Ipv4Address{};
+    if ((!automatic && !lan_unicast_address(p.local)) || !lan_unicast_address(p.server.ipv4) || p.server.port == 0) return Status::invalid_endpoint;
+    if (!automatic && p.server.ipv4 == p.local) return Status::endpoint_conflict;
+    if (p.peer_count > kMaxLanPeers) return Status::invalid_argument;
     for (std::size_t i = 0; i < p.peer_count; ++i) {
         if (!lan_unicast_address(p.peers[i])) return Status::invalid_endpoint;
-        if (p.peers[i] == p.local) return Status::endpoint_conflict;
+        if (!automatic && p.peers[i] == p.local) return Status::endpoint_conflict;
         for (std::size_t j = 0; j < i; ++j) if (p.peers[j] == p.peers[i]) return Status::endpoint_conflict;
     }
     return Status::ok;
 }
+} // namespace
+Status validate_lan_policy(const LanPolicy& p) noexcept { return validate(p, true); }
+Status validate_lan_template(const LanPolicy& p) noexcept { return validate(p, false); }
 
 bool lan_peer_allowed(const LanPolicy& p, const Ipv4Address& ip) noexcept {
-    if (!lan_unicast_address(ip) || p.peer_count > kMaxLanPeers) return false;
+    if (!lan_unicast_address(ip) || p.peer_count > kMaxLanPeers || ip == p.local) return false;
+    if (p.peer_count == 0) return true;                          // Discovery: PRO membership decides.
     for (std::size_t i = 0; i < p.peer_count; ++i) if (p.peers[i] == ip) return true;
     return false;
 }

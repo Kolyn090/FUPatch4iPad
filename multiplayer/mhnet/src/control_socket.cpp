@@ -98,6 +98,18 @@ class PosixInterfaces final : public LocalInterfaceSource {
         }
         ::freeifaddrs(all); out = result; return Status::ok;
     }
+    Status route(const TransportEndpoint& server, Ipv4Address& out) noexcept override {
+        // A connected UDP socket only selects a route; nothing is transmitted.
+        const int fd = ::socket(AF_INET, SOCK_DGRAM, 0); if (fd < 0) return Status::transport_failure;
+        sockaddr_in to{}; to.sin_family = AF_INET; to.sin_port = htons(server.port);
+        std::memcpy(&to.sin_addr, server.ipv4.data(), 4);
+        sockaddr_in a{}; socklen_t size = sizeof(a);
+        const bool ok = ::connect(fd, reinterpret_cast<const sockaddr*>(&to), sizeof(to)) == 0 &&
+                        ::getsockname(fd, reinterpret_cast<sockaddr*>(&a), &size) == 0 && a.sin_family == AF_INET;
+        ::close(fd);
+        if (!ok) return Status::not_found;
+        std::memcpy(out.data(), &a.sin_addr, 4); return Status::ok;
+    }
 };
 }
 LocalInterfaceSource& posix_local_interfaces() noexcept { static PosixInterfaces source; return source; }
@@ -112,6 +124,29 @@ Status require_local_interface(const Ipv4Address& local, LocalInterfaceSource& s
     // An incomplete (truncated) enumeration cannot prove absence or inactivity: fail closed.
     if (list.truncated) return Status::transport_failure;
     return present ? Status::invalid_state : Status::not_found;
+}
+Status select_local_interface(const TransportEndpoint& server, LocalInterfaceSource& source, Ipv4Address& out) noexcept {
+    Ipv4Address routed{};
+    if (source.route(server, routed) == Status::ok && lan_unicast_address(routed) && routed != server.ipv4 &&
+        require_local_interface(routed, source) == Status::ok) { out = routed; return Status::ok; }
+    LocalInterfaceList list{};
+    if (source.list(list) != Status::ok || list.count > list.entries.size()) return Status::transport_failure;
+    int best = -1; std::size_t pick = 0; bool tie = false;
+    for (std::size_t n = 0; n < list.count; ++n) {
+        const auto& e = list.entries[n];
+        if (!e.up || !e.running || e.loopback || !lan_unicast_address(e.ipv4) || e.ipv4 == server.ipv4) continue;
+        int prefix = 0;
+        for (std::size_t b = 0; b < 32; ++b) {
+            const unsigned m = 0x80U >> (b % 8);
+            if ((e.ipv4[b / 8] & m) != (server.ipv4[b / 8] & m)) break;
+            ++prefix;
+        }
+        if (prefix > best) { best = prefix; pick = n; tie = false; }
+        else if (prefix == best && e.ipv4 != list.entries[pick].ipv4) tie = true;
+    }
+    if (best < 0) return list.truncated ? Status::transport_failure : Status::not_found;
+    if (tie) return Status::endpoint_conflict;
+    out = list.entries[pick].ipv4; return Status::ok;
 }
 ControlSocket::ControlSocket(SessionConfiguration c, ControlSocketOptions o, ControlSocketSyscalls& calls)
     : config_(std::move(c)), options_(o), calls_(calls) {}

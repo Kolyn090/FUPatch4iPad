@@ -32,9 +32,13 @@ struct LanPolicy {
     std::array<Ipv4Address, kMaxLanPeers> peers{}; // Explicit remote peer allowlist.
     std::size_t peer_count{};
 };
-// Structural validation: every address LAN-unicast, server port nonzero, 1..8 unique peers,
-// no peer equal to the local address, server distinct from local.
+// Structural validation: every address LAN-unicast, server port nonzero, 0..8 unique peers
+// (0 = peers discovered from PRO membership), no peer equal to the local address, server
+// distinct from local.
 Status validate_lan_policy(const LanPolicy& policy) noexcept;
-// Peer admission in LAN mode: LAN-unicast and listed. Loopback is never admitted.
+// The same for a configuration whose local address may still be automatic (0.0.0.0).
+Status validate_lan_template(const LanPolicy& policy) noexcept;
+// Peer admission in LAN mode: LAN-unicast, not the local address, and listed when an explicit
+// allowlist is configured. Loopback is never admitted.
 bool lan_peer_allowed(const LanPolicy& policy, const Ipv4Address& ip) noexcept;
 } // namespace mhnet

@@ -33,12 +33,18 @@ class LocalInterfaceSource {
 public:
     virtual ~LocalInterfaceSource() = default;
     virtual Status list(LocalInterfaceList& out) noexcept = 0;
+    // The source address the OS would use toward `server` (no packet sent). Default: unknown.
+    virtual Status route(const TransportEndpoint& server, Ipv4Address& out) noexcept { (void)server; (void)out; return Status::not_found; }
 };
 LocalInterfaceSource& posix_local_interfaces() noexcept; // getifaddrs(AF_INET)
 // ok: `local` is assigned to an up, running, non-loopback interface. not_found: no interface has
 // it. invalid_state: present but down, not running or loopback. transport_failure: listing failed,
 // or the listing was truncated without an active match (fails closed).
 Status require_local_interface(const Ipv4Address& local, LocalInterfaceSource& source) noexcept;
+// Automatic local address: the routed source toward the PRO server when it is an active LAN
+// interface; otherwise the single active LAN interface sharing the longest prefix with the server.
+// not_found: no active LAN interface; endpoint_conflict: an ambiguous tie (never guessed).
+Status select_local_interface(const TransportEndpoint& server, LocalInterfaceSource& source, Ipv4Address& out) noexcept;
 
 enum class ControlSocketPhase : std::uint8_t { idle, connecting, establishing, connected, closed, closure_uncertain };
 enum class ControlSocketAction : std::uint8_t { open, configure, bind, connect, verify, read, write, receipt, input, eof, deadline, cancel, close, pump, failure };

@@ -540,6 +540,16 @@ void BackendOwner::start_pending(std::uint64_t) noexcept {
             ++stats_.create_failures; deliver(ResultKind::failed, p.generation); return;
         }
         if (!same_room(p.room, c.hall.room)) { ++stats_.protocol_errors; deliver(ResultKind::failed, p.generation); return; }
+        if (c.lan.local == Ipv4Address{}) {
+            // Automatic local address, resolved for every session: follows network changes.
+            Ipv4Address chosen{};
+            const Status r = select_local_interface(c.lan.server, interfaces_ ? *interfaces_ : posix_local_interfaces(), chosen);
+            if (r != Status::ok) {
+                ++stats_.create_failures; note_start_failure(p.generation, StartOperation::preflight, r, 0);
+                deliver(ResultKind::failed, p.generation); return;
+            }
+            c.lan.local = chosen; ++stats_.local_auto_selected;
+        }
         sc.local = PeerConfig{c.mac, c.lan.local, c.nickname}; sc.server = c.lan.server;
         sc.room = c.hall.room; sc.lan = c.lan; sc.control = options_.control;
         // Stage 4C.3B: the hall codec gate is needed to translate real hall traffic in the dry
