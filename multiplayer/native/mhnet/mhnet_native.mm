@@ -25,6 +25,7 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <dirent.h>
+#include <dlfcn.h>
 #include <sys/stat.h>
 #include <ctime>
 
@@ -602,8 +603,10 @@ PresenceTick game_presence_tick() noexcept {
 }
 
 // Stage 4D.2F hall-return diagnostic: change-only snapshot of the lobby re-entry state (read only,
-// update thread). Only on the UUID-verified iPad executable; all reads go through vm_read_overwrite.
-void hall_state_poll() noexcept {
+// update thread). Only on the UUID-verified executable; all reads go through vm_read_overwrite.
+// The accepted MHNet executable (LC_UUID CCC8302E-...), the same on the iPad and iPhone builds: only
+// there are the fixed game addresses below valid.
+bool expected_executable() noexcept {
     static const bool expected=[] {
         const auto* h=_dyld_get_image_header(0);
         if (!h || h->magic!=MH_MAGIC_64 || h->cputype!=CPU_TYPE_ARM64) return false;
@@ -620,7 +623,11 @@ void hall_state_poll() noexcept {
         }
         return false;
     }();
-    if (!expected) return;
+    return expected;
+}
+
+void hall_state_poll() noexcept {
+    if (!expected_executable()) return;
     struct Memory final:HunterMemory {
         bool read(std::uint64_t a,void* out,std::size_t n) noexcept override {
             if(a<4096||a>UINT64_MAX-n||n>16)return false;
@@ -905,6 +912,60 @@ void log_info_flags(NSDictionary* info) {
 
 // After a state change that may produce an owner command.
 void kick() noexcept { wake_owner(); monitor(); }
+
+// Legacy Capcom reachability gate (ORIGINAL_MULTIPLAYER_LOGIC section 25). Before
+// authenticatePlayer the game's Online Gathering Hall state machine (0x100217D18) calls
+// 0x100457198, which asks SCNetworkReachability for "www.capcom.co.jp" and continues only when it
+// is reachable over Wi-Fi. MHNet needs only the LAN PRO server, so for that one reference the
+// MHNet mode is decided here (the same single-flight configuration load authenticatePlayer
+// performs) and, only when MHNet is selected, the host is reported reachable. Without a usable
+// configuration the real result is returned: original behaviour. Every other host is untouched.
+// Binding: the two lazy symbol pointers of the accepted executable's __DATA,__la_symbol_ptr.
+using ScCreateWithName = void* (*)(const void*, const char*);
+using ScGetFlags = unsigned char (*)(void*, std::uint32_t*);
+std::atomic<ScCreateWithName> g_sc_create{nullptr};
+std::atomic<ScGetFlags> g_sc_flags{nullptr};
+std::atomic<void*> g_legacy_ref{nullptr};
+std::atomic<unsigned> g_gate_overrides{0};
+constexpr char kLegacyHost[] = "www.capcom.co.jp";
+constexpr std::uint64_t kScCreateSlot = 0x1006187D0, kScFlagsSlot = 0x1006187D8;
+constexpr std::uint32_t kReachable = 1U << 1;   // kSCNetworkReachabilityFlagsReachable.
+
+void* h_sc_create(const void* allocator, const char* name) {
+    const auto real = g_sc_create.load();
+    void* ref = real ? real(allocator, name) : nullptr;
+    if (ref && name && std::strcmp(name, kLegacyHost) == 0) g_legacy_ref.store(ref);
+    else if (ref && ref == g_legacy_ref.load()) g_legacy_ref.store(nullptr);   // Address reused.
+    return ref;
+}
+unsigned char h_sc_flags(void* target, std::uint32_t* flags) {
+    if (target && flags && target == g_legacy_ref.load()) {
+        if (Runtime* r = runtime()) {
+            r->adapter.authenticate_player();                           // Single-flight, once per process.
+            const bool mhnet = r->adapter.mode() == BackendMode::mhnet;
+            const Field f[] = {{"mode", static_cast<long long>(r->adapter.mode())}, {"config", static_cast<long long>(r->adapter.config_status())}};
+            mhnet_probe::post("reachability.gate", f, 2, mhnet ? "mhnet: legacy Capcom check bypassed" : "original");
+            if (mhnet) { *flags = kReachable; g_gate_overrides.fetch_add(1); return 1; }
+        }
+    }
+    const auto real = g_sc_flags.load();
+    return real ? real(target, flags) : 0;
+}
+bool resolve_sc() noexcept {
+    if (!g_sc_create.load()) g_sc_create.store(reinterpret_cast<ScCreateWithName>(::dlsym(RTLD_DEFAULT, "SCNetworkReachabilityCreateWithName")));
+    if (!g_sc_flags.load()) g_sc_flags.store(reinterpret_cast<ScGetFlags>(::dlsym(RTLD_DEFAULT, "SCNetworkReachabilityGetFlags")));
+    return g_sc_create.load() && g_sc_flags.load();
+}
+void install_reachability_gate() noexcept {
+    if (!expected_executable()) { mhnet_probe::post("reachability.gate", "not installed: unexpected executable"); return; }
+    const auto base = reinterpret_cast<std::uintptr_t>(_dyld_get_image_header(0));
+    if (base < 0x100000000ULL || !resolve_sc()) { mhnet_probe::post("reachability.gate", "not installed: unresolved"); return; }
+    const std::uintptr_t slide = base - 0x100000000ULL;
+    // __DATA is writable; aligned pointer-sized stores. Installed before the hall can be entered.
+    __atomic_store_n(reinterpret_cast<void**>(kScCreateSlot + slide), reinterpret_cast<void*>(&h_sc_create), __ATOMIC_RELEASE);
+    __atomic_store_n(reinterpret_cast<void**>(kScFlagsSlot + slide), reinterpret_cast<void*>(&h_sc_flags), __ATOMIC_RELEASE);
+    mhnet_probe::post("reachability.gate", "installed");
+}
 
 // ------------------------------------------------------------------------------- hooks
 // C signatures follow the verified encodings: 'v' void, 'i' int, 'I' unsigned int, 'B' C99
@@ -1481,6 +1542,7 @@ extern "C" MHNetNativeStatus mhnet_native_install(const char* class_name) {
     const Field f[] = {{"status", MHNetNativeInstalled}, {"hooks", kSpecCount}};
     mhnet_probe::post("install", f, 2, class_name);
     os_log(OS_LOG_DEFAULT, "MHNet installed %u hooks on %{public}s", kSpecCount, class_name);
+    install_reachability_gate();
     return MHNetNativeInstalled;
 }
 
@@ -1638,6 +1700,15 @@ void mhnet_native_test_log_info(const void* dictionary) { log_info_flags((NSDict
 // Stage 4C.3B.3: the current runtime's startup diagnostics capability, and the OpenStatus of
 // the initialize-time attempt (the production path sets both once; resets mirror is_open()).
 bool mhnet_native_test_diagnostics_available() { Runtime* r = runtime(); return r && r->diagnostics_available; }
+int mhnet_native_test_reachability(const char* host, std::uint32_t* flags, unsigned* overrides) {
+    if (!resolve_sc()) return -1;
+    void* ref = h_sc_create(nullptr, host);
+    if (!ref) return -1;
+    const int ok = h_sc_flags(ref, flags);
+    CFRelease(ref);
+    if (overrides) *overrides = g_gate_overrides.load();
+    return ok;
+}
 int mhnet_native_test_diagnostics_status() { Runtime* r = runtime(); return r ? r->diagnostics_status : -1; }
 MHNetNativeLobbyTestView mhnet_native_test_lobby() {
     MHNetNativeLobbyTestView v;

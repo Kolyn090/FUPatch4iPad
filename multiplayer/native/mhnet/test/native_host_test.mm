@@ -428,6 +428,26 @@ static void test_undecided_and_pass_through(GameCenterSupport* g) {
     CHECK(mhnet_native_test_adapter()->mode() == BackendMode::pass_through && mhnet_native_test_owner() == nullptr && pro.opened() == 0);
 }
 
+static void test_reachability_gate(GameCenterSupport* g) {
+    // Usable configuration: the legacy Capcom check decides MHNet and reports reachable, no Internet needed.
+    FakePro pro;
+    reset(pro, write_config("gate0.json", kValidConfig));
+    std::uint32_t flags = 0xFFFF; unsigned before = 0, after = 0;
+    CHECK(mhnet_native_test_reachability("example.invalid", &flags, &before) >= 0);  // Other hosts: real result.
+    CHECK(mhnet_native_test_adapter()->mode() == BackendMode::undecided);
+    flags = 0xFFFF;
+    CHECK(mhnet_native_test_reachability("www.capcom.co.jp", &flags, &after) == 1 && flags == 2u && after == before + 1);
+    CHECK(mhnet_native_test_adapter()->mode() == BackendMode::mhnet && mhnet_native_test_owner() != nullptr);
+    [g authenticatePlayer];                                              // The same decision, loaded once.
+    CHECK(calls_of("authenticatePlayer") == 0 && mhnet_native_test_adapter()->stats().config_loads == 1);
+    // No usable configuration: original result, pass-through, original authentication still runs.
+    reset(pro, g_dir + "/missing/mhnet.json");
+    flags = 0xFFFF;
+    CHECK(mhnet_native_test_reachability("www.capcom.co.jp", &flags, &before) >= 0 && before == after);
+    CHECK(mhnet_native_test_adapter()->mode() == BackendMode::pass_through && mhnet_native_test_owner() == nullptr && pro.opened() == 0);
+    [g authenticatePlayer]; CHECK(calls_of("authenticatePlayer") == 1);
+}
+
 static void test_mhnet_dispatch(GameCenterSupport* g, const std::string& log_path) {
     FakePro pro; pro.members = {remote()};
     reset(pro, write_config("valid2.json", kValidConfig));
@@ -2076,6 +2096,7 @@ int main(int argc, char** argv) {
         if(diagnostics_only) { test_mid_session_write_failure(g); } else if(send_only) { test_send_fidelity(g); } else {
         test_mid_session_write_failure(g);
         test_undecided_and_pass_through(g);
+        test_reachability_gate(g);
         test_mhnet_dispatch(g, mhnet_probe::log_path());
         test_uncertain_close(g);
         test_concurrent_selection(g);

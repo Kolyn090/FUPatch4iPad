@@ -82,6 +82,9 @@ void mhnet_native_test_log_info(const void* dictionary);
 // mhnet_probe::is_open()). See probe_log.h's OpenStatus for the value meanings.
 bool mhnet_native_test_diagnostics_available();
 int mhnet_native_test_diagnostics_status();
+// Legacy Capcom reachability gate through the real wrappers (host: real SystemConfiguration).
+// Returns the wrapper's Boolean, or -1 when unavailable; overrides = MHNet bypasses so far.
+int mhnet_native_test_reachability(const char* host, std::uint32_t* flags, unsigned* overrides);
 
 mhnet::native::ReceiveFidelity* mhnet_native_test_fidelity();
 
