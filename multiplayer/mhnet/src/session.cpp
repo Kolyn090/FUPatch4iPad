@@ -1,4 +1,5 @@
 #include "mhnet/session.hpp"
+#include "mhnet/identity.hpp"
 #include "mhnet/room.hpp"
 #include <algorithm>
 #include <limits>
@@ -93,7 +94,7 @@ void Session::untrack(SessionLayer layer, TransportOperation operation) noexcept
 SessionHealth Session::health() const noexcept {
     return {joined_, control_blocked_, clock_pending_, fatal_counter_, registry_->generation(), connection_, now_, failure_, failure_layer_,
             event_count_, control_batch_.size() - control_cursor_, pdp_batch_.size() - pdp_cursor_ + pdp_.stats().completions,
-            ptp_batch_.size() - ptp_cursor_ + ptp_.stats().completions, diagnostic_drops_, diagnostic_exhausted_, rejected_peers_};
+            ptp_batch_.size() - ptp_cursor_ + ptp_.stats().completions, diagnostic_drops_, diagnostic_exhausted_, rejected_peers_, released_retiring_};
 }
 Status Session::refresh_transports() noexcept {
     auto status = pdp_.synchronize(); if (status != Status::ok && status != Status::missing_membership) return status;
@@ -129,7 +130,24 @@ Status Session::process_control(ProControlEvent& event) noexcept {
                     trace(SessionLayer::membership, Status::invalid_endpoint, 0, m->token.operation, 0, 0, 0, false, {}, m->generation, m->token.connection);
                     return Status::ok;
                 }
-                bool existed = false; for (const auto& old : before.peers) if (old.peer.mac == p->peer.mac) existed = true;
+                bool existed = false, active_clash = false;
+                for (const auto& old : before.peers)
+                    if (!old.local && (old.peer.mac == p->peer.mac || old.peer.ipv4 == p->peer.ipv4 || same_last_five(old.peer.mac, p->peer.mac))) {
+                        active_clash = true; if (old.peer.mac == p->peer.mac) existed = true;
+                    }
+                if (!active_clash) {
+                    // Stage 4D.3C: a peer that left (PRO DISCONNECT) and returns, or a new peer on a
+                    // departed peer's IP, replaces the obsolete retiring entry. Removal already ran
+                    // refresh_transports and advanced routing_revision, so the old incarnation's
+                    // queued traffic and transports stay rejected; release advances it again.
+                    // Clashes with an ACTIVE identity are not released and fail closed as before.
+                    for (const auto& old : before.retiring)
+                        if (old.peer.mac == p->peer.mac || old.peer.ipv4 == p->peer.ipv4 || same_last_five(old.peer.mac, p->peer.mac)) {
+                            status = registry_->release_retiring(membership_, old.peer.mac);
+                            if (status != Status::ok) { cleanup(status, SessionLayer::membership, true); return Status::ok; }
+                            if (released_retiring_ != max_counter) ++released_retiring_;
+                        }
+                }
                 status = registry_->connect(membership_, p->peer);
                 if (status == Status::resource_exhausted) return status;
                 if (status != Status::ok) { cleanup(status, SessionLayer::membership, true); return Status::ok; }
@@ -140,6 +158,13 @@ Status Session::process_control(ProControlEvent& event) noexcept {
                 if (status == Status::resource_exhausted) return status;
                 if (status == Status::not_found) { trace(SessionLayer::membership, status); return Status::ok; }
                 if (status != Status::ok || found.local) { cleanup(status != Status::ok ? status : Status::local_identity, SessionLayer::membership, true); return Status::ok; }
+                if (before.retiring.size() >= kMaxRetiringPeers) {
+                    // Stage 4D.3C: retired-entry capacity never ends a healthy session; the oldest
+                    // retiring entry (transports already refreshed at its removal) is released.
+                    status = registry_->release_retiring(membership_, before.retiring.front().peer.mac);
+                    if (status != Status::ok) { cleanup(status, SessionLayer::membership, true); return Status::ok; }
+                    if (released_retiring_ != max_counter) ++released_retiring_;
+                }
                 status = registry_->remove(membership_, found.peer.mac);
                 if (status != Status::ok) { cleanup(status, SessionLayer::membership, true); return Status::ok; }
                 changed_peer_ = found.peer.mac; change_ = SessionPeerChange::removed; publish_member_ = joined_; clear_framing();

@@ -155,7 +155,15 @@ void membership_conflicts_and_removal() {
     CHECK(removals==1 && terminals==2);
     const auto removed=identity_record(peer(2).mac,peer(3).mac);LobbyBytes unchanged{99};
     CHECK(s->encode_lobby_record({removed.data(),removed.size()},unchanged)==Status::missing_membership && unchanged==LobbyBytes{99});
-    receive(*s,c,connect_wire(peer(2))); collect(*s); CHECK(!s->health().backend_joined && s->health().last_failure==Status::retiring_identity);
+    // Stage 4D.3C: the departed peer returns (same MAC and IP) and is admitted as a new incarnation.
+    // It inherits nothing: the old PTP connection stays terminal and holds no resource, and the
+    // fan-out queued before departure is not re-addressed to it.
+    receive(*s,c,connect_wire(peer(2))); collect(*s);
+    snapshot=snap(*s);
+    CHECK(s->health().backend_joined && s->health().released_retiring==1 && snapshot.roster.peers.size()==3 && snapshot.roster.retiring.empty());
+    CHECK(s->ptp_send_synthetic(tcp,input(bytes),send)!=Status::ok && snapshot.ptp.resources==0 && snapshot.ptp.received_bytes==0);
+    CHECK(snapshot.pdp.pending<=1);
+    LobbyBytes again; CHECK(s->encode_lobby_record({removed.data(),removed.size()},again)==Status::ok);
     s.reset(); io.all_closed();
 }
 void codec_and_synthetic_boundaries() {

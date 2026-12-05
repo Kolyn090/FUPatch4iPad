@@ -837,24 +837,22 @@ void lobby_dry_run_translation() {
     CHECK(r.owner->stats().lobby_translated == translated && r.owner->stats().lobby_stale_peer == stale_peer + 1);
     CHECK(r.out.stats().depth == 0 && r.owner->stats().lobby_dequeued + r.out.stats().flushed == r.out.stats().pushed);
     CHECK(!r.owner->view().lobby_dry_run);
-    // Pre-existing 4C.2 rule: the same MAC re-advertised within one generation (registry
-    // retiring_identity) ends the session fail-closed; queued lobby datagrams are flushed with it.
+    // Stage 4D.3C: the same MAC returning within one generation (after PRO DISCONNECT) is a new
+    // incarnation: the session stays joined, the old ticket stays invalid and the entry queued for
+    // it is stale (never translated to the returning peer); a fresh ticket is minted.
     r.join({remote(2), remote(3)});
     PeerTicket r2; CHECK(r.adapter->resolve_peer(remote(2).mac, r2) && r.adapter->broadcast_ticket(bc));
     r.pro.push(disconnect_wire(remote(2).ipv4)); r.owner->step(); r.owner->step();
     CHECK(r.adapter->matching_flg() && !r.adapter->ticket_valid(r2));
-    CHECK(r.push(bc, all) == OutboundLobbyQueue::Push::ok && r.push(r2, uni) == OutboundLobbyQueue::Push::ok);
-    const auto dequeued = r.owner->stats().lobby_dequeued;
+    CHECK(r.push(r2, uni) == OutboundLobbyQueue::Push::ok);
+    const auto dequeued = r.owner->stats().lobby_dequeued, rejoin_stale = r.owner->stats().lobby_stale_peer;
     r.pro.push(connect_wire(remote(2)));
-    r.until([&] { return r.owner->view().phase == OwnerPhase::idle; }, 64, 25);
-    CHECK(!r.adapter->matching_flg() && !r.adapter->ticket_valid(bc) && r.out.stats().depth == 0);
-    // Exact (4C.3B.1 L5): the re-advertisement event is drained before process_lobby, so both
-    // queued entries are popped while the session is already gone: the broadcast entry fails
-    // translation (rejected) and the re-admitted peer's old-incarnation ticket is stale.
-    // Deterministic under the rig's manual stepping: nothing translated, nothing left to flush.
-    CHECK(r.owner->stats().lobby_dequeued == dequeued + 2);
-    CHECK(r.owner->stats().lobby_translated == translated);
-    CHECK(r.owner->stats().lobby_stale_peer == stale_peer + 2);
+    PeerTicket fresh{};
+    r.until([&] { return r.adapter->resolve_peer(remote(2).mac, fresh) && r.adapter->ticket_valid(fresh); });
+    r.owner->step(); r.owner->step();
+    CHECK(r.owner->view().phase == OwnerPhase::joined && r.adapter->matching_flg() && r.pro.live() == 1);
+    CHECK(!r.adapter->ticket_valid(r2) && r.out.stats().depth == 0);
+    CHECK(r.owner->stats().lobby_dequeued == dequeued + 1 && r.owner->stats().lobby_stale_peer == rejoin_stale + 1);
     cancel_wrapper(*r.adapter); r.idle();
     // Next generation: a ticket from the previous one is stale.
     r.join({remote(2)});
@@ -1114,10 +1112,11 @@ void receive_barrier_errors_and_retirement() {
     ProBytes removed{3}; const auto ip = remote(2).ipv4; removed.insert(removed.end(), ip.begin(), ip.end());
     r.pro.push(removed); r.owner->step();
     CHECK(r.in.stats().depth == 0 && !r.adapter->receive_ready(prior));
-    // Existing retiring-MAC rejection must still terminate rather than mint a fresh peer ticket.
+    // Stage 4D.3C: the returning MAC is re-admitted with a fresh ticket; the receive context and
+    // datagram from its previous incarnation stay invalid and nothing is sent on its behalf.
     r.pro.push(connect_wire(remote(2))); r.owner->step(); r.owner->step();
-    CHECK(r.pro.live() == 0 && r.owner->view().phase == OwnerPhase::idle && !r.adapter->matching_flg());
-    CHECK(udp.sent_remote.empty());
+    CHECK(r.pro.live() == 1 && r.owner->view().phase == OwnerPhase::joined && r.adapter->matching_flg());
+    CHECK(!r.adapter->receive_ready(prior) && r.in.stats().depth == 0 && udp.sent_remote.empty());
 }
 
 void receive_barrier_server_loss_and_generation() {

@@ -61,6 +61,7 @@ struct SessionHealth {
     std::size_t events{}, pending_control_events{}, pending_pdp_results{}, pending_ptp_results{};
     std::uint64_t diagnostic_drops{}; bool diagnostic_counter_exhausted{};
     std::uint64_t rejected_peers{}; // LAN mode: PRO peer records refused by the peer allowlist.
+    std::uint64_t released_retiring{}; // Stage 4D.3C: obsolete retiring entries released (rejoin, IP reuse, capacity).
 };
 struct SessionPendingOperation { SessionLayer layer{}; TransportOperation operation{}; };
 struct SessionSnapshot {
@@ -196,7 +197,7 @@ private:
     std::array<std::optional<SessionEvent>, 256> events_{}; std::size_t event_count_{};
     std::array<SessionDiagnostic, 128> diagnostics_{}; std::size_t diagnostic_start_{}, diagnostic_count_{};
     std::uint64_t event_sequence_{}, diagnostic_sequence_{}, diagnostic_drops_{};
-    std::uint64_t rejected_peers_{};
+    std::uint64_t rejected_peers_{}, released_retiring_{};
     bool diagnostic_exhausted_{}, fatal_counter_{}, joined_{}, bssid_seen_{}, control_blocked_{}, stop_control_{}, clock_pending_{}, scan_completed_{};
     struct ControlLoss { ProConnectionId connection{}; bool eof{}; std::int32_t error{}; };
     std::optional<ControlLoss> control_loss_{};

@@ -177,8 +177,9 @@ void peer_admission() {
 
 // Joined LAN session with the given initial PRO peer records (plus BSSID).
 struct Joined { test::FakeTransport io; std::unique_ptr<Session> s; ProConnectionId c{}; };
-void join(Joined& j, std::initializer_list<PeerConfig> initial) {
-    j.s = make(j.io, lan_configuration()); ProOperationToken op;
+void join(Joined& j, std::initializer_list<PeerConfig> initial, bool discovery = false) {
+    auto cfg = lan_configuration(); if (discovery) cfg.lan->peer_count = 0;
+    j.s = make(j.io, cfg); ProOperationToken op;
     CHECK(j.s->transport_established(j.c)==Status::ok); CHECK(j.s->login(op)==Status::ok); flush_control(*j.s,j.c); collect(*j.s);
     CHECK(j.s->join(op)==Status::ok); flush_control(*j.s,j.c); collect(*j.s);
     ProBytes all; for (const auto& p : initial) { const auto b = connect_wire(p); all.insert(all.end(), b.begin(), b.end()); }
@@ -228,22 +229,77 @@ void registry_integrity() {
       PeerConfig spoof = with_ip(peer(6), peer(2).ipv4);
       receive(*j.s, j.c, connect_wire(spoof)); collect(*j.s);
       CHECK(j.s->health().last_failure == Status::endpoint_conflict && !snap(*j.s).health.backend_joined); }
-    // Address reuse right after removal: the removed member stays a retiring identity holding its
-    // address, so a new MAC on that address is an endpoint_conflict and membership fails closed
-    // (existing registry semantics, unchanged by LAN mode). The removed MAC itself cannot rejoin
-    // either while it is still retiring (retiring_identity) until its retirement is released.
-    { Joined j; join(j, {peer(2)});
+    // Stage 4D.3C: address reuse after removal. The departed member's retiring entry is obsolete:
+    // it is released and the new MAC on that address is admitted (no active clash).
+    { Joined j; join(j, {peer(2), peer(3)});
       receive(*j.s, j.c, disconnect_wire(peer(2).ipv4)); collect(*j.s);
       const auto after = snap(*j.s).roster;
-      CHECK(after.peers.size() == 1 && after.retiring.size() == 1 && after.retiring[0].peer.ipv4 == peer(2).ipv4);
-      receive(*j.s, j.c, connect_wire(with_ip(peer(7), peer(2).ipv4))); collect(*j.s);
-      CHECK(j.s->health().rejected_peers == 0 && j.s->health().last_failure == Status::endpoint_conflict); }
-    { Joined j; join(j, {peer(2)});                                   // Same MAC while retiring.
+      CHECK(after.peers.size() == 2 && after.retiring.size() == 1 && after.retiring[0].peer.ipv4 == peer(2).ipv4);
+      const auto reuse = with_ip(peer(7), peer(2).ipv4);
+      receive(*j.s, j.c, connect_wire(reuse)); collect(*j.s);
+      const auto r = snap(*j.s).roster;
+      CHECK(j.s->health().backend_joined && j.s->health().released_retiring == 1 && r.peers.size() == 3 && r.retiring.empty());
+      CHECK(r.peers[2].peer.mac == reuse.mac && r.peers[1].peer.mac == peer(3).mac); }
+    // Same MAC and IP leave and rejoin, repeatedly: admitted every time, the unaffected peer stays.
+    { Joined j; join(j, {peer(2), peer(3)});
+      for (int cycle = 0; cycle < 5; ++cycle) {
+          receive(*j.s, j.c, disconnect_wire(peer(2).ipv4)); collect(*j.s);
+          CHECK(snap(*j.s).roster.peers.size() == 2 && snap(*j.s).roster.retiring.size() == 1);
+          receive(*j.s, j.c, connect_wire(peer(2))); const auto ev = collect(*j.s);
+          std::size_t published = 0;
+          for (const auto& e : ev) if (const auto* m = std::get_if<SessionMembershipChange>(&e.data))
+              if (m->change == SessionPeerChange::connected && m->peer == peer(2).mac) ++published;
+          const auto r = snap(*j.s).roster;
+          CHECK(published == 1 && j.s->health().backend_joined && r.peers.size() == 3 && r.retiring.empty());
+          bool kept = false; for (const auto& p : r.peers) if (p.peer.mac == peer(3).mac) kept = true; CHECK(kept);
+      }
+      CHECK(j.s->health().released_retiring == 5 && !j.s->health().requires_control_closure); }
+    // A clash with an ACTIVE identity is not a reconnection: still fail closed.
+    { Joined j; join(j, {peer(2), peer(3)});
       receive(*j.s, j.c, disconnect_wire(peer(2).ipv4)); collect(*j.s);
-      receive(*j.s, j.c, connect_wire(peer(2))); collect(*j.s);
-      CHECK(j.s->health().rejected_peers == 0 && j.s->health().last_failure == Status::retiring_identity); }
+      receive(*j.s, j.c, connect_wire(with_ip(peer(2), peer(3).ipv4))); collect(*j.s);     // Retiring MAC on an active IP.
+      CHECK(!j.s->health().backend_joined && j.s->health().released_retiring == 0); }
 }
 
-void suite() { parsing(); classes(); validation(); session_configuration(); peer_admission(); registry_integrity(); }
+// Stage 4D.3C: more than three consecutive departures never exhaust the retiring list; the oldest
+// entry is released and the session stays healthy (discovery mode admits any LAN address).
+void retiring_capacity() {
+    Joined j; join(j, {peer(2), peer(3), peer(4)}, true);
+    std::size_t departures = 0;
+    for (std::uint8_t k : {2, 3, 4}) { receive(*j.s, j.c, disconnect_wire(peer(k).ipv4)); collect(*j.s); ++departures; }
+    CHECK(snap(*j.s).roster.retiring.size() == kMaxRetiringPeers);
+    for (std::uint8_t k : {5, 6, 7, 8}) {
+        receive(*j.s, j.c, connect_wire(peer(k))); collect(*j.s);
+        receive(*j.s, j.c, disconnect_wire(peer(k).ipv4)); collect(*j.s); ++departures;
+        const auto r = snap(*j.s).roster;
+        CHECK(j.s->health().backend_joined && r.retiring.size() == kMaxRetiringPeers && r.retiring.back().peer.mac == peer(k).mac);
+    }
+    CHECK(departures == 7 && j.s->health().released_retiring == 4 && !j.s->health().requires_control_closure);
+    receive(*j.s, j.c, connect_wire(peer(2))); collect(*j.s);           // Long-evicted peer returns.
+    CHECK(j.s->health().backend_joined && snap(*j.s).roster.peers.size() == 2);
+}
+
+// Automatic configuration: no allow-list, so PRO membership is the discovery source. LAN peers
+// (including ones never configured) are admitted; non-LAN and self addresses still are not.
+void discovery_admission() {
+    test::FakeTransport io; auto cfg = lan_configuration(); cfg.lan->peer_count = 0; auto s = make(io, cfg);
+    ProConnectionId c; ProOperationToken op;
+    CHECK(s->transport_established(c)==Status::ok); CHECK(s->login(op)==Status::ok); flush_control(*s,c); collect(*s);
+    CHECK(s->join(op)==Status::ok); flush_control(*s,c); collect(*s);
+    PeerConfig other = peer(4), self_ip = peer(7); self_ip.ipv4 = peer(1).ipv4;
+    PeerConfig loop = peer(5); loop.ipv4 = {127,0,0,1};
+    PeerConfig pub = peer(6); pub.ipv4 = {8,8,8,8};
+    ProBytes all;
+    for (const auto& p : {peer(2), other, loop, pub, self_ip}) { const auto b = connect_wire(p); all.insert(all.end(), b.begin(), b.end()); }
+    const ProBytes bssid{6,2,0x4d,0x48,0,0,9}; all.insert(all.end(), bssid.begin(), bssid.end());
+    receive(*s, c, all); collect(*s);
+    const auto h = s->health(); CHECK(h.backend_joined && h.rejected_peers == 3 && !h.requires_control_closure);
+    const auto roster = snap(*s).roster; CHECK(roster.peers.size() == 3);   // local + .2 + .4.
+    for (const auto& e : roster.peers) CHECK(e.local || e.peer.ipv4 == peer(2).ipv4 || e.peer.ipv4 == other.ipv4);
+    receive(*s, c, disconnect_wire(other.ipv4)); collect(*s);
+    CHECK(snap(*s).roster.peers.size() == 2);
+}
+
+void suite() { parsing(); classes(); validation(); session_configuration(); peer_admission(); discovery_admission(); retiring_capacity(); registry_integrity(); }
 }
 int main() { return test::run("lan_policy", suite); }
