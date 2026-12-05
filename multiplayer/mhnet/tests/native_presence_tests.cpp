@@ -212,6 +212,28 @@ void ready_presence(){
  F departing;departing.credit();departing.remove();auto p=departing.progress();p[36+0xb9]=4;CHECK(departing.send(p)==InboundPush::ok);
  CHECK(departing.send(packet(0x6205))==InboundPush::ok);departing.remove();CHECK(departing.adapter.roster_count()==1);
 }
+void hall_state_reader(){
+ // Stage 4D.2F: fake address space with the documented VAs (slide 0x1000).
+ struct Fake final:HunterMemory{std::map<std::uint64_t,std::uint8_t> m;
+  void put(std::uint64_t a,const void* p,std::size_t n){for(std::size_t i=0;i<n;++i)m[a+i]=static_cast<const std::uint8_t*>(p)[i];}
+  bool read(std::uint64_t a,void* out,std::size_t n) noexcept override{for(std::size_t i=0;i<n;++i){auto it=m.find(a+i);if(it==m.end())return false;static_cast<std::uint8_t*>(out)[i]=it->second;}return true;}} mem;
+ const std::uint64_t s=0x1000,base=s+0x10074cb40ULL;
+ auto ptr=[&](std::uint64_t got,std::uint64_t cell,std::uint64_t obj){mem.put(s+got,&cell,8);mem.put(cell,&obj,8);};
+ CHECK(!native_hall_state(mem,s).valid);                               // Nothing mapped: invalid, no crash.
+ std::uint8_t room=2;mem.put(base,&room,1);
+ std::uint8_t zeros[0x130*4+0x68]{};mem.put(base+0x24,zeros,4);mem.put(base+0x28,zeros,64);mem.put(base+0x68,zeros,sizeof zeros-0x68);
+ auto h=native_hall_state(mem,s);
+ CHECK(h.valid&&h.room_state==2&&h.status==-1&&h.lb_scene==-2&&h.quest_index==-1);   // Singletons absent.
+ ptr(0x1006183c0ULL,0x9000,0xA000);std::uint8_t st=5;mem.put(0xA000+0x187c,&st,1);
+ ptr(0x100618400ULL,0x9100,0xB000);std::int32_t sc=7;mem.put(0xB000+0x34,&sc,4);
+ ptr(0x100618378ULL,0x9200,0xC000);std::uint8_t qi=1;mem.put(0xC000+0x28,&qi,1);
+ NativePeerAlias a{};CHECK(encode_unicast(aMac,a)==Status::ok);mem.put(base+0x68+0x130,a.data(),16);mem.put(base+0x28,a.data(),16);
+ std::uint32_t pc=1;mem.put(base+0x24,&pc,4);
+ const auto g=native_hall_state(mem,s);
+ CHECK(g.valid&&g.status==5&&g.lb_scene==7&&g.quest_index==1&&g.platform_count==1&&g.table[1]==a&&g.platform[0]==a);
+ CHECK(!same_hall_state(g,h)&&same_hall_state(g,native_hall_state(mem,s)));
+ room=3;mem.put(base,&room,1);CHECK(!same_hall_state(g,native_hall_state(mem,s)));
+}
 void quest_presence(){
  F f;f.credit();f.remove();
  // Post / participate, then cancel to ordinary hall. Each announcement still
@@ -234,6 +256,6 @@ void quest_presence(){
  CHECK(stale.adapter.admit_receive(old,old.peers[0],kLobbyPort,false,room.data(),room.size())==InboundPush::udp_closed_epoch);
  stale.tick();stale.remove();CHECK(stale.adapter.roster_count()==1);
 }
-void suite(){active_silent();ordinary_departure();admission_and_freshness();identities_reconnection();lifetimes_teardown();callsites();paused_and_failed_observation();replay_progress_and_wrap();outstanding_expiry();concurrency();quest_presence();ready_presence();}
+void suite(){active_silent();ordinary_departure();admission_and_freshness();identities_reconnection();lifetimes_teardown();callsites();paused_and_failed_observation();replay_progress_and_wrap();outstanding_expiry();concurrency();quest_presence();ready_presence();hall_state_reader();}
 }
 int main(int argc,char** argv){return test::run("native_presence",argc==2&&std::strcmp(argv[1],"--diagnostic")==0?diagnostic_observation:suite);}

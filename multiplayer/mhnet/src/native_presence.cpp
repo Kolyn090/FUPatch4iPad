@@ -28,4 +28,28 @@ bool native_presence_callsite(const std::array<std::uint8_t,16>& uuid,std::uintp
     const auto offset=call==PresenceCall::update?0x228b20U:0x228ee4U;
     return uuid==expected&&base!=0&&address>=base&&address-base==offset;
 }
+HallState native_hall_state(HunterMemory& memory,std::uintptr_t slide) noexcept {
+    HallState out{};
+    auto read=[&](std::uint64_t a,void* p,std::size_t n){return a>=4096&&a<=UINT64_MAX-n&&memory.read(a,p,n);};
+    auto object=[&](std::uint64_t got,std::uint64_t& obj){std::uint64_t cell=0;return read(slide+got,&cell,8)&&read(cell,&obj,8)&&obj>=4096;};
+    const std::uint64_t base=slide+0x10074cb40ULL;
+    std::uint8_t room=0;
+    if(!read(base,&room,1))return out;
+    out.room_state=room;
+    std::uint64_t lobby=0,lb=0,sys=0;
+    std::uint8_t status=0,quest=0;std::int32_t scene=0;
+    if(object(0x1006183c0ULL,lobby)&&read(lobby+0x187c,&status,1))out.status=status;
+    if(object(0x100618400ULL,lb)&&read(lb+0x34,&scene,4))out.lb_scene=scene;
+    if(object(0x100618378ULL,sys)&&read(sys+0x28,&quest,1))out.quest_index=quest;
+    if(!read(base+0x24,&out.platform_count,4))return out;
+    for(std::size_t i=0;i<4;++i){
+        if(!read(base+0x28+i*16,out.platform[i].data(),16))return out;
+        if(!read(base+0x68+i*0x130,out.table[i].data(),16))return out;
+    }
+    out.valid=true;return out;
+}
+bool same_hall_state(const HallState& a,const HallState& b) noexcept {
+    return a.valid==b.valid&&a.room_state==b.room_state&&a.status==b.status&&a.lb_scene==b.lb_scene&&
+           a.quest_index==b.quest_index&&a.platform_count==b.platform_count&&a.platform==b.platform&&a.table==b.table;
+}
 } // namespace mhnet::native

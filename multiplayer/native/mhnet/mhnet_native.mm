@@ -32,6 +32,7 @@
 #include <chrono>
 #include <functional>
 #include <cstring>
+#include <cctype>
 #include <memory>
 #include <mutex>
 #include <new>
@@ -600,6 +601,57 @@ PresenceTick game_presence_tick() noexcept {
     return base>=0x100000000ULL?native_presence_tick(memory,base-0x100000000ULL):PresenceTick{};
 }
 
+// Stage 4D.2F hall-return diagnostic: change-only snapshot of the lobby re-entry state (read only,
+// update thread). Only on the UUID-verified iPad executable; all reads go through vm_read_overwrite.
+void hall_state_poll() noexcept {
+    static const bool expected=[] {
+        const auto* h=_dyld_get_image_header(0);
+        if (!h || h->magic!=MH_MAGIC_64 || h->cputype!=CPU_TYPE_ARM64) return false;
+        const auto* mh=reinterpret_cast<const mach_header_64*>(h);
+        if (mh->sizeofcmds>65536 || mh->ncmds>256) return false;
+        constexpr std::uint8_t want[16]={0xcc,0xc8,0x30,0x2e,0x3f,0xac,0x5c,0x3f,0xa2,0xbe,0xe2,0x3d,0xd4,0xed,0x32,0x4a};
+        const auto* p=reinterpret_cast<const std::uint8_t*>(mh+1);const auto* end=p+mh->sizeofcmds;
+        for (unsigned i=0;i<mh->ncmds;++i) {
+            if (end-p<8) return false;
+            const auto* c=reinterpret_cast<const load_command*>(p);
+            if (c->cmdsize<8 || c->cmdsize>static_cast<std::size_t>(end-p)) return false;
+            if (c->cmd==LC_UUID && c->cmdsize==sizeof(uuid_command)) return std::memcmp(reinterpret_cast<const uuid_command*>(p)->uuid,want,16)==0;
+            p+=c->cmdsize;
+        }
+        return false;
+    }();
+    if (!expected) return;
+    struct Memory final:HunterMemory {
+        bool read(std::uint64_t a,void* out,std::size_t n) noexcept override {
+            if(a<4096||a>UINT64_MAX-n||n>16)return false;
+            vm_size_t size=0;
+            return vm_read_overwrite(mach_task_self(),static_cast<vm_address_t>(a),static_cast<vm_size_t>(n),
+                reinterpret_cast<vm_address_t>(out),&size)==KERN_SUCCESS&&size==n;
+        }
+    } memory;
+    static HallState last{};
+    static bool have=false;
+    const auto base=reinterpret_cast<std::uintptr_t>(_dyld_get_image_header(0));
+    if (base<0x100000000ULL) return;
+    const HallState now=native_hall_state(memory,base-0x100000000ULL);
+    if (have && same_hall_state(now,last)) return;
+    last=now; have=true;
+    char text[160]; std::size_t at=0;
+    auto alias=[&](char tag,const std::array<NativePeerAlias,4>& list){
+        at+=static_cast<std::size_t>(std::snprintf(text+at,sizeof text-at,"%c=",tag));
+        for (const auto& a:list) {
+            char id[13]{}; std::memcpy(id,a.data(),12);
+            for (char& ch:id) if (ch && !std::isxdigit(static_cast<unsigned char>(ch))) ch='?';
+            at+=static_cast<std::size_t>(std::snprintf(text+at,sizeof text-at,"%s,",id[0]?id:"-"));
+            if (at>=sizeof text) { at=sizeof text-1; break; }
+        }
+    };
+    alias('T',now.table); if (at<sizeof text-2) alias('P',now.platform);
+    const Field f[]={{"valid",now.valid},{"room",now.room_state},{"status",now.status},{"lb_scene",now.lb_scene},
+                     {"quest_index",now.quest_index},{"platform_count",static_cast<long long>(now.platform_count)}};
+    mhnet_probe::post("hall.state",f,6,text);
+}
+
 // ------------------------------------------------------------------------------- diagnostics
 constexpr int kUnset = 0x7fffffff;
 struct StateTrack { std::atomic<int> recorded{kUnset}; std::atomic<bool> gap{false}; };
@@ -962,6 +1014,7 @@ int h_update(id self, SEL cmd) {
     const int v = a->update();
     if (Runtime* r=runtime(); r && r->lobby_mode.load()==static_cast<int>(LobbyUdpMode::bidirectional) &&
         presence_caller(__builtin_extract_return_addr(__builtin_return_address(0)),PresenceCall::update)) a->presence_tick(game_presence_tick());
+    hall_state_poll();
     if (Runtime* r = runtime()) mhnet_hunter::poll(r->clock->now_ms(), a->generation(), a->attempt_state() == AttemptState::matched);
     note_change(g_update, v, "update.result", cUpdate);
     monitor();
