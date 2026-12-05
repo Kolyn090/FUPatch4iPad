@@ -1314,6 +1314,47 @@ void lobby_receive_only_uncertain_close() {
     CHECK(r.owner->view().phase == OwnerPhase::blocked);
 }
 
+void quest_maintenance_roles() {
+    // Native host sends 6001 / receives 6002; native member reverses those roles.
+    for (const auto outgoing : {0x6001, 0x6002}) {
+        ScriptedUdp udp; LobbyRig r(LobbyUdpMode::bidirectional, true, {}, &udp);
+        const auto other = remote(2);
+        r.join({other}); r.adapter->udp_open();
+        r.until([&] { return r.owner->view().udp_receive_ready; });
+        auto packet = native_lobby(static_cast<std::uint16_t>(outgoing), 2, 0x10, remote(2).mac, false);
+        packet[12] = packet[13] = 0; packet[30] = 2;
+        CHECK(r.adapter->admit_outbound(remote(2).mac, packet.data(), packet.size(), r.clock.now) == OutboundAdmission::ok);
+        r.until([&] { return udp.sent_remote.size() == 1; });
+        CHECK(udp.sent_remote[0].ipv4 == remote(2).ipv4 && udp.sent_remote[0].port == 10000);
+        auto expected = packet;
+        expected.erase(expected.begin() + 14, expected.begin() + 30);
+        expected.insert(expected.begin() + 14, other.mac.begin(), other.mac.end());
+        CHECK(udp.sent_bytes[0] == expected);
+
+        auto incoming = psp_lobby_poll(); incoming[7] = outgoing == 0x6001 ? 2 : 1;
+        std::copy(r.cfg.value.mac.begin(), r.cfg.value.mac.end(), incoming.begin() + 14);
+        udp.inject(10000, remote(2).ipv4, 10000, incoming);
+        r.until([&] { return r.in.stats().depth == 1; });
+        char data[128], sender[16]; unsigned short port{}; NativeReceiveStats rx;
+        CHECK(deliver_native_receive(r.in, *r.adapter, data, 128, sender, &port, rx) == 34 && port == 10000);
+        NativePeerAlias alias{}; CHECK(encode_unicast(r.cfg.value.mac, alias) == Status::ok);
+        auto expected_in = incoming;
+        expected_in.erase(expected_in.begin() + 14, expected_in.begin() + 20);
+        expected_in.insert(expected_in.begin() + 14, alias.begin(), alias.end());
+        CHECK(std::equal(expected_in.begin(), expected_in.end(), reinterpret_cast<const std::uint8_t*>(data)));
+
+        // A translated record is not evidence of policy admission or socket delivery.
+        const auto blocked = native_lobby(0x6205, 2, 0x10, remote(2).mac, false);
+        CHECK(r.adapter->admit_outbound(remote(2).mac, blocked.data(), blocked.size(), r.clock.now) == OutboundAdmission::ok);
+        r.owner->step();
+        const auto stats = r.owner->stats();
+        CHECK(stats.lobby_translated == 2 && stats.lobby_rejected == 0);
+        CHECK(stats.lobby_eligibility_suppressed == 1 && stats.lobby_submitted == 1);
+        const auto accounting = r.owner->view().receive_accounting;
+        CHECK(accounting.io.send_success == 1 && udp.sent_remote.size() == 1);
+        CHECK(accounting.bridge.lobby_translated == 1 && r.in.stats().depth == 0);
+    }
+}
 void lobby_bidirectional() {
     ScriptedUdp udp; LobbyRig r(LobbyUdpMode::bidirectional, true, {}, &udp); r.join({remote(2), remote(3)});
     r.adapter->udp_open(); r.until([&] { return r.owner->view().udp_receive_ready; });
@@ -1533,6 +1574,7 @@ void suite() {
     lobby_receive_only_bind_failure();
     lobby_receive_only_uncertain_close();
     lobby_bidirectional();
+    quest_maintenance_roles();
     lobby_bidirectional_failures();
     lobby_disabled_preserves_4c2();
     lobby_per_step_bound();

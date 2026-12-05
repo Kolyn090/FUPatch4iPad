@@ -159,6 +159,25 @@ LobbyBytes x_record(bool psp_form, std::uint16_t key, std::uint32_t type, std::u
     return record(psp_form, h, message(psp_form, type, destination, body, pad));
 }
 
+void quest_maintenance() {
+    Fixture f;
+    // Each platform can host (6001) or acknowledge as a member (6002).
+    for (const auto key : {0x6001, 0x6002}) {
+        for (const auto dest : {2, 3}) {
+            Header h; h.key = static_cast<std::uint16_t>(key); h.destination = static_cast<std::uint8_t>(dest);
+            const auto p = record(true, h, {}), n = record(false, h, {});
+            ok(f, P2N, p, n); ok(f, N2P, n, p);
+            for (const auto d : {P2N, N2P}) {
+                fails(f, f.context(d), record(psp(d), h, {0}), Status::malformed_record);
+                auto bad = record(psp(d), h, {}); bad.back() = 0;
+                fails(f, f.context(d), bad, Status::malformed_record);
+                h.destination = 4;
+                fails(f, f.context(d), record(psp(d), h, {}), Status::missing_membership);
+                h.destination = static_cast<std::uint8_t>(dest);
+            }
+        }
+    }
+}
 void disabled_by_default() {
     Fixture f;
     const auto m = sample_minidata();
@@ -510,6 +529,7 @@ void quest_workflow() {
     }
 }
 void suite() {
+    quest_maintenance();
     quest_workflow();
     directed_state_request();
     disabled_by_default();

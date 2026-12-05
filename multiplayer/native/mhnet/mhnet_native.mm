@@ -62,7 +62,7 @@ using namespace mhnet::native;
 
 namespace {
 
-constexpr const char* kVersion = "4D.1.2-hunter-quest-state-1";
+constexpr const char* kVersion = "4D.1.3-quest-membership-heartbeat-1";
 constexpr const char* kExpectedBundleId = "local.fupatch.mhfu.mhnet";   // Compared only; never logged.
 
 // Diagnostic channels (rate limiting and call summaries); at most mhnet_probe::kChannels.

@@ -123,6 +123,10 @@ bool outbound_lobby_eligible(const std::uint8_t* data, std::size_t size) noexcep
         if (body > size - at - 30) return false;
         bool eligible = h[1] == 0x10 && h[0] == 2 && (((key == 0x6003 || key == 0x6004) && body == 0) ||
             ((key == 0x6005 || key == 0x6201) && body == 208) || (key == 0x6101 && body == 188));
+        // Game-owned quest keepalive / acknowledgment. Reuse the header-only codec;
+        // identity, routing and send lifetime remain validated by the bridge.
+        eligible = eligible || (h[0] == 2 && h[1] == 0x10 &&
+            (key == 0x6001 || key == 0x6002) && body == 0 && h[28] == 255 && h[29] == 255);
         // Native message body: D descriptor(20), X length(2), LE32 nested type.
         if (h[1] == 0x10 && h[0] == 1 && (key == 0x6402 || key == 0x6404) && (body == 58 || body == 43)) {
             const unsigned type = h[52];

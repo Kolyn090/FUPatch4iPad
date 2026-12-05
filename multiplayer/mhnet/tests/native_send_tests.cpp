@@ -84,6 +84,36 @@ void eligibility() {
     for(std::size_t n=0;n<good.size();++n) CHECK(!outbound_lobby_eligible(good.data(),n));
     CHECK(!outbound_lobby_eligible(nullptr,34)); CHECK(!outbound_lobby_eligible(good.data(),8193));
 }
+void quest_maintenance() {
+    for (const auto key : {0x6001, 0x6002}) {
+        const auto id = static_cast<std::uint16_t>(key);
+        for (const auto dest : {a.mac, b.mac}) {
+            const auto native = poll(dest, id);
+            CHECK(outbound_lobby_eligible(native.data(), native.size()));
+            Rig r; r.submit(native, dest); r.send();
+            CHECK(r.calls.sent.size() == 1);
+            CHECK(r.calls.sent[0] == datagram(true, 2, id, dest, 2, {}));
+            for (std::size_t n = 0; n < native.size(); ++n)
+                CHECK(!outbound_lobby_eligible(native.data(), n));
+            for (const auto offset : {4U, 5U, 32U, 33U}) {
+                auto bad = native; bad[offset] = 0;
+                CHECK(!outbound_lobby_eligible(bad.data(), bad.size()));
+            }
+            auto body = datagram(false, 2, id, dest, 2, {0});
+            CHECK(!outbound_lobby_eligible(body.data(), body.size()));
+            auto trailing = native; trailing.push_back(0);
+            CHECK(!outbound_lobby_eligible(trailing.data(), trailing.size()));
+            auto batch = native; const auto unsupported = message(false, 0x6402, 15, kBroadcastMac);
+            batch.insert(batch.end(), unsupported.begin() + 4, unsupported.end());
+            CHECK(!outbound_lobby_eligible(batch.data(), batch.size()));
+        }
+        // Neither a valid heartbeat nor its policy admission may survive UDP retirement.
+        Rig r; r.submit(poll(a.mac, id), a.mac); SendPermit permit;
+        CHECK(r.bridge->prepare_native_send(permit) == Status::ok);
+        r.adapter.udp_close(); CHECK(!r.adapter.commit_send(permit));
+        CHECK(r.bridge->finish_native_send(permit, false) == Status::refused && r.calls.sent.empty());
+    }
+}
 void atomic_admission_and_fifo() {
     Rig r; auto bytes=poll(); auto e=r.entry(bytes); bytes[0]=99;
     CHECK(e.bytes[0]==0 && e.stamp.count==2 && e.stamp.peers[0].mac==a.mac && e.stamp.peers[1].mac==b.mac);
@@ -296,6 +326,6 @@ void quest_permits() {
     { Rig r; const auto request = quest_join_request(false, a.mac); r.submit(request, a.mac); r.send();
       CHECK(r.calls.sent.size() == 1 && r.calls.sent[0] == quest_join_request(true, a.mac)); }
 }
-void suite() { quest_permits(); eligibility(); atomic_admission_and_fifo(); revocation_and_consume_once(); gates_errors_and_reuse(); routing_and_bookkeeping(); admission_clock_expiry(); send_fidelity(); initialization_exchange(); }
+void suite() { quest_maintenance(); quest_permits(); eligibility(); atomic_admission_and_fifo(); revocation_and_consume_once(); gates_errors_and_reuse(); routing_and_bookkeeping(); admission_clock_expiry(); send_fidelity(); initialization_exchange(); }
 }
 int main() { return test::run("native_send",suite); }
