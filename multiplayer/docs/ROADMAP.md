@@ -1,10 +1,28 @@
 # Research roadmap
 
-**Current focus: Stage4D.2F — post-quest Gathering Hall re-synchronization (next).** Physical: quest
-readiness, departure, shared entry, mutual visibility, movement and area transitions PASS
-(runtime `4D.2E-hunter-area-sync-1`); both hunters return to the hall. FAIL: after the quest the
-iPad cannot see the PSP hunter, and the PSP sees the iPad's name but not its model. Monsters,
-combat, rewards and reverse host/member roles unverified. [Details](ORIGINAL_MULTIPLAYER_LOGIC.md#21-stage4d2e--physical-acceptance-and-remote-hunter-area-flicker).
+**Current focus: Stage4D.3B — monster sync implemented and observed working.** Family-8
+subtypes 1–5 (enemy state and authority handover) are forwarded unchanged at exact sizes, with
+slot < 20 and handover index < participants. Runtime `4D.3B-monster-sync-1`,
+`multiplayer/local/stage4d3b/MHFU_mhnet_stage4d3b_monster_sync_uuid_ipad.ipa` (SHA-256
+`09db1311d9fd8b656d1e4f0805bf03c3348969de46bb6c869e10201843214e65`). Stage4D.3A supply box:
+physically reported fixed. Stage4D.2F visibility fixes: physical PASS. **Next after acceptance:
+iPhone 12 compatibility** (reuse shared MHNet; investigate existing iPhone patch profiles first).
+[Details](ORIGINAL_MULTIPLAYER_LOGIC.md#24-stage4d3b--large-monster-authority-and-synchronization-investigation).
+
+Physical acceptance (operator): hunter gameplay and area synchronization PASS; PSP-first return
+to hall PASS; supply-box synchronization observed working; large monster synchronization
+observed working. Full combat, damage, monster death, carving, rewards and monster ownership
+transfer: pending verification.
+
+**iPhone 12/13/14 MHNet port (experimental, physical test pending):**
+`multiplayer/local/iphone12_13_14/MHFU_mhnet_iphone12_13_14.ipa` (SHA-256
+`311e3b49bf91254ea75f6533bd47cf2ae45f9557c6277a5ebcaa0b664d09d20b`), runtime `4D.3B-monster-sync-1`,
+same bundle ID and executable UUID as the iPad build. Executable = existing `iphone12-14` profile
+(36 base steps) + reused `ipad.online_guild.lobi_view_attachment` (OS-level UIKit background-thread
+fix on the Online Guild entry path) + the same 15 MHNet hooks and LC_LOAD_DYLIB. iPad hamburger,
+gesture, loading-glyph and safe-area.34 override are not applied. `UIDeviceFamily` = [1]. Built by
+`multiplayer/local/iphone12_13_14/prepare_ipa.py` from the 4D.3B iPad IPA (only executable and
+Info.plist differ). The iPad build and profile are unchanged.
 
 **Current: Stage4D.2C QuestNet transport — implemented, offline PASS.** TCP/PTP, PDP 20001,
 native Tcp* slots and the verified gameplay record filter, opt-in via `"questnet": true`. Next:

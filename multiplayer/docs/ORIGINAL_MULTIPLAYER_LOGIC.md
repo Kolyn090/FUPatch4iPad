@@ -1504,3 +1504,546 @@ bidirectional movement in quests; area-transition flicker fixed by runtime
 shows the iPad hunter's name but not its model. Monsters, combat and rewards remain unsupported or
 unverified; reverse host/member roles remain unverified. Next: **Stage4D.2F**, post-quest hall
 re-synchronization.
+
+
+## 22. Stage4D.2F — post-quest Gathering Hall defect (investigation, root cause open)
+
+### Physical results (operator, runtime `4D.2E-hunter-area-sync-1`)
+
+PASS: area flicker eliminated by the subtype-2 translation; visibility, movement and area
+transitions normal in quests; both devices return to the Gathering Hall. **FAIL after return:**
+the iPad cannot see the PSP hunter; the PSP shows the iPad hunter's name but no model. Hall only.
+
+### Evidence
+
+- **PPSSPP** `multiplayer/local/stage4d2e/ppsspp-mhnet-area-sync-20261204-230204.txt` (two quests,
+  PRO group `MHP2Q000` kept throughout, no leave/rejoin until the final disconnect at 12:50).
+  QuestNet cleanup on the PSP is normal: PTP closed and the 20001 PDP socket deleted after each quest
+  (08:44/09:19, 11:48). Datagrams the PSP **received from the iPad** on port 10000, by phase:
+
+  | Phase | 206 B (6005/6201/6202 participant) | 186 B (6101) | 74 B (6402) | 24 B |
+  |---|---|---|---|---|
+  | Hall before quest 1 | **4** | 110 | 35 | 41 |
+  | Hall after quest 1 | **0** | 317 | 160 | 136 |
+  | Hall after quest 2 | **0** | 132 | 81 | 70 |
+
+  The PSP itself broadcast ten 206-byte participant records after each return (re-entry), and
+  received none back. The iPad's 6402 records carry the name descriptor, which explains why the PSP
+  shows a name but builds no model: no participant record (D+B) arrived after the quest.
+- **Native 4D.2E log: not found** (latest on disk is the 4D.2C run,
+  `~/Downloads/mhnet-native-20261205T033553Z-38011.log`). In that comparable run, after quest start
+  MHNet translated and submitted every native lobby datagram (codec rejections frozen at 1550 from
+  before the quest, eligibility suppressions 0) and delivered every received lobby datagram
+  (`rx_bridge == rx_enqueued`). Compatibility-presence counters stopped changing at quest start
+  (refreshes 25, retained 2, expired 0): no credit and no expiry after the quest.
+
+### What this establishes and what it does not
+
+- V: MHNet did not drop native participant records after the quest; the **native game produced
+  none** (PSP log + 4D.2C counters). The PSP did re-announce. QuestNet transport cleanup is normal
+  on the PSP side; the PRO membership never changed.
+- U: why the native game does not re-enter/announce and does not admit the PSP. Native
+  `requestEnterLobby` (10022A668) has three callers (10022EBE0, 10022F858 via LbManager/LobbyTask
+  checks, 10042A044); which one runs on quest return and what gates it was not resolved.
+
+Candidate causes, in order of fit (none verified):
+1. **A filtered gameplay record is part of the return-to-hall handshake.** Family 7 (native
+   1002C1400, PSP 088AB980: PlayerManager, Cockpit, Quest, GameSys effects, accepted from any sender)
+   and family-10 subtypes 7/10 are removed by the Stage4D.2C filter. If quest-end coordination
+   travels there, the native would wait in a state that neither re-announces nor admits the PSP.
+2. **Native hall table no longer holds the PSP** after QuestNet teardown (presence stopped ticking
+   for it), and the PSP's re-entry burst reached the native while it was still loading, so it was
+   discarded by the game; the native then has nothing to answer and no reason to re-announce.
+3. Presence anti-replay after a PSP lobby-sequence restart (would block credit, not production of
+   participant records; does not by itself explain item 2 of the PSP log).
+
+6202/6205 are not implicated by the counters: no native 6202 or 6205 was produced after the quest
+(eligibility suppressions stayed 0).
+
+### Stage4D.2E native log analysis (`~/Downloads/mhnet-native-20261205T040354Z-38053.log`)
+
+Runtime `4D.2E-hunter-area-sync-1`. This supersedes the "native log not found" note above.
+
+- **After each return the native runs the identification exchange, not hall entry.** The tap shows
+  `0x6004` identify requests (six in 0.4 s after quest 1, again after quest 2) and **no 0x6201 or
+  0x6005**. The PSP received them and answered with ten 206-byte `0x6005` replies at the same 33 ms
+  cadence (PPSSPP 08:46.947–08:47.346). MHNet translated and delivered them: `rx_bridge` equals
+  `rx_enqueued`, `rx_rejected` stays 0, and presence keeps refreshing (refreshes 38 → 48).
+- **The native accepted the PSP into its low-level table but created no hunter (V).** Native 6005
+  receiver 10000DBA4 builds the entry, then: not-present check 10000DEB0, insert 10000DF10, and only
+  if both succeed **and room state byte 0x10074CB40 != 2** raises events 5/7 via 10000FCAC. The 6004
+  requests stopped after the replies, so the insert happened; no hunter appeared, so the gate failed.
+- **Room state 2 is the departure state (V).** It is written by the departure commit 10001018C
+  (1000101B8). The only other writers found are lobby initialisation (10000F5EC = 3, 10000F600 = 1)
+  and the hall-entry worker 10000F95C on completion (10000FB70 = 1; that worker sends 0x6201 via
+  10000FBC4). The native sent no 0x6201 after either quest, so neither reset had run when the PSP's
+  replies were inserted. Once inserted, the PSP no longer triggers 0x6004, so nothing retries.
+- PSP side (I): the PSP never sent 0x6004 (its table kept the iPad), so it never receives a 0x6005
+  that would rebuild the iPad hunter; it keeps only the name from 0x6402.
+- Native-only 0x6402 X22 roster acknowledgements (142-byte datagrams, 66-byte payload = four
+  16-byte identities + index + count, section 6) are rejected far more often after the return (146
+  after quest 1, 112 after quest 2, 2 before). X22 has no PSP equivalent; compatibility presence
+  replaces it. Not a cause, but a symptom that the native sees its roster as unsettled.
+
+**Root cause (narrowed, not fully verified):** after a quest the native stays in low-level room
+state 2, so the PSP's identification replies are stored without creating a hunter. What the original
+game uses to leave state 2 on return (hall-entry restart through `requestEnterLobby` callers
+10022EBE0/10022F858/10042A044, or a quest-end record that the Stage4D.2C filter removes, such as
+family 7 or family-10 subtypes 7/10) is still unidentified. A correction must restore that original
+transition; forcing the state or replaying 0x6005 would be an invented behavior and is not proposed.
+
+### Targeted static trace: the original return-to-hall transition (V unless marked)
+
+- **The intended transition is lobby re-entry through `requestEnterLobby`.** lobby_task step
+  10022F7C8 runs when the scene manager targets an online lobby scene (LbManager+0x34 != -1 and
+  scene table 0x100573504 entry byte 2 bit 0). It clears GameSys+0x28 (the quest network index)
+  and calls `requestEnterLobby` (10022A668), as does the initial hall-entry step 10022EBE0.
+- `requestEnterLobby` runs only when hunter status LobbyNet+0x187C masked with 0xFB equals 1, so
+  status 1 or 5 (5 = departure descriptor). It calls lobby init 10000F560, which:
+  * room state 2 (departed) → 3, then records the low-level table's members in a returning-members
+    list at 0x1007554F8+0x23548 (100015568) and keeps the existing PDP endpoint;
+  * room state 0 → 1, then opens PDP 10000 (first entry).
+  The 6005 receiver's hunter gate (room state != 2) is therefore satisfied once this has run.
+- **All room-state writers:** 1000101B8 (departure, = 2), 10000F5EC (= 3), 10000F600 (= 1),
+  10000FB70 and 10000FB9C (hall-entry worker 10000F95C, which sends 0x6201 via 10000FBC4). No
+  gameplay record handler writes it.
+- **Families 7 and 10 cannot drive this directly.** Family 7 (1002C1400) touches PlayerManager,
+  Cockpit, GameSys and Quest; family 10 (1002C18A0) touches System, GameSys, Quest, Cockpit and
+  Evdemo. Neither references LobbyNet, LbManager or LobbyTask. An indirect effect through quest
+  completion state cannot be excluded statically (I). Native-asserting family-10 subtypes 7/10
+  stay blocked: no counterpart was found and nothing ties them to this transition.
+- **Native identification gate:** the 0x6003 receiver (10000D9D4) sends 0x6004 only for a sender
+  in the platform list (0x10074CB40+0x28) that is absent from the low-level table (+0x68), the same
+  table the 0x6005 receiver fills. The iPad's 0x6004 requests prove the PSP was missing from that
+  table on return.
+- **MHNet does not intervene in this path.** At the return the only GameCenterSupport call in the
+  4D.2E log is `UdpClose:` (QuestNet's PDP), and no lobby record was rejected or suppressed.
+- **PSP side (I):** the PSP kept the iPad in its table, never sent 0x6004, and therefore never
+  receives a 0x6005 that would rebuild the iPad hunter. This is the expected consequence of the iPad
+  not completing re-entry and not re-announcing; it is not a separate defect.
+
+### Remaining unverified link
+
+Statically, the failure is between "return to hall" and "room state leaves 2": either
+`requestEnterLobby` did not run (scene conditions, or hunter status not 1/5 at that moment), or the
+PSP was dropped from the native low-level table before it ran, so lobby init recorded no returning
+member. Which one cannot be decided from code or from the current logs, which hold no room state,
+hunter status or LbManager values. **No correction is justified yet.** The smallest evidence step is
+to have the existing hunter diagnostic observer (which already reads LobbyNet+0x187C) also record
+room state 0x10074CB40, the low-level table identities (+0x68) and LbManager+0x34 at the return.
+That is a diagnostic production change and needs authorization; it also needs the observer's
+existing write failure (8-file cap) cleared first (since removed, with all other diagnostic
+retention limits).
+
+### Next evidence (no new tooling)
+
+The Stage4D.2E native log (`Documents/MHNetDiagnostics/mhnet-native-*.log` from the 4D.2E run)
+is needed to verify: native lobby keys sent around the return (tap/`lobby.out`), presence and
+roster changes, `deletePlayer:` counts and owner gameplay counters (whether family-7 records were
+being removed at quest end). Statically, the next step is to trace native caller 10022F858's gate
+and family-7 subtypes on both platforms. **No correction is proposed until one candidate is
+verified.**
+
+### Stage4D.2F hall-return diagnostic (authorized, read only)
+
+Runtime `4D.2F-hall-return-diagnostic-2`, IPA
+`multiplayer/local/stage4d2f/MHFU_mhnet_stage4d2f_hall_return_diag_uuid_ipad_r2.ipa` (SHA-256 below,
+in the handoff). The first build (`-1`, `..._diag_uuid_ipad.ipa`, SHA-256
+`957457211c9d24e9fae353f40cf008786363020c7b11904ce9fbe5b25eeffd43`) is kept but superseded. Only the dylib
+changed; Stage4D.2E behavior, configuration, 42 patches and 15 observers preserved.
+
+- New `native_hall_state` (core) reads, on the game update thread and only on the UUID-verified
+  executable, through `vm_read_overwrite` with ≤ 16-byte bounded reads that may fail: room state
+  0x10074CB40; LobbyNet+0x187C status; LbManager+0x34; GameSys+0x28 (quest network index);
+  platform count/identities 0x10074CB40+0x24/+0x28; low-level table identities +0x68 (stride
+  0x130). Singletons are resolved through their GOT cells each poll (no cached pointers).
+- The native log gets one `hall.state` line only when any value changes (`room`, `status`,
+  `lb_scene`, `quest_index`, `platform_count`, text `T=` table and `P=` platform aliases). Mapping to
+  the four hypotheses: no `status`/`room` change at return → requestEnterLobby not executed; status
+  not 1/5 at return → status gate; `room` 2→3 with an empty or PSP-less `T=` → incomplete table;
+  `room` 3 then back to 2, or the PSP leaving `T=` later → a later transition undoing it.
+- Diagnostic retention (standing requirement, [AGENTS.md](../../AGENTS.md)): every MHNet diagnostic
+  writer (hunter evidence, probe/native log, lobby capture, receive and send fidelity) has no
+  file-count limit, file-size cap, rotation, archival or deletion. Earlier files stay where they
+  are; new files use `O_EXCL` names, so nothing is overwritten. In-memory and per-line bounds that
+  protect memory safety are unchanged. The first build's archival was removed before any run.
+- No game state, packet, transport, timer or synchronization change. Tests: `native_presence`
+  (hall reader with fake address space), hunter runtime 24 checks (nine files accumulate, no archive), probe log
+  (no size cap), native host 1860 checks with fidelity and capture expecting no limits (normal and
+  ASan), core suite 31/31.
+
+### Stage4D.2F-r2 physical result: where the transition fails
+
+Run with runtime `4D.2F-hall-return-diagnostic-2` (native log `mhnet-native-20261205T154527Z-38317.log`,
+hunter evidence `mhnet-hunter-20261205T154800Z-38317.jsonl`, PPSSPP
+`ppsspp-mhnet-hall-return-20261205-104513.txt`). Recording succeeded: 20 `hall.state` lines, all
+`valid=1`; hunter evidence complete (40 records, 0 read failures, 0 collisions). Clock alignment by
+the native 6004 burst (native 2050238.679 s = PSP 50:16.572).
+
+| Phase | room | status | lb_scene | platform / table |
+|---|---|---|---|---|
+| Hall, joined | 1 | 1→2→3 | 4 | P=PSP, T=self+PSP |
+| Ready / depart | 1→2 | 4→5 | 4→-1→-2 | P=PSP, T=self+PSP |
+| Gameplay end (PSP 50:13.4) | 2 | 5 | -2 | **P empty, T=self only** |
+| Hall reentry | 2→3→1 | 5→2 | 0→-1 | P empty, T=self only |
+
+- `requestEnterLobby` ran and its status gate passed (status 5; room 2→3 then 1). Hypotheses 1
+  and 2 are refuted; hypothesis 3 (incomplete table) holds, with the cause upstream.
+- PSP 50:12.123 sends a final 14-byte gameplay frame and closes PTP/PDP 20001 in the same
+  millisecond (it stays in the PRO group until the native's `matchEnd`). About 1.3 s later the
+  native calls `deletePlayer:` (non-timeout path; `adapter roster=2→1`), MHNet retires the PSP
+  presence, and the PSP leaves the platform list and table while the native is still in gameplay.
+- Failing link: `BackendOwner` stream servicing (native_owner.cpp, `cv->phase ==
+  PtpPhase::draining_eof`) marks the native slot broken as soon as EOF is seen, before
+  `ptp_receive_gameplay` delivers bytes still queued in the transport. `PtpTransport` keeps those
+  bytes in `draining_eof` and returns them until empty. The PSP's last frame, sent with the FIN, is
+  therefore discarded. Its contents were not captured; the frame is inferred (I) to carry the
+  departure command, without which the native never sets the PSP to status 5 and its inactivity
+  path sets status 6, which calls `deletePlayer:` (section 16).
+- Correction (authorized, implemented): in `draining_eof` the owner keeps delivering inbound
+  gameplay bytes through the existing stream filter into the native slot, and marks the slot broken
+  only when `ptp_receive_gameplay` returns `disconnected` (nothing left); no outbound writes while
+  draining. A slot not yet connected at EOF is closed as before. Frame validation, ordering, the
+  broken-slot contract (TcpRecv drains buffered bytes then would-block, TcpSend fails with 1) and
+  cleanup are unchanged. No departure record is fabricated; hunter status and `deletePlayer:`
+  are untouched.
+- Tests: `test_questnet_eof_drain` (native host, through the hooks and owner thread) covers a
+  complete frame + EOF, a final frame split over three reads, two frames with the second split,
+  and EOF with no data. Each waits for the slot to break before the native reads, then checks
+  exactly-once in-order delivery, would-block after drain, no write after EOF, one socket close and
+  slot retirement. The three data cases fail on the previous owner. Native host 1972 checks
+  (normal and ASan), core 31/31, hunter runtime 24.
+- IPA `multiplayer/local/stage4d2f/MHFU_mhnet_stage4d2f_eof_drain_uuid_ipad.ipa`, runtime
+  `4D.2F-eof-drain-fix-1`, SHA-256 `3e431ca3318e2adb84f2995cb2acc61315f93e3c8ddc76c17ccdb5516e7d14ef`;
+  only the dylib changed (42 patches, 15 observers, configuration, bundle identifier preserved;
+  `hall.state` diagnostic and unrestricted retention kept). The rejected 0x6402 record at reentry
+  is outside this change. Physical acceptance pending.
+
+### Stage4D.2F EOF drain physical result: PSP-first teardown still deletes the PSP
+
+Run with runtime `4D.2F-eof-drain-fix-1` (native `mhnet-native-20261205T162659Z-38353.log`, hunter
+`mhnet-hunter-20261205T162944Z-38353.jsonl`, PPSSPP `ppsspp-mhnet-eof-drain-20261205-112707.txt`).
+Quest 1 return: PSP visible (PASS). Quest 2 return: PSP invisible (FAIL); the PSP returned first.
+Clocks aligned on the native 6004 reentry burst (native 2052832.559 s = PSP 33:30.358).
+
+| | Quest 1 (PASS) | Quest 2 (FAIL) |
+|---|---|---|
+| PTP roles | PSP connects, native accepts | PSP listens, native connects |
+| Who tears down first | **native**: PSP sees EOF (`PtpRecv` 0) at 29:47.703, then closes | **PSP**: 14-byte frame + `PtpClose` + `PdpDelete` at 33:13.523 |
+| Native leaves gameplay | ~2 s after teardown, roster 2 | 17 s after teardown |
+| Native `deletePlayer:` / roster | none / 2 | at 33:14.66, roster 2→1, P and T lose the PSP (lb_scene -2) |
+| Reentry | room 2→3→1, status 5→2, PSP in T | room 2→3→1, status 5→2, T=self only |
+
+- Quest 2 starts clean: roster 2, PSP in P and T, room 1→2, status 4→5 as in quest 1. No
+  transport, roster or lobby state carries over incorrectly; `quest_index` 0 vs 1 tracks the
+  swapped PTP roles only. The PSP's hall broadcasts begin at 33:17.4, after the deletion, so lobby
+  announcements received during gameplay are not the trigger.
+- The EOF drain was not exercised in quest 1 (the native closed first, the PSP sent no final frame).
+  In quest 2 it was, and the deletion still happened, so the lost final frame was not the only link.
+- Verified trigger (timing, both PSP-first runs): the deletion lands on the native's first PTP
+  send after the PSP's EOF. Native keepalives run every ~2.03 s. Quest 2: last one received by the
+  PSP at 33:12.623, next due 33:14.65, deletion 33:14.66. r2: 50:11.385, next 50:13.41, deletion
+  50:13.40. Once drained, MHNet's broken slot makes `TcpSend` return 1, and the native treats a
+  send failure as peer loss (status 6 → `deletePlayer:`, section 16).
+- Divergence from the original contract: original `TcpSend` (100456228) sends reliably to a
+  player still in the match and returns 0. A remote `TcpClose` only clears the remote's own slot
+  and sends nothing, so the original native never sees a send failure when a peer tears down first.
+  Peer lifetime then follows the departure command and the native's own inactivity/deadlines.
+- Cause: asynchronous teardown order (PSP first), not repeated-session state. The failing step is
+  MHNet's post-EOF `TcpSend` failure.
+- Minimum correction (proposed, not implemented): when a slot is broken **because the peer closed
+  after a clean drain**, `TcpSend` returns 0 and discards the bytes, matching the original. Keep 1
+  for local transport failures (send error, malformed stream). Keep the EOF drain, `TcpRecv`
+  draining then would-block, and cleanup unchanged. Genuine PSP loss stays covered by the PRO
+  roster and the native's inactivity deadline. Test: PSP frame + EOF, then native sends return 0,
+  no socket write, no `deletePlayer:`-inducing failure; local send error still returns 1.
+- Not established: the 14-byte final frame's contents (not captured). Not needed for this step.
+
+### Stage4D.2F remote-close fix (authorized, implemented)
+
+- `PtpTransport` records whether `draining_eof` came from an orderly peer shutdown
+  (`PtpConnectionView::orderly_eof`) or from a failure (reset, timeout, cancellation).
+- After the drain, the owner marks an orderly-closed slot `mark_remote_closed`, and other failures
+  `mark_broken` as before. On a remote-closed slot `TcpSend` returns 0 and discards the bytes:
+  nothing is queued and no socket write happens. Buffered receive data still drains, and
+  `TcpRecv` then would-blocks.
+- Each owner pass checks the slot's peer against the current PRO roster. Once the peer leaves the
+  roster, or membership ends, `mark_peer_lost` restores `TcpSend` = 1. Closing, session reset or
+  reusing the slot clears the state.
+- Unchanged: EOF drain, frame validation, ordering, cleanup, slot ownership, PRO removal,
+  `deletePlayer:` and the game's own inactivity handling. No timers or fabricated packets.
+- Tests:
+  - core slots: remote close accepts and discards, a failure stays 1, peer lost gives 1, reuse
+    clears the state;
+  - transport: `orderly_eof` is set for EOF and not for ECONNRESET;
+  - native host `test_questnet_eof_drain`: the four orderly cases now expect `TcpSend` 0 with no
+    write; ECONNRESET expects 1; a PRO peer departure turns sends to 1; slot reuse on the next
+    quest sends normally and still reports 1 on a socket failure.
+  - Results: native host 2021 checks (normal and ASan), core 31/31 (normal and ASan/UBSan),
+    hunter runtime 24.
+- IPA `multiplayer/local/stage4d2f/MHFU_mhnet_stage4d2f_remote_close_uuid_ipad.ipa`, runtime
+  `4D.2F-remote-close-fix-1`, SHA-256 `858bf3102626f99b79214b16ad495cd41800748fe10fe0d2c499b982ece7de5b`.
+  Only the dylib changed: 42 patches, 15 observers, configuration, bundle identifier, `hall.state`
+  diagnostic and unrestricted retention are preserved. Physical acceptance pending; the test must
+  include a quest where the PSP returns first.
+- **Physical result (Stage4D.3A report): PASS.** Hunter visibility is restored when the PSP returns
+  to the hall first. The section 22 root cause is closed.
+
+## 23. Stage4D.3A — shared supply box (investigation)
+
+Physical report: in a fresh session and in a later quest, both PSP and native can freeze in the
+supply-box UI when taking an item, and box contents are not shared. The remote-close fix restored
+hunter visibility when the PSP returned first. Static sources: native `MH Unite` (llvm-objdump),
+PSP `EBOOT.ELF` (MPA.3 venv rabbitizer), MPA.3 native reference cache. No new tooling.
+
+### The supply box is family 7, subtypes 1 and 2 (V both)
+
+| Step | Native | PSP |
+|---|---|---|
+| Take request (sender) | 100393100 | (same record, PSP sender 088AB6D0) |
+| Family-7 sender | 1002C1C40 → putData 1002C1A58 (family 7, selector 0) | 088AB6D0 → 088AB4DC (family 7, selector 0) |
+| Family-7 receiver | 1002C1400 (jump table 1002C1880, subtypes 1–8; else assert) | 088AB980 (table 089321F0, subtypes 0–8; 0 ignored) |
+
+- **Contents (I for the writer, V for the reader):** GameSys+0x390 holds 32 entries of
+  {u16 item id, s16 count}, the quest's supply list, read by both platforms at the same offsets.
+  GameSys+0x410/+0x414 is a 64-bit "taken" mask (bit = entry index). The list is local quest
+  data; the mask is the only shared state. The list writer was not traced.
+- **Request (V):** the box UI (native 100393100) stores the entry index (UI object +0x675) as
+  payload byte 1. In a network game it sets the requester's wait state, player +0x738 bit 16
+  (PSP +0x614 bit 16), a 1800-update timeout at player +0x710 (PSP +0x5EC), and the host index
+  at +0x712. It then sends family 7 subtype 1. **Every hunter, host included, takes items only
+  through this request.** Offline, the same function grants the item at once and sets the mask
+  bit locally.
+- **Authority (V both):** only the hunter whose GameSys+0x28 equals GameSys+0x420 (the host
+  index) handles subtype 1. If the mask bit is set, the result is 0xFF; otherwise it sets the bit
+  and the result is the index. It then broadcasts subtype 2.
+- **Reply, subtype 2 (V both):** {requester index, result, 2 bytes unused, mask lo u32, mask hi
+  u32}.
+  - Every receiver copies the mask into GameSys+0x410/+0x414. This is what keeps box contents
+    identical.
+  - The requester with a valid result clears the wait bit, adds entry {id, count} to the pouch
+    (native 10028C16C, PSP 088D72A4) and posts the pickup notice (native 10039326C, PSP 0884853C).
+  - On 0xFF, or on another hunter's reply, the requester player's timeout is set to 1, which
+    ends that wait.
+- **UI wait release (V):** the wait ends only on subtype 2. The +0x710 countdown is the only other
+  exit; its expiry handler was not traced (U).
+- **Subtypes 3–8 (V layout, I purpose):** request/reply pairs for a 6-slot shared ownership table
+  (GOT object at native 0x100618310). Hosts arbitrate it the same way, and the senders are in
+  player action code. They are not the supply box, and are listed only because they share this
+  receiver.
+
+### Field layouts (V, sender and receiver on both platforms)
+
+| Subtype | Payload | Native sender | PSP sender | Receivers read |
+|---|---|---|---|---|
+| 1, 2 | 12 (record 16) | 8 bytes + u32 at +8 | bytes 0, 1; u32 +4; u32 +8 (bytes 2–3 unwritten) | r+4 requester, r+5 index/result, r+8 and r+0xC mask (LE u32) |
+| 3–8 | 8 (record 12) | 8 bytes | bytes 0, 1 and 6 bytes | r+4, r+5, r+6..r+0xB slot owners |
+
+There are no bitfields. The mask bit index is `index >> 5` (word) and `index & 0x1F` (bit) on
+both. Selector byte r+1 = 0 on both. GameSys offsets +0x28, +0x390, +0x410/+0x414 and +0x420 are
+identical. The player-side wait fields differ by platform but stay local and are never on the
+wire. Native asserts on family-7 subtype 0 or > 8; PSP ignores subtype 0.
+
+### Why it fails under MHNet (V)
+
+`filter_gameplay_frame` forwards only player families 1–4 and family 10 (section 20), so every
+family-7 record is removed in both directions.
+- A non-host's subtype-1 request never reaches the host, and no subtype 2 comes back, so the
+  requester stays in the wait state.
+- No subtype 2 reaches the other device, so the taken mask and box contents diverge.
+- Whether the host's own request is looped back locally was not traced (U). Either way the
+  non-host is always stuck, which matches the report that each platform freezes.
+
+The layouts are identical, so forwarding unchanged is correct. No translation is needed.
+
+### Minimum implementation proposal (not implemented)
+
+1. In `gameplay_filter.cpp`, forward family-7 records unchanged in both directions when the
+   subtype is 1 or 2, the record is exactly 16 bytes, and the selector is ≤ 1 (the existing
+   check). Every other family-7 record stays dropped. Native's assert on subtype 0 or > 8 can
+   never be reached.
+2. Optional, same rule: subtypes 3–8 at exactly 12 bytes. Their layouts are verified identical,
+   and forwarding them restores the original shared-ownership exchange. They lie outside the
+   supply box, so they need separate authorization.
+3. Tests:
+   - in gameplay_filter_tests: subtypes 1 and 2 pass byte for byte both ways; wrong sizes,
+     subtype 0, subtype 9 and (unless authorized) 3–8 are dropped; the existing
+     `record(7, 1, 2)` case stays dropped.
+   - native host: a PSP subtype-2 frame reaches the native receive path unchanged.
+4. No change to the EOF drain, remote-close handling, the lobby or diagnostics.
+
+### Stage4D.3A implementation (authorized)
+
+- `gameplay_filter.cpp` forwards family-7 subtypes 1 and 2 unchanged in both directions, only at
+  exactly 16 bytes and with selector ≤ 1. Header, vector, requester, result, unused bytes and
+  mask are byte for byte. Subtypes 0 and 3–8, wrong sizes and every other unsupported record are
+  removed as before. There is no inventory, grant, acknowledgment, arbitration or timeout logic:
+  the original game handles all of that.
+- Tests:
+  - `supply_box_family7` (gameplay filter): both directions, categories 2 and 3 with and
+    without a vector; request, granted and taken replies with nonzero masks; mixed frames that
+    keep record order; wrong sizes, subtypes 0, 3, 4, 8, 9 and selector 2 removed; overrun is
+    still malformed.
+  - Native host: a PSP subtype-2 frame reaches `receiveUDP` unchanged with a subtype-3 record
+    removed, and a native subtype-1 request leaves unchanged.
+  - Results: gameplay filter 1932 checks; core 31/31 (normal and ASan/UBSan); native host 2028
+    (normal and ASan); hunter runtime 24.
+- IPA `multiplayer/local/stage4d3a/MHFU_mhnet_stage4d3a_supply_box_uuid_ipad.ipa`, runtime
+  `4D.3A-supply-box-sync-1`, SHA-256 `7d3e0838bb05d18e746678d9cf9f1c0b4c41d60acb51154aeb2f2c07cfdf4438`.
+  Only the dylib changed. The EOF drain and remote-close fixes, configuration, bundle identifier,
+  42 patches, 15 observers, `hall.state` and unrestricted retention are preserved. Physical
+  acceptance pending. Physical report (Stage4D.3B request): supply-box synchronization appears fixed.
+
+## 24. Stage4D.3B — large monster authority and synchronization (investigation)
+
+Physical report: PSP and native both see the same large monster, but it stays stationary on both
+and its position differs substantially between devices. Static sources: native `MH Unite`
+(llvm-objdump), PSP `game_task.ovl` (MPA.3 overlay `slot1_6642AB57.bin`, load `0x09A5F300`) and
+`EBOOT.ELF`, MPA.3 native reference cache, §23 family-7 research. V = verified on both platforms,
+I = inferred. Offsets below are record-relative (header `[size, selector, subtype, family]` at +0).
+
+### Family 8 is the enemy channel (V)
+
+- Receiver: native EnemyManager `1001EF894`, PSP `09AB3640`, same structure. `r[4]` is the enemy
+  slot (0–19; native table EM+0x1438 + 8·slot, PSP obj+0x1220 + 4·slot). If the slot holds an
+  enemy, the record goes to the per-enemy receiver (native `1001E8E4C`, PSP `09ACE978`). If the
+  slot is empty and the subtype is 4, a creation is queued (native EM+0x14E0/14E4/14E8 = 1, slot,
+  `r[0x3B]`; PSP +0x1278/127C/1280). A second queued creation asserts on native.
+- Sender: native `1001E397C(enemy, subtype, …)`, PSP `09ACD858`. Runs only in a network game,
+  `putData` family 8, selector 0. Five subtypes; no other family-8 subtype exists on either side.
+
+| Sub | Payload | Purpose | Key fields (both platforms) |
+| --- | --- | --- | --- |
+| 1 | 0x3C | full state | +4 slot, +5/+6/+8 action ids, +0xA u16, +0xC f32×3 position, +0x18 u16×3 rotation, +0x20 byte, +0x22..0x33 nine u16 part values, +0x34..0x3B state, +0x3D, +0x3E area nibbles, +0x3F flags |
+| 2 | 0x38 | light state | +4 slot, +0x34/0x35, +0x36/+0x38 u16, +0x3A area nibbles, +0x3B flags |
+| 3 | 0x3C | action change | +4 slot, +5/+6/+8, +0x34/0x35, +0x36/+0x38, +0x3B, +0x3C flags |
+| 4 | 0x3C | authority handover / creation | +4 slot, +5/+6/+8, +0x20, +0x36/+0x38/+0x3A, **+0x3B new controller index**, +0x3C area nibbles, +0x3D flags |
+| 5 | 0x14 | position snap | +4 slot, +6 u16, +8 area, +0xC f32×3 position |
+
+### Sender and receiver layouts compared, including bitfields (V)
+
+Equal sizes were not taken as proof. Every store in both senders and every bitfield read in both
+receivers was matched by byte position:
+
+- Native packs subtype 1's tail as a u32 at +0x3C: bits 8–15 = 0x8BC, 16–19 area, 20–23 second
+  area or 0xF, bit 24 = 0x5B5, bit 25 = 0x778 bit 8, bits 26–29 = 0x5B2. PSP writes the same
+  bytes individually: +0x3D = 0x774 (= native 0x8BC), +0x3E = area | second area << 4, +0x3F =
+  bit0 0x4B9, bit1 0x638 bit 8, bits 2–5 0x4B6. Little-endian, the bytes are identical. Native
+  receiver reads `ubfx` 8/8, 20/4, 26/4 and `ldrb +0x3F` bit 0; PSP reads `lbu +0x3D/+0x3E/+0x3F`.
+- Subtype 2: native u16 +0x3A (area low nibble, second area bits 4–7, 0x5B5 bit 8) equals PSP
+  bytes +0x3A (area nibbles) and +0x3B bit 0. Both receivers read +0x3A nibbles and +0x3B bit 0.
+- Subtype 3: flags byte +0x3C on both (bit0 0x5B5/0x4B9, bit1 0x778/0x638 bit 8, bits 2–5
+  0x5B2/0x4B6); +0x3B = 0x8BC/0x774.
+- Subtype 4: native u16 +0x3C (area nibbles low byte; bit 8, 9, 10–13 flags) equals PSP +0x3C
+  area byte and +0x3D flags byte. Both receivers store `r[0x3B]` as the controller index (native
+  enemy +0x824, PSP +0x6DC) and recompute the controller flag (native +0x823, PSP +0x6DB).
+- Part values +0x22..0x33: native `1001E8974` packs (u8 & 0xF) << 12 | u16 & 0xFFF for eight
+  entries plus one u16; PSP `func_9ACE1D8` is the same packing. Native's sender asserts the
+  ranges (< 0x10, < 0xFA1); PSP masks instead.
+- Enemy field map: native − PSP offsets are 0xF0 in the low region (position 0x2F0/0x200,
+  rotation 0x2E0/0x1F0, slot 0x2DA/0x1E6, area 0x38A/0x29A) and 0x148 in the network region
+  (0x823/0x6DB, 0x824/0x6DC, 0x827–0x82E/0x6DF–0x6E6). Area numbers come from map data on both
+  (native `10032EB48`, PSP `func_88C7774`).
+
+**Result:** family-8 subtypes 1–5 are byte-compatible in both directions. No translation is
+needed, unlike player subtypes 2 and 10.
+
+### Creation, ownership and AI gating (V native, PSP structure matched)
+
+1. **Creation and placement.** Each device creates the quest's large monster locally from quest
+   data. Family 8 does not create a monster that already exists; it only queues one for an empty
+   slot when a subtype 4 arrives.
+2. **Networked enemies.** Enemy init `1001DF708` acts only when enemy +0x778 bit 1 is set. That bit
+   comes from the per-species table byte +0x60 bit 0 (set at `1001DF690`). It is a species
+   property, not a slot or size check (table contents not dumped).
+3. **Initial authority.** If a queued creation matches the slot, +0x823 = (local index ==
+   `r[0x3B]`). Otherwise +0x824 = 0 and +0x823 = (local index == 0). **Player 0 controls by
+   default.**
+4. **AI gating.** +0x823 (PSP +0x6DB) gates AI throughout the enemy code. A non-controller runs no
+   AI and only applies received subtypes 1–5.
+5. **Ownership transfer** (update `1001E1B1C`):
+   - The controller, when its own hunter is absent or in another area (unless GameSys+0x2E == 7),
+     picks a present hunter in the monster's area who is not in state 4/6. It clears +0x823, sets
+     +0x824 to that index and **sends subtype 4**.
+   - A non-controller takes control only when the recorded controller (+0x824) is absent and it is
+     the lowest present index. It then sends subtype 4.
+   - The receiver of subtype 4 sets +0x824 = `r[0x3B]` and +0x823 = (local index == `r[0x3B]`).
+6. **Small versus large.** Only species with the table flag take part. Non-networked enemies run
+   AI locally on every device and send nothing (I: small monsters, consistent with them not being
+   reported as broken).
+7. **Family-7 subtypes 3–8** (six-slot table, GOT `0x100618310`). All of their senders
+   (`10026F414`, `100275938`, `100278F6C`, `1002770D4`, `1002B2E70`, `1002C1CEC`) are outside the
+   enemy code range (`1001C0000`–`100200000`) and none touch EnemyManager. They are not part of
+   monster authority or movement and remain blocked.
+
+### Why the monster is stationary and misplaced under MHNet (V mechanism, I trigger)
+
+MHNet removes every family-8 record. Consequences:
+
+- **Position differs.** Each device spawns and places its own copy, and no subtype 1/5 ever
+  corrects the other.
+- **Non-controller is frozen.** The device that is not index 0 has +0x823 = 0 and runs no AI, so
+  its copy stays where it spawned.
+- **Controller freezes too (ownership deadlock).** When the index-0 hunter is not in the monster's
+  area while the other hunter is, the controller hands over: it clears its own +0x823 and sends a
+  subtype 4 that MHNet drops. The new controller never learns of it. It also never self-promotes,
+  because the recorded controller (index 0) is still present. Neither device runs AI, so the
+  monster is stationary on both.
+
+This is missing ownership negotiation together with missing state records. It is not missing
+initialization: creation is local on both devices. The trigger (which hunter reached the area
+first) is inferred; it can be confirmed from existing native captures of dropped family-8
+subtype-4 records, without a new run.
+
+### Minimum implementation proposal (not implemented)
+
+In `gameplay_filter.cpp`, forward family 8 unchanged in both directions only when all of these
+hold:
+
+- selector 0;
+- subtype 1–5 at exactly 4 + {0x3C, 0x38, 0x3C, 0x3C, 0x14} bytes;
+- slot `r[4]` < 20;
+- for subtype 4, `r[0x3B]` < participants.
+
+Everything else stays removed. That one rule restores the original handover, controller AI and
+non-controller state application. No translation, arbitration, authority forcing or synthesized
+records.
+
+Risks to cover in tests and the physical run:
+
+- Slot numbers must match on both devices for the same monster; the native diagnostics already
+  record `r[4]`.
+- Native asserts if a second creation is queued while one is pending. This is original behavior.
+- PSP 12-bit part values ≥ 0xFA1 could reach native; check whether native's receiver asserts, as
+  its sender does.
+
+Deferred: damage, death, carving and rewards. They need monster authority working first.
+
+### Stage4D.3B implementation (authorized)
+
+- `gameplay_filter.cpp` forwards family-8 subtypes 1–5 unchanged in both directions only when the
+  selector is 0, the record is exactly 4 + {0x3C, 0x38, 0x3C, 0x3C, 0x14} bytes, slot `r[4]` < 20,
+  and for subtype 4 the handover index `r[0x3B]` < participants (the 6704 roster count; two
+  hunters in Stage 4D). Frame header, vector and record order are unchanged. Every other family-8
+  record, family-7 subtypes 0 and 3–8 and all other unsupported records are removed as before.
+  There is no monster AI, ownership assignment, position correction, timer or synthesized record.
+- Tests:
+  - `monster_family8` (gameplay filter): all five subtypes, both directions, categories 2/3 with
+    and without a vector, slots 0/7/19, byte preservation including subtype 1's bitfield bytes.
+    Handover indices 0–5 (only 0–1 forwarded). Slots 20, 21 and 0xFF, wrong sizes, subtypes 0, 6
+    and 9, and selector 1 are removed. A mixed frame of player, supply-box and monster records
+    keeps order. Overrun stays malformed.
+  - Native host: a PSP frame with subtypes 1 and 5 (an invalid-slot record removed) reaches
+    `receiveUDP` unchanged. A native subtype-4 handover to index 1 reaches the wire, and index 2
+    is removed.
+  - Results: gameplay filter 2226 checks; core 31/31 (normal and ASan/UBSan); native host 2035
+    (normal and ASan); hunter runtime 24 (normal and ASan).
+- IPA `multiplayer/local/stage4d3b/MHFU_mhnet_stage4d3b_monster_sync_uuid_ipad.ipa`, runtime
+  `4D.3B-monster-sync-1`, SHA-256 `09db1311d9fd8b656d1e4f0805bf03c3348969de46bb6c869e10201843214e65`.
+  Only the dylib changed. The supply box, EOF drain and remote-close fixes, configuration, bundle
+  identifier, 42 iPad patches, 15 observers, `hall.state` and unrestricted retention are
+  preserved.
+- Physical acceptance (operator): hunter gameplay and area synchronization PASS; PSP-first return to hall PASS; supply-box synchronization observed working; large monster synchronization observed working. Full combat, damage, monster death, carving, rewards and monster ownership transfer: pending verification.
+- **Next objective after physical acceptance: iPhone 12 compatibility.** Reuse the shared MHNet
+  implementation unchanged and first investigate the existing iPhone patch profiles in
+  `patches/mhfu-ios.json` before any device-specific change.
