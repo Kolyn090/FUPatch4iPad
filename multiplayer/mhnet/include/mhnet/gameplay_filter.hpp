@@ -16,7 +16,7 @@ inline constexpr std::uint8_t kGameplayHunters = 2;   // Stage 4D.2C scope.
 struct GameplayFilterStats {
     std::uint64_t frames{}, frames_forwarded{}, frames_emptied{}, frames_malformed{};
     std::uint64_t records{}, records_forwarded{}, records_translated{}, records_dropped{}, records_oversize{};
-    std::uint64_t records_unrepresentable{};   // Subtype 2 values the target layout cannot hold (dropped).
+    std::uint64_t records_unrepresentable{};   // Subtype 2/14 values the target layout cannot hold (dropped).
 };
 struct GameplayFilterContext {
     LobbyDirection direction{LobbyDirection::psp_to_native};

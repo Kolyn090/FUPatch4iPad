@@ -133,7 +133,7 @@ void monster_family8() {
 void compatible_records_unchanged() {
     for (const auto d : {P2N, N2P}) {
         // Loaded-state carriers (subtypes 1..3) and every other size-matched player subtype.
-        for (unsigned sub : {1U, 3U, 4U, 5U, 6U, 7U, 8U, 9U, 11U, 12U, 13U, 14U, 15U}) {
+        for (unsigned sub : {1U, 3U, 4U, 5U, 6U, 7U, 8U, 9U, 11U, 12U, 13U, 15U}) {   // 2, 14: translated.
             static const std::size_t sizes[16]{0, 0x2C, 0x1C, 0x14, 0x14, 0x14, 0x1C, 4, 4, 0x10, 0, 0x18, 0x18, 0x18, 0x18, 0x10};
             for (unsigned sender : {0U, 1U}) {
                 const auto f = frame(2, sender, {record(sender + 1, sub, sizes[sub])});
@@ -231,6 +231,73 @@ void status_translation() {
     // Size checks still apply to subtype 2.
     CHECK(run(P2N, frame(2, 0, {record(1, 2, 0x18)}), out, st) == Status::ok && out.empty());
 }
+// Player subtype 14 in each platform's verified layout (section 31). Common bytes 4..0x16 are filled.
+struct Vitals { std::uint32_t area, tame, flag, value, hp, red; };
+Bytes vitals(bool psp, unsigned family, const Vitals& v, std::uint8_t fill = 0x40) {
+    Bytes r = record(family, 14, 0x18, 0, fill);
+    if (psp) {
+        r[0x17] = static_cast<std::uint8_t>(v.area | v.tame << 4 | v.flag << 7);
+        put32(r, 0x18, v.value | v.hp << 15 | v.red << 23);
+    } else {
+        r[0x17] = static_cast<std::uint8_t>(v.area | v.tame << 4);
+        const std::uint32_t u = v.flag | v.value << 1;
+        r[0x18] = static_cast<std::uint8_t>(u); r[0x19] = static_cast<std::uint8_t>(u >> 8);
+        r[0x1A] = static_cast<std::uint8_t>(v.hp); r[0x1B] = static_cast<std::uint8_t>(v.red);
+    }
+    return r;
+}
+// Subtype 1 carries H at word +0x28 bits 19..26 and R at byte +0x2C on both platforms (unchanged).
+Bytes loaded(unsigned family, std::uint32_t hp, std::uint32_t red) {
+    Bytes r = record(family, 1, 0x2C);
+    put32(r, 0x28, (0x5A5A5A5AU & ~(0xFFU << 19)) | hp << 19); r[0x2C] = static_cast<std::uint8_t>(red);
+    return r;
+}
+void vitals_translation() {
+    // Full (150, 100), damaged, zero, odd/even, H != R, flag set/clear, boundary of every field.
+    const Vitals samples[]{{0, 0, 0, 0, 0, 0}, {15, 7, 1, 0x7FFF, 255, 255}, {3, 1, 1, 0x1234, 150, 150},
+                           {3, 1, 1, 0x1234, 100, 100}, {5, 2, 0, 0, 61, 100}, {5, 2, 1, 1, 60, 99},
+                           {9, 4, 0, 0x4000, 0, 37}, {1, 7, 1, 0x7FFE, 1, 0}, {0, 0, 1, 0x7FFF, 255, 0},
+                           {15, 0, 0, 0x2AAA, 0, 255}, {8, 3, 0, 0x5555, 128, 127}, {2, 5, 1, 0, 127, 128}};
+    for (const auto& v : samples) for (unsigned sender : {0U, 1U}) {
+        const auto psp = frame(2, sender, {vitals(true, sender + 1, v)});
+        const auto native = frame(2, sender, {vitals(false, sender + 1, v)});
+        CHECK(pass(P2N, psp) == native);
+        CHECK(pass(N2P, native) == psp);
+        CHECK(pass(N2P, pass(P2N, psp)) == psp && pass(P2N, pass(N2P, native)) == native);
+        const auto q = frame(3, sender, {vitals(true, sender + 1, v)});   // Queue category too.
+        CHECK(pass(P2N, q) == frame(3, sender, {vitals(false, sender + 1, v)}));
+    }
+    // Bytes 0..0x16 are carried unchanged whatever their contents.
+    for (const std::uint8_t fill : {std::uint8_t{0x00}, std::uint8_t{0x7F}, std::uint8_t{0xC0}}) {
+        const Vitals v{6, 3, 1, 0x0F0F, 77, 91};
+        const auto out = pass(P2N, frame(2, 0, {vitals(true, 1, v, fill)}));
+        CHECK(out == frame(2, 0, {vitals(false, 1, v, fill)}));
+        const auto in = vitals(true, 1, v, fill);
+        CHECK(std::equal(in.begin(), in.begin() + 0x17, out.begin() + 6));
+    }
+    // PSP +0x18 bit 31 is unwritten by the PSP sender and unread by both receivers: never forwarded.
+    auto noisy = vitals(true, 1, {4, 2, 1, 0x1111, 80, 90}); noisy[0x1B] |= 0x80;
+    CHECK(pass(P2N, frame(2, 0, {noisy})) == frame(2, 0, {vitals(false, 1, {4, 2, 1, 0x1111, 80, 90})}));
+    // Native tame >= 8 has no PSP representation: dropped and counted, never truncated.
+    for (std::uint32_t tame : {8U, 0xFU}) {
+        Bytes out{0xEE}; GameplayFilterStats st;
+        CHECK(run(N2P, frame(2, 0, {vitals(false, 1, {3, tame, 1, 5, 50, 60})}), out, st) == Status::ok && out.empty());
+        CHECK(st.records_unrepresentable == 1 && st.records_dropped == 1 && st.records_translated == 0);
+    }
+    // Mixed frame: subtype 1 unchanged, subtype 14 repacked, movement translated, removed record gone.
+    const Vitals v{7, 2, 1, 0x0321, 45, 88};
+    const auto psp = frame(2, 1, {loaded(2, 45, 88), vitals(true, 2, v), record(8, 1, 6), movement(true, 2), vitals(true, 2, {7, 2, 0, 0, 44, 88})});
+    const auto native = frame(2, 1, {loaded(2, 45, 88), vitals(false, 2, v), movement(false, 2), vitals(false, 2, {7, 2, 0, 0, 44, 88})});
+    Bytes out; GameplayFilterStats st;
+    CHECK(run(P2N, psp, out, st) == Status::ok && out == native);
+    CHECK(st.records_translated == 3 && st.records_forwarded == 1 && st.records_dropped == 1);
+    st = {};
+    CHECK(run(N2P, native, out, st) == Status::ok);
+    CHECK(out == frame(2, 1, {loaded(2, 45, 88), vitals(true, 2, v), movement(true, 2), vitals(true, 2, {7, 2, 0, 0, 44, 88})}));
+    CHECK(st.records_translated == 3 && st.records_forwarded == 1);
+    // Size checks still apply to subtype 14.
+    CHECK(run(P2N, frame(2, 0, {record(1, 14, 0x1C)}), out, st) == Status::ok && out.empty());
+}
 void invalid_and_unresolved() {
     for (const auto d : {P2N, N2P}) {
         Bytes out; GameplayFilterStats s;
@@ -307,6 +374,7 @@ void suite() {
     compatible_records_unchanged();
     movement_translation();
     status_translation();
+    vitals_translation();
     invalid_and_unresolved();
     stream_reassembly();
 }

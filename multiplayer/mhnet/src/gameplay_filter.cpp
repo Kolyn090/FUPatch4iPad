@@ -51,6 +51,35 @@ bool translate_status(const std::uint8_t* r, std::uint8_t* out, bool to_native) 
     out[0x1E] = out[0x1F] = 0;
     return true;
 }
+// Player subtype 14 tail (ORIGINAL_MULTIPLAYER_LOGIC section 31), record-relative offsets, LE:
+//   native: +0x17 area[0:3] tame[4:7] (sender asserts tame < 8); +0x18 u16 F[0] V[1:15];
+//           +0x1A u8 H (current vital, player +0x3D4); +0x1B u8 R (red vital, +0x526)
+//           (sender case 0xE ending 1002B3EEC, receiver netRecv case 0xE)
+//   PSP:    +0x17 area[0:3] tame[4:6] F[7]; +0x18 u32 V[0:14] H[15:22] R[23:30], bit 31 unwritten
+//           (sender 09A71900..A48, receiver 09A72CD4..D28)
+// V (native +0x51C / PSP +0x414) is read only when F is set; it is carried either way. Bytes
+// 0..0x16 are common. Returns false when the target layout cannot hold a value.
+bool translate_vitals(const std::uint8_t* r, std::uint8_t* out, bool to_native) noexcept {
+    std::copy_n(r, 0x17, out);
+    const std::uint32_t area = r[0x17] & 0xFU;
+    if (to_native) {
+        const auto w = le32(r + 0x18);
+        const std::uint32_t tame = (r[0x17] >> 4U) & 0x7U, flag = r[0x17] >> 7U, value = w & 0x7FFFU;
+        out[0x17] = static_cast<std::uint8_t>(area | tame << 4U);
+        const std::uint32_t u = flag | value << 1U;
+        out[0x18] = static_cast<std::uint8_t>(u); out[0x19] = static_cast<std::uint8_t>(u >> 8U);
+        out[0x1A] = static_cast<std::uint8_t>(w >> 15U); out[0x1B] = static_cast<std::uint8_t>(w >> 23U);
+        return true;   // PSP bit 31 is never written by the sender nor read by either receiver.
+    }
+    const std::uint32_t tame = r[0x17] >> 4U, u = static_cast<std::uint32_t>(r[0x18]) | static_cast<std::uint32_t>(r[0x19]) << 8U;
+    if (tame > 7U) return false;   // PSP holds 3 bits.
+    out[0x17] = static_cast<std::uint8_t>(area | tame << 4U | (u & 1U) << 7U);
+    put32(out + 0x18, (u >> 1U) | static_cast<std::uint32_t>(r[0x1A]) << 15U | static_cast<std::uint32_t>(r[0x1B]) << 23U);
+    return true;
+}
+bool translate_tail(const std::uint8_t* r, std::uint8_t* out, bool to_native) noexcept {
+    return r[2] == 2 ? translate_status(r, out, to_native) : translate_vitals(r, out, to_native);
+}
 bool control_record(const std::uint8_t* r, std::size_t n) noexcept {
     if (r[1] != 0 || r[3] != 0xFF) return false;
     if (n == 4) return r[2] == 1 || r[2] == 3 || r[2] == 4;
@@ -86,10 +115,10 @@ Status filter_gameplay_frame(const GameplayFilterContext& c, TransportInput fram
             if (family >= 1 && family <= 4 && family == f[2] + 1U && subtype >= 1 && subtype <= 15) {
                 if (subtype == 10) movement = forward = n == 4U + (to_native ? kPspMovement : kNativeMovement);
                 else forward = n == 4U + kPlayerPayload[subtype];
-                if (forward && subtype == 2) {
+                if (forward && (subtype == 2 || subtype == 14)) {   // Sections 21 and 31.
                     std::array<std::uint8_t, 0x20> probe{};
                     status = true;
-                    if (!translate_status(r, probe.data(), to_native)) { forward = false; ++stats.records_unrepresentable; }
+                    if (!translate_tail(r, probe.data(), to_native)) { forward = false; ++stats.records_unrepresentable; }
                 }
             } else if (family == 7 && (subtype == 1 || subtype == 2)) {
                 // Stage 4D.3A supply box (section 23): take request / host reply with the taken mask.
@@ -133,8 +162,9 @@ Status filter_gameplay_frame(const GameplayFilterContext& c, TransportInput fram
             const auto* r = f + keep[i].at;
             if (keep[i].status) {
                 std::array<std::uint8_t, 0x20> t{};
-                (void)translate_status(r, t.data(), to_native);   // Representability checked above.
-                result.insert(result.end(), t.begin(), t.end()); ++stats.records_translated; continue;
+                (void)translate_tail(r, t.data(), to_native);   // Representability checked above.
+                result.insert(result.end(), t.begin(), t.begin() + static_cast<std::ptrdiff_t>(keep[i].size));
+                ++stats.records_translated; continue;
             }
             if (!keep[i].movement) { result.insert(result.end(), r, r + keep[i].size); ++stats.records_forwarded; continue; }
             // Subtype 10: f32 x3 at +4, u16 heading at +0x10, u32 bitfield word at +0x14 are shared.
