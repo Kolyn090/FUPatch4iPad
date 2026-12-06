@@ -51,6 +51,7 @@ enum class AttemptState : std::uint8_t { idle, refused, pending, joined_waiting,
 // Game-facing values (CONFIRMED in Stages 3B/4C.1C).
 inline constexpr int kFlagPending = 0, kFlagSuccess = 2, kFlagFailure = -1, kFlagCancelled = -2;
 inline constexpr int kUpdateOk = 0, kUpdateOffline = -1, kUpdateForcedDisconnect = -10000;
+inline constexpr int kUpdateConnectionLost = 10000;   // §34: original lost-connectivity code (persistent).
 inline constexpr int kProcStart = 1, kProcRestart = 18, kProcCancel = 29;
 inline constexpr std::uint64_t kMatchmakingDeadlineMs = 15000;   // 15,000,000 us (states 3/4)
 
@@ -97,6 +98,7 @@ struct AdapterStats {
     std::uint64_t results_accepted{}, results_stale{}, results_rejected{}, config_loads{};
     std::uint64_t attempts{}, refusals{}, deadline_failures{}, udp_dropped{}, tcp_unsupported{};
     std::uint64_t roster_reads{}, roster_reads_outside_session{};
+    std::uint64_t connection_losses{}, connection_lost_reports{};   // §34.
     std::uint64_t identity_preserved{};   // §33: local alias kept in entry 0 across a session loss.
     std::uint64_t refusals_disabled{};     // Hall entries refused after permanent backend shutdown.
 };
@@ -327,6 +329,7 @@ private:
     NativePeerAlias local_alias_{};
     // Game-visible state (mirrors the original ivars' value semantics).
     bool online_{}, force_flag_{};
+    bool connection_lost_{};              // §34: established session lost; 10000 until the game's reset.
     int proc_{}, first_flag_{};
     std::uint32_t group_{};
     MatchingInfo roster_{};

@@ -188,7 +188,7 @@ void roster_integrity() {
     { auto a = mhnet_adapter(cfg, clock); enter(*a, 24000); drain(*a);
       CHECK(a->deliver(result(ResultKind::joined, a->generation(), {kPeerA})) == Status::ok);
       CHECK(a->deliver(result(ResultKind::roster, a->generation(), {kPeerB, kPeerB})) == Status::identity_conflict);
-      CHECK(a->update() == kUpdateForcedDisconnect && a->update() == kUpdateOffline);
+      CHECK(a->update() == kUpdateConnectionLost && a->update() == kUpdateConnectionLost);
       auto kept = roster(*a); CHECK(kept.count == 1 && entry(kept, 0) == alias_of(cfg.value.mac) && entry(kept, 1) == kZero16);   // §33.
       CHECK(drain(*a).size() == 1); }
     { auto a = mhnet_adapter(cfg, clock); enter(*a, 24000); drain(*a);
@@ -269,19 +269,19 @@ void terminal_results() {
       CHECK(a->deliver(result(ResultKind::lost, a->generation())) == Status::ok && a->is_first_match_making() == kFlagFailure);
       auto c = drain(*a); CHECK(c.size() == 1 && c[0].kind == CommandKind::leave && a->outstanding() == 1);
       CHECK(a->deliver(result(ResultKind::closed, c[0].generation)) == Status::ok && a->outstanding() == 0); }
-    // lost while matched: -10000 once, leave owed, closed retires.
+    // lost while matched: persistent 10000 (§34), leave owed, closed retires.
     { auto a = mhnet_adapter(cfg, clock); enter(*a, 24000); drain(*a);
       CHECK(a->deliver(result(ResultKind::joined, a->generation(), {kPeerA})) == Status::ok);
       CHECK(a->deliver(result(ResultKind::lost, a->generation())) == Status::ok);
-      CHECK(a->update() == kUpdateForcedDisconnect && a->update() == kUpdateOffline && !a->match_online());
+      CHECK(a->update() == kUpdateConnectionLost && a->update() == kUpdateConnectionLost && a->match_online());
       CHECK(drain(*a).size() == 1 && a->outstanding() == 1);
       CHECK(a->deliver(result(ResultKind::closed, a->generation())) == Status::ok && a->outstanding() == 0); }
-    // closed while matched (owner already released everything): -10000 once, nothing owed.
+    // closed while matched (owner already released everything): persistent 10000, nothing owed.
     { auto a = mhnet_adapter(cfg, clock); enter(*a, 24000); drain(*a);
       CHECK(a->deliver(result(ResultKind::joined, a->generation(), {kPeerA})) == Status::ok);
       CHECK(a->deliver(result(ResultKind::closed, a->generation())) == Status::ok);
-      CHECK(a->update() == kUpdateForcedDisconnect && a->update() == kUpdateOffline);
-      CHECK(!a->match_online() && roster(*a).count == 1 && !a->matching_flg() && drain(*a).empty() && a->outstanding() == 0); }   // §33: alias kept.
+      CHECK(a->update() == kUpdateConnectionLost && a->update() == kUpdateConnectionLost);
+      CHECK(a->match_online() && roster(*a).count == 1 && !a->matching_flg() && drain(*a).empty() && a->outstanding() == 0); }   // §33: alias kept.
     // Generation isolation: terminal results for an old generation retire it without touching
     // the current attempt; joined/roster for it are stale; unknown generations are stale.
     { auto a = mhnet_adapter(cfg, clock); enter(*a, 24000); const auto g1 = a->generation(); drain(*a);
@@ -366,14 +366,14 @@ void forced_notification_scope() {
     // Restart and refusal clear it too.
     { auto a = mhnet_adapter(cfg, clock); matched_attempt(*a);
       CHECK(a->deliver(result(ResultKind::lost, a->generation())) == Status::ok);
-      a->set_match_proc(kProcRestart); CHECK(a->update() == kUpdateOffline); }
+      a->set_match_proc(kProcRestart); CHECK(a->update() == kUpdateOk); }   // §34: matchOnline kept, error cleared.
     { auto a = mhnet_adapter(cfg, clock); matched_attempt(*a);
       CHECK(a->deliver(result(ResultKind::closed, a->generation())) == Status::ok);
       a->set_match_online(true); enter(*a, 12345); CHECK(a->update() == kUpdateOk); }
-    // The correct generation still gets exactly one -10000.
+    // §34: a session loss reports positive 10000 on every call until the game resets.
     { auto a = mhnet_adapter(cfg, clock); matched_attempt(*a);
       CHECK(a->deliver(result(ResultKind::closed, a->generation())) == Status::ok);
-      CHECK(a->update() == kUpdateForcedDisconnect && a->update() == kUpdateOffline && a->update() == kUpdateOffline); }
+      CHECK(a->update() == kUpdateConnectionLost && a->update() == kUpdateConnectionLost && a->update() == kUpdateConnectionLost); }
     // Repeated forced events: a second force without a session, or a duplicate terminal result,
     // creates no second notification.
     { auto a = mhnet_adapter(cfg, clock); matched_attempt(*a);
@@ -630,13 +630,13 @@ void disconnect_identity() {
     auto kept_only = [&](Adapter& a) {
         auto r = roster(a); CHECK(r.count == 1 && entry(r, 0) == local);
         for (int i = 1; i < 4; ++i) CHECK(entry(r, i) == kZero16);
-        CHECK(!a.matching_flg() && !a.match_online() && a.attempt_state() == AttemptState::idle);
+        CHECK(!a.matching_flg() && a.match_online() && a.attempt_state() == AttemptState::idle);   // §34.
     };
     // Unexpected server loss while in the hall (lost, then the owner's confirmed close).
     { auto a = mhnet_adapter(cfg, clock); matched(*a, {kPeerA, kPeerB});
       CHECK(a->deliver(result(ResultKind::lost, a->generation())) == Status::ok);
       kept_only(*a); CHECK(a->stats().identity_preserved == 1);
-      CHECK(a->update() == kUpdateForcedDisconnect && a->update() == kUpdateOffline);
+      CHECK(a->update() == kUpdateConnectionLost && a->update() == kUpdateConnectionLost);
       auto c = drain(*a); CHECK(c.size() == 1 && c[0].kind == CommandKind::leave);   // Transport released normally.
       CHECK(a->deliver(result(ResultKind::closed, c[0].generation)) == Status::ok && a->outstanding() == 0);
       kept_only(*a); CHECK(a->stats().identity_preserved == 1);
@@ -647,7 +647,7 @@ void disconnect_identity() {
     // Unexpected loss during a quest (the session is the same; the game stays IN_QUEST).
     { auto a = mhnet_adapter(cfg, clock); matched(*a, {kPeerA});
       CHECK(a->deliver(result(ResultKind::closed, a->generation())) == Status::ok);  // Owner already released.
-      kept_only(*a); CHECK(a->update() == kUpdateForcedDisconnect && drain(*a).empty() && a->outstanding() == 0); }
+      kept_only(*a); CHECK(a->update() == kUpdateConnectionLost && drain(*a).empty() && a->outstanding() == 0); }
     // Empty-hall session (§28) lost: identity kept the same way.
     { auto a = mhnet_adapter(cfg, clock); matched(*a, {});
       CHECK(a->deliver(result(ResultKind::lost, a->generation())) == Status::ok); kept_only(*a); confirm_leaves(*a); }
@@ -656,11 +656,11 @@ void disconnect_identity() {
     { auto a = mhnet_adapter(cfg, clock); matched(*a, {kPeerA});
       GameHall hall; hall.request_enter_lobby(*a); CHECK(hall.local_alias == local && !hall.felyne_offer_from(0));
       CHECK(a->deliver(result(ResultKind::lost, a->generation())) == Status::ok); confirm_leaves(*a);
-      CHECK(a->update() == kUpdateForcedDisconnect);
+      CHECK(a->update() == kUpdateConnectionLost);
       for (int i = 0; i < 5; ++i) {
           hall.request_enter_lobby(*a);
           CHECK(hall.local_alias == local && hall.records[0].identity == local && !hall.felyne_offer_from(0));
-          CHECK(a->update() == kUpdateOffline && !a->matching_flg() && drain(*a).empty());
+          CHECK(a->update() == kUpdateConnectionLost && !a->matching_flg() && drain(*a).empty());
       }
       CHECK(a->stats().identity_preserved == 1 && a->stats().roster_reads_outside_session >= 5); }
     // Regression model: without preservation (zero entry 0) the original predicate fires on self.
@@ -668,7 +668,7 @@ void disconnect_identity() {
     // Reconnection and discovery of remote hunters after a loss.
     { auto a = mhnet_adapter(cfg, clock); matched(*a, {kPeerA});
       CHECK(a->deliver(result(ResultKind::lost, a->generation())) == Status::ok); confirm_leaves(*a);
-      CHECK(a->update() == kUpdateForcedDisconnect);
+      CHECK(a->update() == kUpdateConnectionLost);
       a->match_end(); CHECK(roster(*a).count == 0 && entry(roster(*a), 0) == kZero16);   // Game's own reset.
       enter(*a, 24000); const auto gen = a->generation();
       auto c = drain(*a); CHECK(c.size() == 1 && c[0].kind == CommandKind::join && c[0].generation == gen);
@@ -701,10 +701,80 @@ void disconnect_identity() {
       CHECK(a->stats().identity_preserved == 0); confirm_leaves(*a); }
 }
 
+// §34: an unexpected session loss keeps matchOnline and reports positive 10000 on every update
+// until the game's own lifecycle clears it, as the original does for lost connectivity
+// (0x100454684). -10000 stays reserved for setForceDisconnectFlg (background, 0x100351DD8).
+struct LobbyNetModel {   // Original consumer 0x100228AF8: only positive results act.
+    bool error = false;  // LobbyNet +0x2108 (communication error, latched until lobby close).
+    void poll(Adapter& a) { const int v = a.update(); if (v > 0 && v != 10001) error = true; else if (v == 10001) error = false; }
+};
+int background_loop(Adapter& a, int limit) {   // Original 0x100351DD8: poll until -10000.
+    for (int i = 0; i < limit; ++i) if (a.update() == kUpdateForcedDisconnect) return i;
+    return -1;
+}
+void connection_loss_reporting() {
+    FakeClock clock; FakeConfig cfg; const std::string local = alias_of(cfg.value.mac);
+    auto matched = [&](Adapter& a) { enter(a, 24000); drain(a); CHECK(a.deliver(result(ResultKind::joined, a.generation(), {kPeerA})) == Status::ok); };
+    // Loss inside the hall (lost) and during a quest (closed): persistent positive 10000,
+    // matchOnline kept, no connection, §33 identity kept, transport released normally.
+    for (ResultKind kind : {ResultKind::lost, ResultKind::closed}) {
+        auto a = mhnet_adapter(cfg, clock); matched(*a);
+        CHECK(a->deliver(result(kind, a->generation())) == Status::ok);
+        for (int i = 0; i < 50; ++i) CHECK(a->update() == kUpdateConnectionLost);
+        CHECK(a->match_online() && !a->matching_flg() && a->attempt_state() == AttemptState::idle);
+        auto r = roster(*a); CHECK(r.count == 1 && entry(r, 0) == local && entry(r, 1) == kZero16);
+        confirm_leaves(*a); CHECK(a->outstanding() == 0 && a->update() == kUpdateConnectionLost);
+        CHECK(a->stats().connection_losses == 1 && a->stats().connection_lost_reports == 51);
+        LobbyNetModel lobby; lobby.poll(*a); CHECK(lobby.error);   // Original handler engages.
+    }
+    // The previous behaviour (-10000 then -1) never reaches the original LobbyNet handler.
+    { FakeConfig c2; auto a = mhnet_adapter(c2, clock); matched(*a); a->set_force_disconnect_flg(true);
+      LobbyNetModel lobby; lobby.poll(*a); lobby.poll(*a); CHECK(!lobby.error); }
+    // Original exit: net state 2 calls matchEnd and polls matchOnline to 0 (0x100218118);
+    // initMatchMaking likewise. Afterwards -1, no stale error, no -10000.
+    for (int how = 0; how < 2; ++how) {
+        auto a = mhnet_adapter(cfg, clock); matched(*a);
+        CHECK(a->deliver(result(ResultKind::closed, a->generation())) == Status::ok && a->update() == kUpdateConnectionLost);
+        if (how == 0) a->match_end(); else a->init_match_making();
+        CHECK(!a->match_online() && a->update() == kUpdateOffline && a->update() == kUpdateOffline && roster(*a).count == 0);
+        a->set_force_disconnect_flg(true); CHECK(a->update() == kUpdateOffline);   // Original: matchOnline 0 gate.
+    }
+    // A plain cancel (force NO) clears the error without a forced result.
+    { auto a = mhnet_adapter(cfg, clock); matched(*a);
+      CHECK(a->deliver(result(ResultKind::closed, a->generation())) == Status::ok);
+      cancel_wrapper(*a, false); CHECK(a->update() == kUpdateOk && a->update() == kUpdateOk && roster(*a).count == 0); }
+    // Backgrounding after a loss: the cancel wrapper with force YES completes the original
+    // background loop with -10000 once (states 29 -> 31 with matchOnline kept), then -1.
+    { auto a = mhnet_adapter(cfg, clock); matched(*a);
+      CHECK(a->deliver(result(ResultKind::lost, a->generation())) == Status::ok && a->update() == kUpdateConnectionLost);
+      cancel_wrapper(*a, true);
+      CHECK(background_loop(*a, 10) == 0 && a->update() == kUpdateOffline && !a->match_online());
+      confirm_leaves(*a); CHECK(a->outstanding() == 0 && roster(*a).count == 0); }
+    // Background force without any loss is unchanged: -10000 once, never 10000.
+    { auto a = mhnet_adapter(cfg, clock); matched(*a); cancel_wrapper(*a, true);
+      CHECK(a->update() == kUpdateForcedDisconnect && a->update() == kUpdateOffline && a->stats().connection_losses == 0); confirm_leaves(*a); }
+    // Reconnection and normal hall entry after a loss.
+    { auto a = mhnet_adapter(cfg, clock); matched(*a);
+      CHECK(a->deliver(result(ResultKind::lost, a->generation())) == Status::ok); confirm_leaves(*a);
+      a->match_end(); enter(*a, 24000); const auto gen = a->generation();
+      CHECK(a->update() == kUpdateOk && drain(*a).size() == 1);
+      CHECK(a->deliver(result(ResultKind::joined, gen, {kPeerB})) == Status::ok);
+      auto r = roster(*a); CHECK(r.count == 2 && entry(r, 0) == local && entry(r, 1) == alias_of(kPeerB));
+      CHECK(a->matching_flg() && a->update() == kUpdateOk); }
+    // A new entry without matchEnd also clears the error.
+    { auto a = mhnet_adapter(cfg, clock); matched(*a);
+      CHECK(a->deliver(result(ResultKind::closed, a->generation())) == Status::ok);
+      enter(*a, 24000); CHECK(a->update() == kUpdateOk); drain(*a); }
+    // A failed join (no established session) is not a connection loss.
+    { auto a = mhnet_adapter(cfg, clock); enter(*a, 24000); drain(*a);
+      CHECK(a->deliver(result(ResultKind::lost, a->generation())) == Status::ok);
+      CHECK(a->update() == kUpdateOk && a->stats().connection_losses == 0); confirm_leaves(*a); }
+}
+
 void suite() {
     mode_selection(); single_flight_initialization(); hall_mapping(); solo_join_success(); roster_integrity();
     native_roster_contract(); deadline_boundaries(); terminal_results(); guaranteed_cleanup(); forced_notification_scope();
-    cancellation_everywhere(); reset_flag_semantics(); repeated_cycles(); unsupported_transport(); clock_outside_lock(); deadline_at_extraction(); join_revalidation(); backend_attachment(); permanent_disable(); disconnect_identity(); concurrency();
+    cancellation_everywhere(); reset_flag_semantics(); repeated_cycles(); unsupported_transport(); clock_outside_lock(); deadline_at_extraction(); join_revalidation(); backend_attachment(); permanent_disable(); disconnect_identity(); connection_loss_reporting(); concurrency();
 }
 }
 int main() { return test::run("native_adapter", suite); }

@@ -353,7 +353,7 @@ void identity_conflict_is_terminal() {
     PeerConfig moved = remote(2); moved.ipv4 = remote(3).ipv4;   // Same MAC re-advertised elsewhere.
     r.pro.push(connect_wire(moved)); r.idle();
     CHECK(r.pro.live() == 0 && r.owner->stats().closed_sent == 1 && r.owner->stats().graceful_leaves == 0);
-    CHECK(r.adapter->update() == kUpdateForcedDisconnect && r.adapter->update() == kUpdateOffline);  // One-shot.
+    CHECK(r.adapter->update() == kUpdateConnectionLost && r.adapter->update() == kUpdateConnectionLost);  // Persistent (§34).
     const auto kept = players(*r.adapter);   // §33: local alias kept, remotes cleared.
     CHECK(kept.count == 1 && person(kept, 0) == alias_of(r.cfg.value.mac) && person(kept, 1) == std::string(16, '\0'));
     r.exactly_once();
@@ -366,11 +366,11 @@ void server_loss_keeps_local_identity() {
     r.join_matched({remote(2), remote(3)});
     r.pro.hangup(); r.idle();
     CHECK(r.pro.live() == 0 && !r.owner->view().socket_present && !r.owner->view().health.backend_joined);
-    CHECK(r.adapter->update() == kUpdateForcedDisconnect && r.adapter->update() == kUpdateOffline);
+    CHECK(r.adapter->update() == kUpdateConnectionLost && r.adapter->update() == kUpdateConnectionLost);
     for (int i = 0; i < 3; ++i) {                                  // Repeated disconnected hall entries.
         const auto p = players(*r.adapter);
         CHECK(p.count == 1 && person(p, 0) == local && person(p, 1) == zero && person(p, 2) == zero);
-        CHECK(!r.adapter->matching_flg() && !r.adapter->match_online() && r.adapter->outstanding() == 0);
+        CHECK(!r.adapter->matching_flg() && r.adapter->match_online() && r.adapter->outstanding() == 0);   // §34: matchOnline kept.
         r.owner->step();
     }
     CHECK(r.adapter->stats().identity_preserved == 1 && r.pro.opened() == 1);
@@ -381,6 +381,17 @@ void server_loss_keeps_local_identity() {
     CHECK(r.pro.opened() == 2);
     cancel_wrapper(*r.adapter); r.idle(); CHECK(players(*r.adapter).count == 0 && r.pro.live() == 0);
     r.exactly_once();
+}
+
+// §34: server hangup, then the app is backgrounded: the background cancel completes with -10000.
+void server_loss_then_background() {
+    Rig r; r.join_matched({remote(2)}); r.pro.hangup(); r.idle();
+    CHECK(r.adapter->update() == kUpdateConnectionLost && r.adapter->match_online() && r.pro.live() == 0);
+    cancel_wrapper(*r.adapter, true); r.idle();
+    CHECK(r.adapter->update() == kUpdateForcedDisconnect && r.adapter->update() == kUpdateOffline && !r.adapter->match_online());
+    CHECK(players(*r.adapter).count == 0 && r.adapter->outstanding() == 0);
+    r.join_matched({remote(3)}); CHECK(r.adapter->matching_flg() && r.adapter->update() == kUpdateOk);
+    cancel_wrapper(*r.adapter); r.idle(); r.exactly_once();
 }
 
 void connection_failures() {
@@ -398,7 +409,7 @@ void connection_failures() {
       r.pro.hangup(); r.idle();
       CHECK(r.adapter->is_first_match_making() == kFlagFailure && r.pro.live() == 0 && r.owner->stats().failed_sent == 1); r.exactly_once(); }
     { Rig r; r.join_matched({remote(2)}); r.pro.hangup(); r.idle();            // Server loss after success.
-      CHECK(r.adapter->update() == kUpdateForcedDisconnect && r.owner->stats().closed_sent == 1 && r.pro.live() == 0); r.exactly_once(); }
+      CHECK(r.adapter->update() == kUpdateConnectionLost && r.owner->stats().closed_sent == 1 && r.pro.live() == 0); r.exactly_once(); }
 }
 
 void deadline_expiry() {
@@ -557,7 +568,7 @@ void uncertain_closure_blocks_reconnection() {
     // Session loss while joined, then the close fails: lost -> -10000; the owed leave is a no-op.
     { Rig r; r.join_matched({remote(2)}); r.pro.set_close_error(EIO); r.pro.hangup();
       r.until([&] { return r.phase() == OwnerPhase::blocked; });
-      CHECK(r.adapter->update() == kUpdateForcedDisconnect && r.owner->stats().lost_sent == 1);
+      CHECK(r.adapter->update() == kUpdateConnectionLost && r.owner->stats().lost_sent == 1);
       r.steps(3); CHECK(r.owner->stats().leaves_taken == 1 && r.owner->stats().closed_sent == 0 && r.adapter->outstanding() == 1); }
     // Failed start whose cleanup close fails.
     { Rig r; r.pro.connect_error = ECONNREFUSED; r.pro.set_close_error(EIO); enter(*r.adapter); r.steps(2);
@@ -708,7 +719,7 @@ void repeated_cycles_and_accounting() {
         r.join_matched({remote(static_cast<std::uint8_t>(2 + i % 3))});
         CHECK(r.adapter->matching_flg() && players(*r.adapter).count == 2);
         fds.push_back(r.pro.last().fd);
-        if (i % 4 == 3) { r.pro.hangup(); r.idle(); CHECK(r.adapter->update() == kUpdateForcedDisconnect); }
+        if (i % 4 == 3) { r.pro.hangup(); r.idle(); CHECK(r.adapter->update() == kUpdateConnectionLost); }
         else { cancel_wrapper(*r.adapter); r.idle(); }
         CHECK(r.pro.live() == 0 && !r.owner->view().socket_present);
     }
@@ -733,7 +744,7 @@ void owner_shutdown() {
     { Rig r; r.pro.connect_ready = false; enter(*r.adapter); r.steps(2);   // Connecting: failed.
       r.owner.reset(); CHECK(r.pro.live() == 0 && r.adapter->outstanding() == 0 && r.adapter->is_first_match_making() == kFlagFailure); }
     { Rig r; r.join_matched({remote(2)}); r.owner->shutdown();           // Joined: closed, -10000.
-      CHECK(r.pro.live() == 0 && r.adapter->outstanding() == 0 && r.adapter->update() == kUpdateForcedDisconnect); }
+      CHECK(r.pro.live() == 0 && r.adapter->outstanding() == 0 && r.adapter->update() == kUpdateConnectionLost); }
 }
 
 // ---------------------------------------------------------------- Stage 4C.3B lobby dry run
@@ -1229,8 +1240,8 @@ void receive_post_activation_transport_failure() {
             CHECK(std::all_of(std::begin(received_sender), std::end(received_sender), [](char v) { return static_cast<unsigned char>(v) == 0xA5; }));
             CHECK(udp.receive_calls.size() - reads_before_failure == (port == 10000 ? 1U : 2U));
             CHECK(revoked_before_cleanup && udp_before_tcp && !r.owner->view().udp_receive_ready);
-            CHECK(!r.adapter->receive_ready(active) && !r.adapter->matching_flg() && !r.adapter->match_online());
-            CHECK(r.adapter->update() == kUpdateForcedDisconnect && r.adapter->update() == kUpdateOffline);
+            CHECK(!r.adapter->receive_ready(active) && !r.adapter->matching_flg() && r.adapter->match_online());
+            CHECK(r.adapter->update() == kUpdateConnectionLost && r.adapter->update() == kUpdateConnectionLost);
             CHECK(r.in.stats().depth == 0 && r.owner->stats().lobby_in_flushed == before.lobby_in_flushed + 1);
             CHECK(r.pro.live() == 0 && udp.closed.size() == 2 && udp.fd_for(10000) < 0 && udp.fd_for(20001) < 0);
             CHECK(r.owner->view().phase == (uncertain ? OwnerPhase::blocked : OwnerPhase::idle));
@@ -1573,7 +1584,7 @@ void thread_lifecycle() {
     CHECK(t->stop() == Status::ok && t->stop() == Status::ok && !t->running());   // Bounded and idempotent.
     CHECK(std::chrono::steady_clock::now() - stop_begin < std::chrono::milliseconds(500));
     CHECK(t->view().phase == OwnerPhase::shut_down && pro.live() == 0 && a.outstanding() == 0);
-    CHECK(a.update() == kUpdateForcedDisconnect);
+    CHECK(a.update() == kUpdateConnectionLost);
     // A worker calling stop() on itself is refused instead of deadlocking.
     Adapter a2(cfg, clock); a2.authenticate_player();
     std::unique_ptr<OwnerThread> self; CHECK(OwnerThread::create(a2, clock, {&pro, &ifs}, {}, to, self) == Status::ok);
@@ -1653,6 +1664,7 @@ void suite() {
     success_with_remote_peer();
     success_without_remote_peer_and_membership();
     server_loss_keeps_local_identity();
+    server_loss_then_background();
     unauthorized_peer_rejection();
     identity_conflict_is_terminal();
     connection_failures();

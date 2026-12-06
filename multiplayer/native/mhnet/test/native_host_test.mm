@@ -1110,8 +1110,8 @@ static void test_lobby_receive_transport_failure(GameCenterSupport* g) {
             CHECK(failed_boundary && !receive_timeout.load() && copied == 0 && concurrent_port == 77);
             CHECK(std::all_of(std::begin(concurrent_bytes), std::end(concurrent_bytes), [](std::uint8_t v) { return v == 0x5A; }));
             CHECK(std::all_of(std::begin(concurrent_sender), std::end(concurrent_sender), [](char v) { return v == 0x5A; }));
-            CHECK(!o->view().udp_receive_ready && ![g matchingFlg] && ![g matchOnline]);
-            CHECK([g update] == kUpdateForcedDisconnect && [g update] == kUpdateOffline);
+            CHECK(!o->view().udp_receive_ready && ![g matchingFlg] && [g matchOnline]);   // §34: matchOnline kept.
+            CHECK([g update] == kUpdateConnectionLost && [g update] == kUpdateConnectionLost);
             std::uint8_t buffer[64]; std::memset(buffer, 0x5A, sizeof buffer);
             char sender[16]; std::memset(sender, 0x5A, sizeof sender); unsigned short source_port = 77;
             CHECK([g receiveUDP:buffer maxLength:64 sender:sender recvPort:&source_port] == 0);

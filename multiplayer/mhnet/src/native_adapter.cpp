@@ -165,16 +165,21 @@ void Adapter::clear_roster_locked() {
 void Adapter::end_attempt_locked() {
     if (active_locked()) retire_locked(generation_);
     if (attempt_ != AttemptState::idle) attempt_ = AttemptState::idle;
+    connection_lost_ = false;                         // §34: the game's lifecycle ends the error.
     clear_roster_locked();
 }
 void Adapter::reset_game_state_locked() {
     // CONFIRMED initMatchMaking (0x100452AC8): online 0, proc 0, first flag 0, group 0.
-    online_ = false; proc_ = 0; first_flag_ = kFlagPending; group_ = 0;
+    online_ = false; proc_ = 0; first_flag_ = kFlagPending; group_ = 0; connection_lost_ = false;
 }
 void Adapter::session_lost_locked() {
-    // Established session lost: -10000 once for this generation, original reset values.
-    forced_generation_ = generation_;
-    online_ = false; proc_ = 0; group_ = 0; attempt_ = AttemptState::idle;
+    // §34: established session lost. Like the original's lost connectivity (wifiReachability
+    // getOffStatus, 0x100454684), matchOnline is kept and update() reports positive 10000 on
+    // every call until the game's own reset/matchmaking lifecycle (end_attempt_locked,
+    // initMatchMaking). LobbyNet (0x100228AF8) then latches +0x2108 and the original hall/quest
+    // handlers show the communication error and leave. -10000 stays reserved for the
+    // setForceDisconnectFlg path.
+    proc_ = 0; group_ = 0; attempt_ = AttemptState::idle;
     // §33: the game stays IN_HALL/IN_QUEST and every requestEnterLobby copies entry 0 into its
     // local alias (0x1007558CC). The original never loses that identity on a disconnect, so keep
     // the local alias (count 1) and clear remotes and session state. session_active_ stays false:
@@ -184,6 +189,7 @@ void Adapter::session_lost_locked() {
     clear_roster_locked();
     static const PersonInfo zero{};
     if (std::memcmp(&local, &zero, sizeof local) != 0) { roster_.persons[0] = local; roster_.count = 1; ++stats_.identity_preserved; }
+    connection_lost_ = true; ++stats_.connection_losses;
 }
 
 // ---------------------------------------------------------------- matchmaking
@@ -214,7 +220,9 @@ void Adapter::set_match_proc(int proc) {
         *free = LedgerEntry{generation_, SlotState::queued, config_.hall.room};
         attempt_ = AttemptState::pending; first_flag_ = kFlagPending; started_ms_ = now;
     } else if (proc == kProcCancel) {
-        if (active_locked()) cancelled_generation_ = generation_;
+        // §34: a cancel after a loss is still the cancel wrapper's force target: the original
+        // (matchOnline kept, no match) runs states 29 -> 31 and returns the forced -10000.
+        if (active_locked() || connection_lost_) cancelled_generation_ = generation_;
         end_attempt_locked();                                 // Cancel wrapper (game sets flag -2).
     }
 }
@@ -236,7 +244,9 @@ int Adapter::update() {
         forced_generation_ = 0;
         if (mine) return kUpdateForcedDisconnect;
     }
-    return online_ ? kUpdateOk : kUpdateOffline;
+    if (!online_) return kUpdateOffline;                      // Original: matchOnline gate first.
+    if (connection_lost_) { ++stats_.connection_lost_reports; return kUpdateConnectionLost; }
+    return kUpdateOk;
 }
 
 int Adapter::match_making(int) { return 0; }
@@ -252,7 +262,7 @@ void Adapter::init_match_making() {
 void Adapter::match_end() { init_match_making(); }           // matchEnd -> state 29/31 -> initMatchMaking.
 void Adapter::match_cancel() {
     std::lock_guard<std::mutex> l(state_mutex_);
-    if (active_locked()) cancelled_generation_ = generation_;
+    if (active_locked() || connection_lost_) cancelled_generation_ = generation_;
     end_attempt_locked();
 }
 

@@ -2575,7 +2575,7 @@ code, I = inferred, U = unknown.
   eligibility and the critical flag. Queue pressure: four exchange steps evict four movement
   records, keep their order, and a fifth critical record is dropped rather than evicting a step.
   Core normal + sanitizer 31/31, native host normal + ASan 2101, hunter runtime 24.
-- **IPAs:** `multiplayer/local/exchange_r1/` (same dylib in both). Physical acceptance pending.
+- **IPAs:** `multiplayer/local/exchange_r1/` (same dylib in both). Physical acceptance pending at the time; Felyne Comrade exchange later PASS on `4D.3E2-guildcard-2` (§32, §34 summary). Item exchange is not separately recorded.
   Assumption for the physical test: the game sends offer 6 as directed 0x6404, like every reply.
   A broadcast 6 would still be rejected and would show up as `unsupported_schema`/`malformed`
   in the diagnostics. Guild Cards remain for Stage 4D.3E.2.
@@ -3287,5 +3287,120 @@ shows the local `T=` entry as `-` after reentry.
   - Two existing expectations changed from `count 0` to the kept local alias.
 - Results: 32/32 normal, ASan+UBSan and TSan; native host 2101; hunter runtime 24 (normal, ASan
   and TSan).
-- Physical acceptance: false SELF Felyne offer PASS on `4D-disconnect-fix-1`.
+- Physical acceptance: false SELF Felyne offer PASS on `4D-disconnect-fix-1` and again on `4D-disconnect-fix-2`.
 
+## 34. Hunter stays in the hall after PRO server loss (corrected in `4D-disconnect-fix-2`)
+
+Physical result on `4D-disconnect-fix-1`:
+- The false SELF Felyne offer: PASS (§33).
+- After the PRO server stopped, the iPad hunter stayed inside the Gathering Hall.
+
+**Original consumers of `update`** (CONFIRMED; wrapper `0x100456B5C` has two callers).
+
+- **LobbyNet update `0x100228AF8`** acts only on a positive result:
+  - `10001` clears LobbyNet `+0x2108` (unless latched by `+0xC`).
+  - `10002` latches `+0xC`, sets `+0x2108` and calls `deleteAllPlayerPerson` (`0x100457164`).
+  - Any other positive value, such as `10000`, sets `+0x2108`.
+  - **Negative values (-1, -10000) are ignored.**
+- **Background loop `0x100351DD8`**: while the app is in the background, it polls `update`
+  until it gets `-10000` (or the app returns to the foreground), then ends the background task.
+  This is the only reader of -10000.
+
+**Where the original produces these codes** (`-[GameCenterSupport update]` `0x100454684`):
+- `matchOnline == 0` → -1.
+- `wifiReachability getOffStatus` → `10000`, on every call while the network is off;
+  `matchOnline` is left unchanged.
+- `getRealStatus` → `10001` within 5 s of `wifiOffTime`, otherwise `10002`.
+- -10000 comes only from state 31 with the force flag, which is the background path.
+
+A lost peer only shrinks the roster and drives the state 18/31 recovery; it never ends the hall.
+
+**Original disconnected-hall behaviour** (CONFIRMED):
+- **Trigger.** The hall task `0x100230FC0` checks `Net +0x17/+0x18` (`0x10023C74C`) or LobbyNet
+  `+0x2108`. Either one shows the communication-error dialog (0x82) and switches to `0x1002315DC`.
+- **Exit sequence in `0x1002315DC`.** Fade; LobbyNet close (`0x100228AB0`: clears `+0xD`,
+  `+0x2108`, status `+0x187C`, busy flags); `Net` disconnect (`0x10023C694`); check
+  disconnection; reload player data; then leave through `LbManager` (`0x10021DD4C(…,6)`,
+  `+0x34 = 5`) and continuation `0x100231A80`.
+- **Destination.** The game leaves the online hall. It does not stay there and does not switch
+  to an offline hall. The exact destination scene is INFERRED from the `LbManager` mode.
+- **Net disconnect.** The net task state 2 (`0x100218118`) calls `matchEnd` once and polls
+  `matchOnline` until it is 0. A later entry is the normal `setMatchProc:1` path.
+- **Quest.** Quest and transfer paths check `+0x2108` the same way: `0x100231E10`
+  (`prepareMvStgOnlineToOnline`), `0x10023281C` and `0x10042B7D0`.
+
+**Cause.** On an established-session loss, MHNet sets `online_ = false` and returns -10000 once,
+then -1. LobbyNet ignores both, so `+0x2108` is never set and the hall error path never runs. The
+hunter stays IN_HALL with no session. The 13:48 log matches this: `update.result -10000`, then
+`-1`, then `hall.state status=2`. The hunter left only when the app was backgrounded
+(`setMatchProc 29`, cancel wrapper). That log ends there, and no log of a reconnect after a loss
+is available.
+
+**Minimum correction.** Report an unexpected PRO session loss the way the
+original reports lost connectivity:
+- Keep `matchOnline` as it is, so LobbyNet reads the code.
+- Return `10000` from `update` on every call until the game's own reset: `matchEnd` and
+  `initMatchMaking` through net state 2, the cancel wrapper, or a new attempt.
+- Leave `matchingFlg` false, keep the §33 local alias, and release remotes and transport as now.
+- Keep -10000 only for the `setForceDisconnectFlg` path.
+
+The game then runs its own dialog → LobbyNet close → `matchEnd` → leave sequence. No scene change
+is forced from MHNet. Tests that expect `kUpdateForcedDisconnect` after a loss would expect
+`10000` instead.
+
+**Background after a loss** (now resolved). Before this fix a loss left no active attempt, so a
+later background cancel (`setForceDisconnectFlg:YES`) got no -10000, and the background loop
+waited until the app returned to the foreground. In the original, the cancel wrapper
+(`0x100456BC4`: state 29, first flag -2, `matchCancel`, force flag) runs with `matchOnline` kept
+and no match. States 29 → 31 then take the forced branch, because the roster count is below 2,
+and return -10000. With `matchOnline` now kept, MHNet does the same.
+
+**Correction (`4D-disconnect-fix-2`, IPAs in `multiplayer/local/disconnect_fix_r2/`).**
+- **`session_lost_locked`.** It no longer clears `online_` and no longer owes -10000. It sets
+  `connection_lost_`. The §33 local alias, the remote clearing and the owed leave or confirmed
+  close are unchanged; `matchingFlg` stays false.
+- **`update()` order:**
+  1. The forced -10000, if owed, once.
+  2. `!matchOnline` → -1 (the original gate).
+  3. `connection_lost_` → `kUpdateConnectionLost` (10000), on every call.
+  4. Otherwise 0.
+- **What clears `connection_lost_`.** `end_attempt_locked` (`matchEnd`/`initMatchMaking` through
+  net state 2, the cancel wrapper, `setMatchProc` start, restart or cancel, the force path) and
+  `reset_game_state_locked`.
+- **Cancel after a loss.** `setMatchProc:29` and `matchCancel` after a loss record the cancelled
+  generation, so `setForceDisconnectFlg:YES` in the same wrapper returns -10000 once, then -1.
+  A plain cancel (force NO) returns 0, as before.
+- **Not a loss.** A failed join, before any session, is unchanged.
+- **Unchanged.** MHNet adds no dialog, no scene change and no reconnection logic. The original
+  LobbyNet, hall, quest and `LbManager` handlers run, and reconnection is the normal
+  `setMatchProc:1` entry. §33 is kept.
+- **Diagnostics.** `stats.connection_losses` and `stats.connection_lost_reports`; the existing
+  `update.result` line shows `value=10000`.
+- **Tests.**
+  - `native_adapter` `connection_loss_reporting`:
+    - loss in the hall (`lost`) and during a quest (`closed`): 10000 on every one of 50 calls,
+      `matchOnline` kept, §33 roster kept, transport released;
+    - a LobbyNet model sets `+0x2108` on 10000 and ignores -10000 and -1;
+    - `matchEnd` and `initMatchMaking` give -1, and a later force gives -1;
+    - a plain cancel;
+    - backgrounding after a loss through a model of `0x100351DD8`, which gets -10000 on its first
+      poll;
+    - force without a loss is unchanged;
+    - reconnection, a new entry, and a failed join.
+  - `native_owner` `server_loss_then_background`.
+  - Earlier loss expectations moved from -10000/-1 to persistent 10000 with `matchOnline` kept:
+    the adapter, owner and native host tests, including §33's.
+- **Results.** 32/32 normal, ASan+UBSan and TSan; native host 2101 checks (ASan, TSan and normal);
+  hunter runtime 24 (normal, ASan, TSan).
+- **Physical acceptance (`4D-disconnect-fix-2`): PASS.** False SELF Felyne offer does not appear, and after an unexpected PRO server shutdown the hunter leaves the hall through the original communication-error path. Backgrounding after a loss and reconnection after the exit are covered by tests only and are not separately verified on device.
+
+**Milestone physical acceptance (Stage 4D.3E and the disconnect fixes, consolidated):**
+
+| Area | Runtime | Result | Scope not verified |
+|---|---|---|---|
+| Guild Card exchange (§30, §32) | `4D.3E2-guildcard-2` | PASS | Only the exercised directions; complete data fidelity; automatic card refresh |
+| Felyne Comrade exchange (§29) | `4D.3E2-guildcard-2` | PASS | — |
+| Hunter health synchronization (§31) | `4D.3E2-guildcard-2` | PASS (flicker resolved) | Healing behaviour |
+| False SELF Felyne offer (§33) | `4D-disconnect-fix-2` | PASS | — |
+| Unexpected server loss and hall exit (§34) | `4D-disconnect-fix-2` | PASS | Loss during a quest; backgrounding after a loss |
+| Event Quest crossplay, matching Apollo-injected PSP DLC | operator report | PASS for shared quest entry | Quest completion and rewards |
