@@ -2665,3 +2665,551 @@ the grey-entry question stays open.
   forwards; its exact protocol remains unidentified (U).
 - The greyed-out give-list entry seen with exchange_r1 was not reproduced as a blocker with r2; its
   cause remains unexplained (status-5 predicate unchanged).
+
+_Stage 4D.3E.2 physical: Felyne Comrade exchange PASS on `4D.3E2-guildcard-2` (see §32)._
+
+## 30. Stage 4D.3E.2A — Guild Card structure mapping (investigation)
+
+Baseline §29. Investigation only: nothing implemented, built or committed. FreedomUniteRecomp and
+ModKit hold no Guild Card data. Sources: cached decompilations plus targeted extractions in
+`multiplayer/local/stage4d3e2/` (gitignored): native `n1`–`n4`, PSP `p1`–`p5`, and the PSP
+overlay at 0x09C2xxxx decompiled from `stage4b45/ULUS10391_1.01_0.ppst.raw` (that overlay is not in
+the stage4b46 RAM image). Evidence labels as before: C confirmed in code, I inferred, U unknown.
+
+### Location and size
+
+- Card book and own card are contiguous in GameSys save data (C): book at GameSys+0x4A58,
+  96 entries (0x60), followed immediately by the own card. PSP 0x4A58 + 96×0x1078 = 0x67758;
+  native 0x4A58 + 96×0x100C = 0x64ED8. Per-entry index table (date stamp, flags; not transmitted):
+  PSP GameSys+0x687D0, native +0x65EE4, stride 0x28.
+- The PSP chunk store `088FC934` copies a received card into the book field by field, which gives
+  the PSP field boundaries directly (C). The native side copies 0x100C bytes with one memcpy; its
+  boundaries come from the writers and readers (C unless marked).
+
+### Field map (PSP offset / native offset)
+
+| PSP | Native | Size | Field | Conversion |
+|---|---|---|---|---|
+| 0x000 | 0x000 | 0x12 | Hunter name | copy |
+| 0x012 | 0x012 | 2 | u16 from a save byte (+0x4C1 / +0x4C5); meaning U | copy |
+| 0x014 | 0x014 | 2 | u16 from save +0x4C2 / +0x4C6 (I: weapon) | copy |
+| 0x016 | 0x016 | 5×2 | u16 equipment ids, save stride 0xC (I: armour) | copy |
+| 0x020 | 0x020 | 7×2 | Quest clear counters (summed /100 in `0887EBFC`; incremented in `08874C58`) | copy |
+| 0x02E | 0x02E | 2 | padding | — |
+| 0x030 | 0x030 | 4 | u32 accumulator capped at 999999 (`088795F4`); meaning U | copy |
+| 0x034 | 0x034 | 0x62 | Greeting text | copy |
+| 0x096 | 0x096 | 1 | byte copied by the PSP store; writer not found (U) | copy |
+| 0x097 | 0x097 | 1 | byte from GameSys+0x44BC / +0x44C0 | copy |
+| 0x098 | 0x098 | 1 | HR tier 0–6 (thresholds 0x46/0x7A/0xA7/0xC0/0x10F/0x164) | copy |
+| 0x099 | 0x099 | 1 | padding | — |
+| 0x09A | 0x09A | 3×2 | three u16 settings, zeroed at new game; native load copies their low bytes to GameSys+0xAE..0xB0; PSP reads 0x9A at `08B5A844`; meaning U | copy |
+| 0x0A0 | 0x0A0 | 8 | 35-bit quest completion mask (award 0x29 needs 0xA4 == 7 and 0xA0 == 0xFFFFFFFF; native compares the u64 with 0x7FFFFFFFF) | copy |
+| 0x0A8 | 0x0A8 | 7×4 | Training-quest best records, compared with a 7-entry threshold table for award 0x29 | copy |
+| 0x0C4 | 0x0C4 | 7×0x12 | Partner names for training quests 0xFA1+ (`0887A950`) | copy |
+| 0x142 | 0x142 | 6 / 2 | padding (alignment of the next u64) | drop / zero |
+| 0x148 | 0x144 | 8 | Awards u64 bitmask (`088551F0` / `1002004E8`) | relocate −4 |
+| 0x150 | 0x14C | 31×8 | Monster records | **repack** (below) |
+| 0x248 | 0x244 | 8 | Save id: card identity, also sent before every chunk | relocate −4 |
+| 0x250 | 0x24C | 23×4 | Time records A: u32, bits 0–14 equipment code (four base-12 digits), bits 15–31 time (`0887E320`, quest ids 0x5209+) | relocate −4 |
+| 0x2AC | 0x2A8 | 20×5×4 | Ranked time records A (five per quest) | relocate −4 |
+| 0x43C | 0x438 | 23×4 | Time records B (parallel to A) | relocate −4 |
+| 0x498 | 0x494 | 20×5×4 | Ranked time records B | relocate −4 |
+| 0x628 | 0x624 | 11×2 | u16 array indexed by a monster byte (×100 award check) | relocate −4 |
+| 0x63E | 0x63A | 2 | padding | — |
+| 0x640 | 0x63C | 10×0x88 | Hunting history (identical entries: +0/+1 date bytes, +2 u16 date, +4 type, +6 param; same builders `08858840` / `1002004E8`) | relocate −4 |
+| 0xB90 | 0xB8C | 13×0x40 / 13×0x38 | Felyne Comrade snapshot (`09C26778` / `10042160C`) | **restride** (below) |
+| 0xED0 | 0xE64 | 5×0x1C | Comrades-given log (`09C279F0` / `100425DEC`) | relocate |
+| 0xF5C | 0xEF0 | 5×0x1C | Comrades-received log (`09C27C30` / `100425F0C`) | relocate |
+| 0xFE8 | 0xF7C | 5×0x1C | Third comrade list keyed by name and level (`09C268D0` / `1004255A0`) | relocate |
+| 0x1074 | 0x1008 | 2 | Given count (cap 0xFA) | relocate |
+| 0x1076 | 0x100A | 1 | Received count (cap 0xFA) | relocate |
+| 0x1077 | 0x100B | 1 | u8 counter (`088795F4` / `1003BC604`); meaning U | relocate |
+
+Log entry (0x1C, both, C): +0 byte (comrade +1), +1 byte (comrade +0x16; list 3: level from
+`088581C0`), +4/+5 date bytes, +6 u16 date, +8 name 0x12, +0x1A two bytes padding.
+
+**Felyne snapshot entry** (C, same source slot layout: 13 slots of 0x70, PSP GameSys+0x69BEC,
+native +0x67300): PSP +0x00..+0x0B = native +0x00..+0x0B (flags, two bytes, byte from +0x16, u16
+level-derived values ×2, u16 from +0x2A, bytes +0x4B/+0x4A); PSP +0x0C..+0x0F padding; PSP +0x10
+u32 = native +0x0C, PSP +0x14 u32 = native +0x10 (source +0x34/+0x38); PSP +0x18 name 0x12 = native
++0x14; PSP +0x2A 0x10 bytes = native +0x26 (source +0x60); padding PSP +0x3A..+0x3F, native
++0x36..+0x37. Only filled slots are packed from entry 0; the rest is zero.
+
+**Monster record** (31 entries, stride 8, C): PSP +0 u8 flags (bit 0 from `08852F1C`, bits 1–2
+and 3–4 tiers), +1 u8 not written (U), +2 u16 bits 0–13 count with bits 14–15 preserved (U),
++4 u16 time×10, +6 u16 time×10. Native +0 u32: bits 0–4 the same flags (bits 3–4 confirmed;
+bits 0–2 I), bits 5–6 U, bits 7–20 count (capped at 9999), bits 21–31 preserved (U); +4/+6 the same
+u16 values. Conversion is lossless for the known fields; the unknown bits have no counterpart.
+
+**108-byte difference (C):** 4 bytes at 0x142 (PSP pads the awards u64 to an 8-byte boundary,
+native does not) plus 13 × 8 bytes in the Felyne snapshot (0x40 vs 0x38 per entry) = 108. Every
+field is accounted for; there are no platform-only fields, only different padding and packing.
+
+### Transmission (both builds, C)
+
+- X types 0/2/16 carry a chunk: payload = 8-byte save id (own card +0x248 / +0x244) + data
+  (PSP 0x2E0, chunk 5 copies 0x218; native 0x2DC, chunk 5 0x1C0) + u32 transfer key (aux) + u32
+  chunk index. PSP X size is fixed at 0x2FC (payload 752); native payload 748. The chunk-5 tail
+  beyond 0x218 / 0x1C0 is not initialised by the sender (stack bytes) and the receiver ignores it.
+- X types 1/3 are acknowledgments: payload 12 = {u32 result, u32 aux, u32 index}. On an ack below
+  index 5 the sender sends chunk index+1 (same aux) to the acker; on index 5 it records the result
+  in its 3-entry outgoing table (`088FC848` / `1003D1DBC`: state 2 and recipient identity match).
+  This is the sender's result record, not a card commit (corrects §29).
+- Type 0 = manual send (ack 1); type 2 = automatic chunk 0 after joining (ack 3), and the receiver
+  of a type-2 chunk 0 sends its own card back as type 16. Senders refuse in hall states 0/1/5;
+  receivers refuse while GuildCard is busy or in hall states 4/5.
+- Arguments of the store: sender identity, save id, data, index, aux, auto (1 for types 2/16, 0
+  for type 0), is-16 (unused in the store body).
+
+### Reception, duplicates, registration and persistence (both builds, C)
+
+- Ten reassembly slots (PSP 0x1090 each: MAC6, save id, u16 timeout 300, u16 chunk mask, aux,
+  0x1078 buffer; native 0x102C each with alias16). Own save id → ignored (0). A slot is keyed by
+  save id + aux; chunk 0 resets the mask; each chunk sets its bit and refreshes the timeout.
+  Chunks for a complete slot are ignored (0). No free slot → 3.
+- When all six chunks are present: if a card with the same save id is already in the book, it is
+  overwritten at once (update; index-table date stamp refreshed; return 1). Otherwise an automatic
+  transfer (types 2/16) is discarded (0): **automatic exchange only updates cards already
+  registered.** A manual transfer stays complete in the slot, other complete slots with the same
+  save id are cleared, the pending flag is set (PSP GuildCard+0xA728, native +0xA36C) and 2 is
+  returned; the card UI then registers it.
+- Registration (`088542EC` / `1001FF9E8`): match by name (0x12) and save id → overwrite; else the
+  first empty entry (name[0] == 0); 96 full → 0. The book is part of the normal save data; no save
+  call is made on receipt (I: persisted by the next game save).
+- The card's identity is its 8-byte save id only; the store's update path does not compare names,
+  registration does.
+
+### MHNet audit
+
+- Codec: types 0–3 and 16 return `unsupported_schema` on both keys; payload sizes 752/748 and 12
+  are not recognised by the size classification either.
+- Size: chunk message bodies are PSP 786 and native 790 bytes (D 20 + X length 2 + X header 12/20
+  + payload), above the 768-byte cap (§29's 788/792 were 2 bytes high). Ack bodies are 46/54.
+  Datagram and queue limits (8192) are not an issue.
+- Native send eligibility (`outbound_lobby_eligible`) has no card or ack forms, so native card
+  records are suppressed before sending.
+- Routing: types 0/1 and later chunks are directed to one hunter; automatic chunk 0 (type 2) is a
+  broadcast (§29); the destination of type 16 is I (the sender of chunk 0).
+- Queue: a lost chunk or ack stalls the transfer until the receiver's timeout; card records must be
+  exempt from drop-oldest eviction like the other exchange records.
+
+### Cross-platform chunking constraint (C, arithmetic)
+
+*Stage 4D.3E.2B (below) supersedes the conclusions of this subsection and of the proposal that
+follows: one relay acknowledgment per direction removes the deadlock without reading game memory.*
+
+The six chunks cannot be translated one by one, and the original acks pace every chunk:
+
+- **Native → PSP:** PSP chunk 1 already needs native bytes from native chunk 2 (native data sits
+  4 bytes lower after 0x142, so PSP chunk k ends 4k bytes past native chunk k). With one-to-one ack
+  pacing this works only if the bridge on the sending native builds all PSP chunks from the
+  sender's own card in its GameSys (the bytes the game itself sends), checks each native chunk
+  against that copy, and forwards PSP chunk k only when native chunk k is sent. Acks map one to one.
+- **PSP → native:** native chunk 4 ends inside snapshot entry 12, which lies in PSP chunk 5
+  (PSP 0xE90+). After PSP chunk 4 only native chunks 0–3 can be built, but the PSP sends chunk 5
+  only after a fifth ack. Without a bridge-generated ack or a repeated chunk this deadlocks, so a
+  native recipient cannot receive a PSP-format card under the no-fabricated-acknowledgment rule.
+- **Native → native:** native traffic is converted to PSP wire form, so the receiving native hits
+  the same deadlock. A lossless native-to-native transfer needs the native layout on the wire
+  (bit-exact, only identities translated), sent only to peers known to be native. MHNet's
+  registry does not record a peer's platform, and a native-layout chunk must never reach a PSP
+  (the PSP store uses the index for a memcpy offset). Converting through the PSP layout would also
+  drop the unknown monster-record bits.
+
+### Unresolved
+
+- Meanings: 0x012, 0x030, 0x096, 0x09A–0x09F, 0x1077 (layout and conversion known).
+- Monster-record bits: PSP +1 and u16 bits 14–15; native bits 5–6 and 21–31 (are they ever
+  non-zero in real saves?). Native flag bits 0–2 assumed equal to PSP.
+- Type 16 destination; card UI call site of registration; meaning of the transfer key (PSP
+  `088900C4(…, 1) & 0xFFFF`).
+- Timeout unit of the reassembly slot (300; I: frames).
+- No card capture exists yet; every size above is from code, not traffic.
+
+### Minimum implementation proposal (not implemented)
+
+1. **Native → PSP manual exchange (types 0/1), directed only.** Bridge on the sending native:
+   on native chunk 0 snapshot the own card (GameSys+0x64ED8), verify each native chunk equals the
+   snapshot slice, convert the whole card once (table above), emit the matching PSP chunk per
+   native chunk, translate acks one to one (result, aux, index copied). Raise the body cap for
+   these records only (≥ 790). No synthesized packets; any mismatch drops the transfer.
+2. **PSP → native and native → native:** blocked by the chunking constraint. Needs a decision:
+   either allow one bridge-generated ack per transfer (PSP chunk 4, later replaced by the
+   receiver's real results) or add a native-layout wire form with peer platform discovery
+   (new infrastructure). Without one of these, only native → PSP is possible.
+3. **Automatic exchange (types 2/16):** low value (updates existing cards only) and involves a
+   broadcast; leave rejected until 1 and 2 are settled.
+4. **Evidence first:** capture one PSP card (PPSSPP save state with a populated book) and one
+   native card to confirm the unknown bits are zero and the chunk sizes on the wire.
+
+### Stage 4D.3E.2B — Guild Card protocol relay (design and verification only)
+
+Design only: nothing implemented, built or committed. Inputs: §30 field map, the native X handler
+`10022AAF0` (cached `stage3b/decomp.txt`), PSP `0889B1A4`/`0889D8A8`, the native manual-send UI
+(`1003BF3F0`), MHNet logs in the operator's Downloads, current PPSSPP save states.
+
+**Acknowledgment semantics (C, both builds identical).** An ack (type 1 for type-0 transfers,
+type 3 for types 2/16) carries {u32 result, u32 aux, u32 index}; result is the receiver store's
+return (0 ignored/own card/already complete, 1 existing card updated, 2 stored or pending, 3 no
+slot). The sender's reaction depends **only on the index**: below 5 it sends chunk index+1 with
+the same aux to the acker, whatever the result; at 5 it writes the result into its outgoing table
+entry (`088FC848` / `1003D1DBC`, matched by recipient identity), which the card UI reports. No
+sender resends a chunk; the manual send arms a 300-tick UI timer (GuildCard+0x34) and sends chunk 0
+to up to three selected recipients, each with its own aux (`System(1)`). So an intermediate ack
+only advances the sender by one chunk and asserts nothing the game records; only the index-5 ack
+carries a recorded outcome.
+
+**Chunk dependency map (C, from the §30 byte map; script `gcmap.py`, scratch).** Data chunks:
+PSP j = [j×0x2E0, …), native i = [i×0x2DC, …); monster-record repacking stays inside one record.
+
+| Target chunk | Needs source chunks | Spill |
+|---|---|---|
+| native 0, 1 | PSP 0, 1 | — |
+| native 2 | PSP 1, 2 | — |
+| native 3 | PSP 2, 3 | — |
+| native 4 | PSP 3, 4, **5** | native 0xE00–0xE4B (74 bytes, snapshot entries 10–12) |
+| native 5 | PSP 5 | — |
+| PSP 0 | native 0 | — |
+| PSP 1 | native 1, **2** | PSP 0x5BC–0x5BF (4 bytes) |
+| PSP 2 | native 2, **3** | PSP 0x898–0x89F (8 bytes) |
+| PSP 3 | native 3, **4** | PSP 0xB74–0xB7F (12 bytes) |
+| PSP 4 | native 4 | — |
+| PSP 5 | native 4, 5 | — |
+
+**One relay acknowledgment per direction is sufficient (verified by schedule).** The relay keeps
+original ordering (target chunks 0…5 in order, one in flight) and forwards every real ack it can.
+
+PSP sender → native receiver (relay on the receiving native):
+
+| Source event | Relay action |
+|---|---|
+| PSP chunk 0–3 | build and deliver native chunk 0–3 |
+| native ack 0–3 | forward as PSP ack 0–3 (index unchanged) |
+| PSP chunk 4 (validated, buffered) | **relay ack: index 4, aux, result copied from native ack 3** |
+| PSP chunk 5 | build and deliver native chunk 4 |
+| native ack 4 | consume (the PSP already advanced); then deliver native chunk 5 |
+| native ack 5 | forward as PSP ack 5 with the real result |
+
+Native sender → PSP receiver (relay on the sending native):
+
+| Source event | Relay action |
+|---|---|
+| native chunk 0 | deliver PSP chunk 0; PSP ack 0 → native ack 0 |
+| native chunk 1 (validated, buffered) | **relay ack: index 1, aux, result copied from PSP ack 0** |
+| native chunk 2 / 3 / 4 | deliver PSP chunk 1 / 2 / 3 |
+| PSP ack 1 / 2 | forward as native ack 2 / 3 (index rewritten) |
+| PSP ack 3 | consume; deliver PSP chunk 4 (needs only native 4) |
+| PSP ack 4 | forward as native ack 4 |
+| native chunk 5 | deliver PSP chunk 5; PSP ack 5 → native ack 5 with the real result |
+
+This replaces §30's own-card read: no GameSys access is needed. Native → native over the PSP wire
+is the two relays in series (sender relay, PSP-format transfer on the wire, receiver relay), each
+issuing its one relay ack; the receiver relay's ack 4 travels the wire to the sender relay like
+any PSP ack. The final result always originates from the receiving game's real index-5 ack, so
+registration, acceptance and completion are never fabricated.
+
+**State per transfer** (key: source identity, destination identity, save id, aux): direction,
+transfer family (type 0 with ack 1, or types 2/16 with ack 3; chunk 0's type kept per index),
+source buffer (0x1078 or 0x100C), received-chunk mask, next target index, awaited target ack,
+relay-ack-issued flag, last real result, last-activity time. Bound: one transfer per peer pair and
+direction (four hunters: at most 12), freed at index-5 forwarding, on peer departure, on a
+chunk-0 restart with the same key, or after the original timeout window (300 ticks; I: frames).
+
+**Failure handling.** Index not equal to the expected next index, duplicate chunk, size or save-id
+mismatch: drop the record, keep state (originals never resend, so the transfer then times out as
+it would natively). Conversion failure (see fidelity): drop the transfer before any relay ack.
+No target ack: no further relay action; the sender's UI timer and the receiver's slot timeout
+expire as in the original. Native ack 4 never arriving: native chunk 5 is not delivered and the
+PSP sender, already advanced by the relay ack, never receives ack 5 (shown as not sent). Peer
+leaves: state freed; later records for it fail identity mapping as today.
+
+**Automatic refresh (types 2/16).** Chunk 0 of type 2 is a broadcast on 0x6402 (C, traffic: 29
+native 0x6402 broadcasts of 824 bytes = 4 + 30 + 790 were rejected by MHNet with `too_large` in
+the operator's logs). Chunk 0 converts alone (PSP 0 ↔ native 0), so the broadcast is converted
+once; each recipient's ack then starts its own directed relay transfer. Type 16 replies are
+handled the same way. Automatic transfers only refresh cards already registered (§30); manual
+transfers (type 0) are the only way to add cards. Both use the same relay.
+
+**Round-trip fidelity.** Every named field maps one to one with equal width: monster count 14
+bits on both (PSP u16 bits 0–13, native u32 bits 7–20; native writes cap at 9999, PSP values up to
+16383 remain representable), monster flags 5 bits on both, Felyne snapshot entries carry the same
+0x36 data bytes. Not representable on the other platform: PSP monster byte +1 and count bits
+14–15; native monster bits 5–6 and 21–31. Padding (PSP 0x142–0x147, 0x63E, snapshot +0x0C..+0x0F
+and +0x3A..+0x3F; native 0x142–0x143, 0x63A, snapshot +0x36..+0x37) carries no data and is written
+as zero; the chunk-5 tail beyond the copied length is ignored by receivers and written as zero.
+Policy: if any non-representable bit is set, drop the transfer (no lossy conversion); then both
+round trips are exact for all data bytes. Evidence: the two current PSP own cards
+(`ULUS10391_1.01_0/1.ppst`, GameSys 0x09999DA0; book empty) have all non-representable bits and
+pads zero. No native card bytes exist: MHNet logs record sizes only and no native save is
+available; obtaining one needs a diagnostic capture or a save export (not done; no new build).
+
+**Size and restriction audit (derived from the original senders).** X sizes: PSP chunk 0x2FC
+(type 4 + MAC dest 8 + payload 752), PSP ack 0x18 (payload 12); native chunk 20 + 748 = 0x300,
+native ack 20 + 12. Message bodies (D 2+18, X length 2): PSP chunk 786, native chunk 790, PSP ack
+46, native ack 54. Needed MHNet changes, exact pairs only:
+- body cap: accept 786 (PSP form) and 790 (native form) only for types 0/2/16 with those payloads;
+  the general 768 cap stays for every other record;
+- classification: payloads 752/748 for types 0/2/16 and 12 for types 1/3;
+- routing: type 2 index 0 broadcast on 0x6402; everything else directed on 0x6404 with the X
+  destination equal to the outer one; no broadcast acks;
+- native send eligibility: native bodies 790 (types 0/2/16) and 54 (types 1/3);
+- queue: card records exempt from drop-oldest eviction, like the other exchange records;
+- the 8192-byte datagram and queue limits are sufficient.
+
+**Remaining limitations.** No native card data has been seen, so the native-only monster bits are
+unverified (the drop policy makes this safe but could block real cards if those bits are used).
+Native flag bits 0–2 are inferred equal to PSP. The type-16 destination and the timeout unit are
+inferred. The relay acknowledgment is the one deliberate exception to "no bridge-originated
+acknowledgments"; it is limited to one per direction per transfer, never at index 5, and its
+result is a copy of the latest real result from the same receiver.
+
+### Stage 4D.3E.2C — implementation (`4D.3E2-guildcard-1`, offline PASS, physical pending)
+
+Implemented as designed above, with no separate native protocol: every Guild Card record on the
+wire is in PSP layout.
+
+- **Converter** (`mhnet/guild_card.{hpp,cpp}`). `psp_card_to_native` and `native_card_to_psp`
+  map every byte through `guild_card_psp_offset`. Padding is written as zero. Monster records are
+  repacked (PSP flags u8 + count u16 ↔ native u32 bits 0–4 / 7–20). Unrepresentable values (PSP
+  byte +1, flag bits 5–7 or count bits 14–15; native bits 5–6 or 21–31) make the whole transfer
+  drop (`unrepresentable`), and no partial card is ever forwarded.
+- **Codec.** The codec stays stateless and carries only PSP-layout card records (payload 752,
+  bodies PSP 786 / native relay form 794) and acks (payload 12, bodies 46 / 54).
+  - Types 2/16 are allowed on 0x6402 or 0x6404, type 0 on 0x6404 only, and acks 1/3 on 0x6404
+    only. Index must be ≤ 5, and a broadcast must be index 0.
+  - The 768-byte body cap is lifted only for that exact card body in experimental hall mode
+    (`kMaxGuildCardBodyBytes = 794`).
+  - The native send filter (`outbound_lobby_eligible`) admits the relay form. The receive queue
+    marks game-form card records (body 790) and acks as critical.
+- **Relay** (`GuildCardRelay`, in the native owner, bidirectional mode only). It runs the exact
+  schedules above. The game form (payload 748) is converted to and from the relay form and never
+  reaches the codec.
+  - There are 20 slots (the original receiver's 10 per direction), keyed by direction, peer MAC
+    and aux.
+  - Chunks must arrive in order with the same save id. A repeated or out-of-order chunk is
+    dropped (`unexpected`), and so is an ack for an index that is not awaited.
+  - The one relay acknowledgment per transfer is native ack 1 (native→PSP) or PSP ack 4
+    (PSP→native). Its result is copied from the latest real result of the same receiver.
+  - PSP ack 3 is consumed and replaced by PSP chunk 4 (native→PSP). Native ack 4 is consumed and
+    replaced by native chunk 5 (PSP→native). The index-5 result is always forwarded unchanged
+    from the receiving game and then releases the slot.
+  - Automatic chunk 0 (type 2, 0x6402 broadcast) is converted statelessly per broadcast. A slot
+    is opened from the first directed ack 0.
+- **Owner.**
+  - `process_lobby` hands each dequeued entry to the relay before translation. Relay outputs
+    either go through the existing translate/tap/eligibility/submit path (`submit_lobby`) along
+    the entry's route, revalidated with `outbound_valid`, or are admitted to the game's receive
+    queue as critical records from the remote hunter's ticket.
+  - `pump_receive` gives translated port-10000 records to the relay. These count as
+    `lobby_rx_card`, which joins the `lobby_rx_bridge` identity.
+  - When the receive context changes, `retain` drops transfers of departed peers or of reused
+    MACs with a new incarnation. `flush_lobby` (session end) resets the relay, and `expire` drops
+    slots idle for 15 s.
+- **Diagnostics.** Two change-only lines on the existing probe: `lobby.guildcard` (chunks
+  in/out, forwarded/relay/consumed acks, final results, broadcasts, received records) and
+  `lobby.guildcard.fault` (unrepresentable, unexpected, no transfer, capacity, expired,
+  forgotten, stale route, refused delivery). No retention limits.
+
+**Tests.**
+- `mhnet_guild_card_tests` (5840 checks):
+  - conversion, including round trips of the two PSP reference cards;
+  - the six chunk dependencies and the exact schedules;
+  - native→PSP, PSP→native and native→native, manual and automatic, with real final results 1
+    and 2 preserved;
+  - duplicate, out-of-order and retransmitted chunks;
+  - lost acks and chunks (the sender never sees a fabricated result);
+  - departure, reentry and identity reuse, expiry, capacity, and unrepresentable monster bits;
+  - directed routing among four hunters with simultaneous transfers;
+  - codec sizes and filters.
+- `native_owner` `lobby_guild_card` covers the owner path end to end over scripted UDP.
+- Older tests that asserted the 768-byte rejection of card records were updated (`hall_codec`,
+  `pdp_bridge`).
+- Results: all 32 core suites pass in normal, ASan+UBSan and TSan builds; native host tests pass
+  in normal, ASan and TSan; hunter runtime tests pass in normal and ASan.
+
+**Fixtures.** The PSP reference cards are physically captured: the own cards from the current
+PPSSPP save states, `multiplayer/local/guildcard_r1/psp_own_card_state{0,1}.bin` (gitignored).
+All native cards in the tests are synthetic (`synthetic_native`). No physically captured native
+card exists yet.
+
+**Remaining uncertainty.**
+- Native monster flag bits 0–2 are still inferred equal to PSP.
+- The type-16 destination and the original timeout unit are still inferred.
+- Real native cards have not been checked for the unrepresentable bits.
+- A route stamp that becomes stale mid-transfer (roster change) stalls the transfer until the
+  original timeout, which is intended: no fabricated recovery.
+
+## 31. Remote hunter health flicker (corrected in `4D-health-sync-1`)
+
+**Observation (operator):** on PSP, a native teammate's health bar alternates between full and the
+real value, only after the teammate has taken damage. Native behaviour is unconfirmed.
+
+**Sources:** native `Player::netSend` 1002B328C / `netRecv` 1002B4694 (Ghidra, `stage3a`
+project, `QuestFocus.java`), PSP `game_task.ovl` (`mpa3/overlays/slot1_6642AB57.bin`, load
+0x09A5F300, sender 09A70A30, receiver 09A71AB0), and native disassembly `stage3a`. Existing
+logs record no gameplay record contents, so this is established statically.
+
+**Health fields (V).** Native player +0x3D4 = current vital H and +0x526 = red (recoverable)
+vital R. PSP equivalents: +0x2E4 and +0x41E. Both are set to the maximum vital at
+initialisation (native 100076850 / 10008A7C4, getter 1001E43FC). They are compared as
+`H < k·R` at 100086888. Only player subtypes 1 and 14 write them on the receiver. No other
+record or family touches them.
+
+| Subtype | Native record (LE, record-relative) | PSP record | Same? |
+|---|---|---|---|
+| 1 | H word +0x28 bits 19–26; R byte +0x2C | same (recv 09A71CE8 / 09A71D10) | yes |
+| **14** | **+0x17: area 0–3, tame 4–7; u16 +0x18: F bit 0, V bits 1–15; H byte +0x1A; R byte +0x1B** | **+0x17: area 0–3, tame 4–6, F bit 7; u32 +0x18: V 0–14, H 15–22, R 23–30** | **no** |
+
+Here V is native +0x51C / PSP +0x414 (15 bits, valid when F = 1) and tame is native +0x732 /
+PSP +0x60E. The senders are native case 0xE (ending at the shared tail 1002B3EEC) and PSP 09A71900–09A71A48. The
+receivers are native case 0xE and PSP 09A72CD4–09A72D28. Bytes 0–0x16 are common.
+
+**Root cause (V).** MHNet forwards subtype 14 unchanged (`gameplay_filter`, size 0x18 only).
+- A PSP receiver of a native record reads H = `(native H << 1) | V bit 14` and
+  R = `(native R << 1) | native H bit 7`. That is about twice the real value, which the bar
+  shows as full.
+- Subtype 1 carries the correct H, so the bar alternates. Before damage, H = max and both
+  values show full, so no flicker is visible.
+- Expected but not observed: once H falls below half of the maximum, the doubled value is no
+  longer full.
+- The reverse direction gives a native receiver about H/2 and R/2 (plus R bit 0 in H bit 7).
+  It also misplaces F (taken from V bit 0, so V is written spuriously) and tame bit 3. Whether
+  the native HUD makes this visible is unconfirmed.
+
+This is the same class of defect as §21 subtype 2: an equal payload size hid a different
+bitfield packing.
+
+**Minimum correction (proposal).** In `gameplay_filter`, translate player subtype 14 in both
+directions, like subtype 2 (payload 0x18; copy bytes 0–0x16):
+- PSP → native: `b = +0x17`, `w = u32 +0x18`, `F = b>>7`; native +0x17 = `(b & 0x7F)`;
+  u16 +0x18 = `F | (F ? (w & 0x7FFF) : 0) << 1`; +0x1A = `(w>>15) & 0xFF`;
+  +0x1B = `(w>>23) & 0xFF`.
+- Native → PSP: `b = +0x17`, `u = u16 +0x18`; PSP +0x17 = `(b & 0x7F) | (u & 1) << 7`, with
+  tame ≥ 8 unrepresentable (the native sender asserts < 8); u32 +0x18 =
+  `((u>>1) & 0x7FFF) | H << 15 | R << 23`.
+- Add fixtures for both directions with damaged H ≠ R, odd values, and F set and clear.
+
+Subtypes 11 (checked: same packing) and 12–13 (not rechecked for non-area fields) carry no
+health.
+
+### Stage 4D health sync — implemented (`4D-health-sync-1`, offline PASS, physical pending)
+
+`gameplay_filter` now translates player subtype 14 in both directions with `translate_vitals`.
+It follows the subtype 2 pattern, and both share the representability probe and counters.
+- Bytes 0–0x16 are copied unchanged. Area, tame, flag F, the 15-bit value V, current vital H
+  and red vital R are repacked as specified above. V is carried whether or not F is set.
+- Native tame ≥ 8 has no PSP representation. Such a record is dropped and counted as
+  `records_unrepresentable`, never truncated.
+- PSP word +0x18 bit 31 is never written by the PSP sender and never read by either receiver,
+  so it is not forwarded (the same treatment as subtype 2's PSP +0x1E..0x1F).
+- Subtype 1 is unchanged.
+
+Tests (`gameplay_filter`, `vitals_translation`):
+- both directions and round trips, in categories 2 and 3;
+- full, damaged and zero health, odd and even values, H ≠ R, flag set and clear;
+- the boundaries of every repacked field (area 15, tame 7, V 0x7FFF, H/R 0 and 255);
+- unchanged bytes 0–0x16 for several fills;
+- PSP bit 31 noise, and native tame 8 and 15 dropped;
+- mixed frames with subtypes 1 and 14, movement and a removed record, in both directions;
+- the size check.
+
+Results: all 32 core suites pass in normal, ASan+UBSan and TSan builds; native host tests pass
+in normal, ASan and TSan; hunter runtime tests pass in normal and ASan. IPAs are in
+`multiplayer/local/health_sync_r1/` (one dylib, Guild Card relay included).
+
+## 32. guildcard_r1 physical failure: native sender stuck at "Giving..." (corrected in `4D.3E2-guildcard-2`)
+
+**Evidence.**
+- Native log `~/Downloads/mhnet-native-20261206T184715Z-39165.log`: line 1 is `loaded … "4D.3E2-guildcard-1"`, and the mode is bidirectional.
+- PPSSPP log `multiplayer/local/guildcard_r1/ppsspp-mhnet-guildcard-20261206-134654.txt` covers 13:46:54–13:48 local time.
+- The native outbound tap is sampled, so the PSP log's complete PDP list is the reference.
+
+**What crossed the wire.** The only Guild Card traffic was the hall-entry automatic exchange, at 47:59 PSP time.
+- The native broadcast chunk 0 was converted by the relay statelessly. The tap shows `seq=0 key=25602 in=828 out=810 bcast=1`, and the PSP received it as 810 bytes.
+- The PSP answered with ack 0 (70 bytes) and sent its own automatic chunk 0 (810 bytes).
+- Nothing card-sized moved after that. No give chunk from either game appears in the PSP log.
+
+**Relay counters at the end of the session.**
+
+| Counter | Value | Explained by |
+|---|---|---|
+| `broadcasts` | 1 | the native automatic chunk 0 |
+| `rx_records` | 2 | PSP ack 0 + PSP chunk 0 |
+| `acks_forwarded` | 1 | PSP ack 0 delivered to the native game |
+| `chunks_in` | 1 | PSP chunk 0 |
+| `chunks_out` | 2 | the native broadcast + PSP chunk 0 delivered locally |
+| `unexpected` | 3 | records the relay rejected |
+| `expired` | 2 | both automatic-exchange slots expired after 15 s |
+| `capacity`, `unrepresentable`, `stale`, `refused` | 0 | — |
+
+So the relay is invoked, and every record the native game sent after the broadcast was rejected as `unexpected`.
+
+**Failure point (V).** The native game sends all hall traffic, directed 0x6404 records included, through `sendUDPALL`.
+- Every native `lobby.out` in all captured logs has `bcast=1`, including the earlier 0x6404 records. The recipient is carried only in the record header's 16-byte destination alias.
+- The send hook (`lobby_send`, `player == nil`) therefore admits these with a broadcast `PeerTicket`.
+- `GuildCardRelay::outbound` drops the record in two places:
+  - a directed game chunk when `rec.broadcast != route.destination.broadcast` (header directed, route broadcast);
+  - every game acknowledgment when `route.destination.broadcast` is set.
+- It also keys out-slots on `route.destination.mac`, which is the broadcast MAC for these sends.
+
+These three drops cover `unexpected = 3`:
+- the native chunk 1 of the automatic transfer;
+- the native ack 0 for the PSP automatic chunk;
+- the native manual-give chunk 0 (type 0, 0x6404, directed in the header), dropped before a slot opened, which matches `capacity = 0` and only two expiries.
+
+The original sender never receives an acknowledgment, so it stays at "Giving...", exactly as before. The codec, the send hook (`malformed/type/too_large = 0`), the queue (`too_large = 0`), the filter and owner eligibility were not reached for these records, and none of them rejected one.
+
+The offline tests modelled native directed records as sent along a directed route, which the real game never does. The 142-byte 0x6402 broadcast rejected as `malformed_record` is pre-existing (66–84 per session in earlier logs) and is not on the card path. §30 shows the transfer depends on no announcement field, unlike §29.
+
+**Minimum correction (proposal).** In `GuildCardRelay::outbound`:
+- take the recipient from the record header's destination alias (`decode_unicast`), not from the route;
+- accept a broadcast route for directed records and acknowledgments (it is the native transport) and stop comparing it with the header;
+- keep header-broadcast only for automatic chunk 0 on 0x6402;
+- key slots on the decoded MAC, with incarnation filled from the peer ticket on the first inbound record (already done for out-slots) or from the receive context.
+
+Relay outputs keep using the entry's route and stamp, so they reach the header recipient as other 0x6404 records do. Change the test model so native records travel on a broadcast route with a directed header, and add that as a regression for manual give, automatic exchange and acknowledgments in a four-hunter hall.
+
+### Correction — implemented (`4D.3E2-guildcard-2`, offline PASS, physical pending)
+
+- `parse_native_guild_card` decodes the header destination alias (`destination`,
+  `destination_valid`).
+- `GuildCardRelay::outbound` takes the session's current peers, and resolves the recipient from
+  the header and its identity (incarnation) from those peers.
+  - A broadcast route (`sendUDPALL`) is accepted for directed chunks and acknowledgments.
+  - A directed route must name the same recipient.
+  - A header broadcast is accepted only for automatic chunk 0 on 0x6402.
+  - An unknown or departed recipient, an undecodable alias or a disagreeing route is dropped and
+    counted as `unknown_recipient`. On the probe it is included in `lobby.guildcard.fault`
+    `refused`.
+- Slots are keyed on the resolved MAC. Relay outputs reuse the game's own route and stamp, and
+  the header still names the recipient, so delivery stays directed.
+- Conversion, schedules, the single relay acknowledgment and the genuine final acknowledgment
+  are unchanged. The §31 subtype 14 translation is preserved.
+
+Tests:
+- The model now sends every native record through a broadcast route with a directed header,
+  and delivers by PSP header destination.
+- New `routing` cases:
+  - sendUDP and sendUDPALL;
+  - manual native→PSP and native→native in a four-hunter hall, where only the recipient
+    receives anything;
+  - unknown, departed and undecodable recipients;
+  - a disagreeing route, and a broadcast header on a directed route;
+  - an acknowledgment to an unknown recipient;
+  - departure during simultaneous transfers.
+- PSP→native, automatic refresh and four-hunter simultaneous transfers run under the new
+  model.
+- The owner test sends through `kBroadcastMac`.
+
+Results: all 32 core suites pass in normal, ASan+UBSan and TSan builds; native host tests pass
+in normal, ASan and TSan; hunter runtime tests pass in normal and ASan. IPAs are in
+`multiplayer/local/guildcard_r2/`.
+
+### Physical acceptance on `4D.3E2-guildcard-2` (operator, 2026-12-06)
+
+- **Guild Card exchange: PASS.** Only the directions and the manual exchange as exercised by the
+  operator are covered. The other directions, complete data fidelity and automatic card refresh
+  are not physically verified.
+- **Felyne Comrade exchange: PASS.** This resolves the deferred physical acceptance in §29.
+- **Hunter health synchronization: PASS.** The health bar no longer flickers (§31). Healing
+  behaviour is not separately verified.

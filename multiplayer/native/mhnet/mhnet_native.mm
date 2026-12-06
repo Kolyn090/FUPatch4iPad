@@ -64,7 +64,7 @@ using namespace mhnet::native;
 
 namespace {
 
-constexpr const char* kVersion = "4D.3E1-exchange-2";
+constexpr const char* kVersion = "4D.3E2-guildcard-2";
 constexpr const char* kExpectedBundleId = "local.fupatch.mhfu.mhnet";   // Compared only; never logged.
 
 // Diagnostic channels (rate limiting and call summaries); at most mhnet_probe::kChannels.
@@ -729,6 +729,7 @@ struct Monitor {
     std::array<long long, 7> tx_policy_state{}; bool tx_policy_recorded{};
     std::array<long long, 8> tx_io_state{}, tx_bridge_state{}, tx_outcome_state{}, tx_queue_state{};
     bool tx_io_recorded{}, tx_bridge_recorded{}, tx_outcome_recorded{}, tx_queue_recorded{};
+    std::array<long long, 8> card_flow_state{}, card_fault_state{}; bool card_flow_recorded{}, card_fault_recorded{};
     std::array<unsigned long long, 12> barrier_state{}; bool barrier_recorded{};
 };
 // Compare exactly the emitted fields. This is change detection, not a transaction
@@ -880,6 +881,18 @@ void monitor() noexcept {
             {"full", static_cast<long long>(q.full)}, {"closed", static_cast<long long>(q.closed)},
             {"too_large", static_cast<long long>(q.too_large)}, {"high_water", static_cast<long long>(q.high_water)}};
         if (lobby_changed(m.tx_queue_state,m.tx_queue_recorded,queue)) mhnet_probe::post("lobby.tx.queue",queue,8);
+        // Stage 4D.3E.2C Guild Card relay (existing change-only probe lines).
+        const auto& g = s.guild_card;
+        const Field card_flow[] = {{"chunks_in", static_cast<long long>(g.chunks_in)}, {"chunks_out", static_cast<long long>(g.chunks_out)},
+            {"acks_forwarded", static_cast<long long>(g.acks_forwarded)}, {"relay_acks", static_cast<long long>(g.relay_acks)},
+            {"acks_consumed", static_cast<long long>(g.acks_consumed)}, {"final", static_cast<long long>(g.final_results)},
+            {"broadcasts", static_cast<long long>(g.broadcasts)}, {"rx_records", static_cast<long long>(s.lobby_rx_card)}};
+        if (lobby_changed(m.card_flow_state,m.card_flow_recorded,card_flow)) mhnet_probe::post("lobby.guildcard",card_flow,8);
+        const Field card_fault[] = {{"unrepresentable", static_cast<long long>(g.unrepresentable)}, {"unexpected", static_cast<long long>(g.unexpected)},
+            {"no_transfer", static_cast<long long>(g.no_transfer)}, {"capacity", static_cast<long long>(g.capacity)},
+            {"expired", static_cast<long long>(g.expired)}, {"forgotten", static_cast<long long>(g.forgotten)},
+            {"stale", static_cast<long long>(s.card_stale)}, {"refused", static_cast<long long>(s.card_rx_refused + s.card_no_peer + g.unknown_recipient)}};
+        if (lobby_changed(m.card_fault_state,m.card_fault_recorded,card_fault)) mhnet_probe::post("lobby.guildcard.fault",card_fault,8);
     }
     // Stage 4C.3C receive-only (values only; change-only). Owner reception and native delivery.
     if (lobby_receive_mode(r)) {

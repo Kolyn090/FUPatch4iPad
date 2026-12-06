@@ -14,6 +14,10 @@ struct LobbyInput {
 
 enum class LobbyDirection : std::uint8_t { psp_to_native, native_to_psp };
 inline constexpr std::size_t kMaxLobbyBodyBytes = 768;
+// Stage 4D.3E.2C: Guild Card chunk records only (section 30), exact sizes from the original
+// senders: PSP X 0x2FC (body 786), native relay form X 20 + 752 (body 794). Every other record
+// keeps the 768-byte cap.
+inline constexpr std::size_t kMaxGuildCardBodyBytes = 794;
 inline constexpr std::size_t kMaxLobbyDatagramBytes = 8192;
 inline constexpr std::size_t kMaxLobbyStreams = 2 * kMaxPeers;
 

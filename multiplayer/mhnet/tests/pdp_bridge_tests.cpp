@@ -152,7 +152,9 @@ void inbound() {
     CHECK(r.bridge->pump() == Status::ok);
     CHECK(r.bridge->receive_lobby(out) == Status::invalid_endpoint);
     CHECK(r.bridge->receive_lobby(out) == Status::ok && out.bytes == r.native_of(message(true, 0x6404, 15, local.mac), psp_a.mac));
-    CHECK(r.bridge->receive_lobby(out) == Status::too_large && r.bridge->receive_lobby(out) == Status::would_block);
+    // Stage 4D.3E.2C: a PSP Guild Card chunk is now translated (the owner's relay handles it).
+    CHECK(r.bridge->receive_lobby(out) == Status::ok && out.bytes == r.native_of(message(true, 0x6402, 2, kBroadcastMac, 0x2f0), psp_a.mac));
+    CHECK(r.bridge->receive_lobby(out) == Status::would_block);
 }
 void receive_consumption_and_full_staging_barrier() {
     {

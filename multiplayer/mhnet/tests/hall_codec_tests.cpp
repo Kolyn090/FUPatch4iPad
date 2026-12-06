@@ -338,8 +338,12 @@ void movement_messages() {
     fails(f, f.context(P2N), x_record(true, 0x6402, 15, 0, payload(clean)), Status::unsupported_schema);
     fails(f, f.context(P2N), x_record(true, 0x6404, 10, 3, payload(clean)), Status::unsupported_schema);
     fails(f, f.context(P2N), x_record(true, 0x6402, 3, 0, LobbyBytes(12, 0)), Status::malformed_record); // Type-3 size.
-    fails(f, f.context(P2N), x_record(true, 0x6402, 2, 0, LobbyBytes(0x2f0, 0)), Status::too_large);     // Guild card.
-    fails(f, f.context(P2N), x_record(true, 0x6404, 16, 3, LobbyBytes(0x2f0, 0)), Status::too_large);
+    // Guild Card (stage 4D.3E.2C): PSP-layout chunk records are carried verbatim; index <= 5.
+    ok(f, P2N, x_record(true, 0x6402, 2, 0, LobbyBytes(0x2f0, 0)), x_record(false, 0x6402, 2, 0, LobbyBytes(0x2f0, 0)));
+    ok(f, P2N, x_record(true, 0x6404, 16, 3, LobbyBytes(0x2f0, 0)), x_record(false, 0x6404, 16, 3, LobbyBytes(0x2f0, 0)));
+    LobbyBytes late(0x2f0, 0); late[0x2ec] = 6;
+    fails(f, f.context(P2N), x_record(true, 0x6404, 16, 3, late), Status::malformed_record);
+    fails(f, f.context(P2N), x_record(true, 0x6404, 16, 3, LobbyBytes(0x2f4, 0)), Status::too_large);
     // Broadcast/unicast and nested destination consistency.
     fails(f, f.context(P2N), x_record(true, 0x6402, 10, 3, payload(clean)), Status::malformed_record);
     fails(f, f.context(N2P), x_record(false, 0x6404, 15, 0, payload(clean)), Status::malformed_record);

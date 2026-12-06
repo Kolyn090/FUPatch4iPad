@@ -89,6 +89,11 @@ constexpr std::size_t kHallPayload = 16;          // Types 10/15 nested payload 
 // platforms: item offer/accept {u16 item, u16 qty}, item result {+ u32 status}, Felyne token
 // (16, the same size as kHallPayload) and Felyne result {0x70 record, 0x12 name, u32 status}.
 constexpr std::size_t kItemPayload = 4, kItemResultPayload = 8, kFelyneResultPayload = 0x88;
+// Stage 4D.3E.2C Guild Card (section 30): chunk {save id 8, PSP-layout data 0x2E0, u32 aux,
+// u32 index} for X types 0/2/16 on both sides (the native side carries MHNet's relay form; the
+// game's 748-byte form is converted by GuildCardRelay), acknowledgment {result, aux, index} for
+// X types 1/3. Index 0..5 (the native receiver asserts the range; the PSP uses it as an offset).
+constexpr std::size_t kCardChunkPayload = 752, kCardAckPayload = 12;
 // Directed 0x6404 exchange variants: exact type/size pairs only; payload copied byte for byte.
 constexpr bool exchange_variant(std::uint32_t type, std::size_t payload) noexcept {
     return ((type == 6 || type == 7) && payload == kItemPayload) || (type == 8 && payload == kItemResultPayload) ||
@@ -97,6 +102,17 @@ constexpr bool exchange_variant(std::uint32_t type, std::size_t payload) noexcep
 // Nested message bodies: D(2+18) + X(2 + header + payload).
 constexpr std::size_t message_body(bool psp, std::size_t payload) noexcept {
     return 2 + kDescriptorBytes + 2 + (psp ? 12U : 20U) + payload;
+}
+// Directed 0x6404 carries every card record; 0x6402 carries the automatic chunk 0 broadcast
+// (type 2, observed) and a type-16 reply whose destination form is not established.
+constexpr bool card_variant(std::uint16_t key, std::uint32_t type, std::size_t payload) noexcept {
+    if (payload == kCardChunkPayload) return type == 0 ? key == 0x6404 : (type == 2 || type == 16);
+    return payload == kCardAckPayload && (type == 1 || type == 3) && key == 0x6404;
+}
+bool card_body(const std::uint8_t* header, std::size_t body, bool psp) noexcept {
+    const auto key = static_cast<unsigned>(header[2]) * 256U + header[3];
+    return header[0] == 1 && header[1] == 0x10 && (key == 0x6402 || key == 0x6404) &&
+           body == message_body(psp, kCardChunkPayload);
 }
 std::size_t hall_body(const HallSchema& schema, bool psp, std::size_t payload) noexcept {
     switch (schema.body) {
@@ -191,6 +207,8 @@ LobbyResult inspect_hall_header(const LobbyContext& context, LobbyInput input, s
         else if (hall->key == 0x6404 && body == message_body(psp, kItemPayload)) payload = kItemPayload;
         else if (hall->key == 0x6404 && body == message_body(psp, kItemResultPayload)) payload = kItemResultPayload;
         else if (hall->key == 0x6404 && body == message_body(psp, kFelyneResultPayload)) payload = kFelyneResultPayload;
+        else if (body == message_body(psp, kCardChunkPayload)) payload = kCardChunkPayload;
+        else if (hall->key == 0x6404 && body == message_body(psp, kCardAckPayload)) payload = kCardAckPayload;
         else return error(Status::malformed_record, 4);
     } else if (body != hall_body(*hall, psp, 0)) {
         return error(Status::malformed_record, 4);
@@ -272,7 +290,8 @@ LobbyResult inspect_header(const LobbyContext& context, LobbyInput input, Record
     const auto header = source_header(context);
     if (input.size < header) return error(Status::truncated);
     const auto body = be16(input.data + 4);
-    if (body > kMaxLobbyBodyBytes) return error(Status::too_large, 4);
+    if (body > kMaxLobbyBodyBytes && !(context.experimental_hall && card_body(input.data, body, from_psp(context))))
+        return error(Status::too_large, 4);
     const auto key = be16(input.data + 2);
     const auto quest = std::find_if(quest_schemas.begin(), quest_schemas.end(), [&](const QuestSchema& q) {
         return input.data[0] == 1 && input.data[1] == q.kind && key == q.key;
@@ -648,7 +667,8 @@ LobbyResult convert_hall_record(const PeerRegistry& registry, const LobbyContext
                                             : ((type == 15 && info.hall_payload == kHallPayload) ||
                                                (type == 14 && info.hall_payload == 1) ||
                                                exchange_variant(type, info.hall_payload));
-    if (!allowed) return error(Status::unsupported_schema, read_at + 2);
+    const bool card = card_variant(hall.key, type, info.hall_payload);
+    if (!allowed && !card) return error(Status::unsupported_schema, read_at + 2);
     // Nested destination must repeat the outer destination exactly in the source form.
     if (!std::equal(x + 4, x + 4 + (psp ? 6 : 16), input.data + 10)) return error(Status::malformed_record, read_at + 6);
     put_be16(body, tx + info.hall_payload);
@@ -673,6 +693,14 @@ LobbyResult convert_hall_record(const PeerRegistry& registry, const LobbyContext
     } else if (type == 15) {
         // Adds area byte 0xA and flag 0xD; 0xE..0xF unwritten: zero-filled.
         std::copy_n(payload, 0xE, target_payload);
+    } else if (card) {
+        // Guild Card: PSP-layout chunk or acknowledgment, copied byte for byte. Index range checked;
+        // only chunk 0 may be broadcast.
+        const auto* index = payload + info.hall_payload - 4;
+        const std::uint32_t chunk = static_cast<std::uint32_t>(index[0]) | (static_cast<std::uint32_t>(index[1]) << 8U) |
+                                    (static_cast<std::uint32_t>(index[2]) << 16U) | (static_cast<std::uint32_t>(index[3]) << 24U);
+        if (chunk > 5 || (broadcast && chunk != 0)) return error(Status::malformed_record, read_at + 2 + sx + info.hall_payload - 4);
+        std::copy_n(payload, info.hall_payload, target_payload);
     } else if (hall.key == 0x6404 && exchange_variant(type, info.hall_payload)) {
         // Item 6/7/8 and Felyne 17/18: same bytes on both platforms (item tables byte-identical,
         // Felyne record stride, sanitization and receiver copy identical); no field is rewritten.
@@ -747,7 +775,10 @@ LobbyResult translate_lobby_record(const PeerRegistry& registry, const LobbyCont
     try {
         auto status = validate_context(registry, context);
         if (status != Status::ok) return error(status);
-        status = input_status(input, source_header(context) + kMaxLobbyBodyBytes);
+        const auto header = source_header(context);
+        const bool card = context.experimental_hall && input.data && input.size >= header &&
+                          card_body(input.data, be16(input.data + 4), from_psp(context));
+        status = input_status(input, header + (card ? kMaxGuildCardBodyBytes : kMaxLobbyBodyBytes));
         if (status != Status::ok) return error(status);
         RecordInfo info{};
         auto result = inspect_header(context, input, info);
@@ -898,7 +929,7 @@ LobbyResult SyntheticLobbyRecordStream::feed(const LobbyContext& context, LobbyI
             return fail(context, Status::invalid_state, 0);
         }
         LobbyBytes pending = stream->pending;
-        pending.reserve(source_header(context) + kMaxLobbyBodyBytes);
+        pending.reserve(source_header(context) + kMaxGuildCardBodyBytes);
         LobbyBytes staged{};
         std::size_t cursor = 0;
         std::size_t records = 0;

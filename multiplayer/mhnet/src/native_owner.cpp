@@ -164,6 +164,7 @@ void BackendOwner::pump_receive(std::uint64_t t) noexcept {
     if (!receive_context_present_ || !same_receive_token(receive_context_.token, requested.token)) {
         if (barrier_active_) ++stats_.barrier_restarts;
         receive_context_ = requested; receive_context_present_ = true; barrier_ = {};
+        card_relay_.retain(requested.peers.data(), requested.count);   // Departure, reentry, reuse.
     }
     if (!adapter_.receive_ready(receive_context_)) {
         if (!barrier_active_) {
@@ -228,6 +229,13 @@ void BackendOwner::pump_receive(std::uint64_t t) noexcept {
         for (std::size_t i = 0; i < context.count; ++i)
             if (context.peers[i].mac == d.source) ticket = &context.peers[i];
         if (!ticket) { ++stats_.lobby_rx_no_peer; continue; }
+        if (lobby_mode_ == LobbyUdpMode::bidirectional && d.source_port == kLobbyPort) {
+            card_actions_.clear();
+            const auto card = card_relay_.inbound(*ticket, d.bytes.data(), d.bytes.size(), now(), card_actions_);
+            if (card != GuildCardDisposition::not_card) {
+                ++stats_.lobby_rx_card; dispatch_card(context); stats_.guild_card = card_relay_.stats(); continue;
+            }
+        }
         const auto pushed = adapter_.admit_receive(context, *ticket, d.source_port,
             native_lobby_critical(d.bytes.data(), d.bytes.size()), d.bytes.data(), d.bytes.size(), evidence, evidence ? now() : 0);
         if (pushed == InboundLobbyQueue::Push::too_large) { ++stats_.lobby_rx_rejected; continue; }
@@ -282,31 +290,71 @@ void BackendOwner::process_lobby() noexcept {
         return;
     }
     static thread_local OutboundLobbyEntry entry;          // 8 KiB: off the owner's stack.
+    if (transmit) card_relay_.expire(now());
     for (std::size_t n = 0; n < options_.lobby_per_step && active_; ++n) {
-        if (!lobby_outbound_->pop(entry)) return;
+        if (!lobby_outbound_->pop(entry)) break;
         ++stats_.lobby_dequeued;
         if (entry.destination.generation != active_->generation) { ++stats_.lobby_stale_generation; continue; }
         if (!adapter_.ticket_valid(entry.destination) || (transmit && !adapter_.outbound_valid(entry.stamp))) { ++stats_.lobby_stale_peer; continue; }
         if (transmit && now() - entry.enqueued_ms >= 5000) { ++stats_.lobby_expired; continue; }
-        const LobbyInput input{entry.bytes.data(), entry.size};
-        LobbyBytes psp;
-        const Status s = socket_->translate_outbound_lobby(entry.destination.broadcast ? kBroadcastMac : entry.destination.mac, input, psp);
-        if (s == Status::ok) ++stats_.lobby_translated; else ++stats_.lobby_rejected;
-        if (lobby_tap_) {
-            LobbyTranslation t;
-            t.generation = entry.destination.generation; t.sequence = entry.sequence; t.broadcast = entry.destination.broadcast;
-            t.key = native_lobby_key(entry.bytes.data(), entry.size);
-            t.records = inspect_lobby_datagram_layout(LobbyDirection::native_to_psp, input).records;
-            t.status = s; t.native = entry.bytes.data(); t.native_size = entry.size;
-            if (s == Status::ok) { t.psp = psp.data(); t.psp_size = psp.size(); }
-            lobby_tap_->outbound(t);
+        if (transmit) {
+            card_actions_.clear();
+            const auto card = card_relay_.outbound({entry.destination, entry.stamp}, receive_context_.peers.data(),
+                                                   receive_context_.count, entry.bytes.data(), entry.size, now(), card_actions_);
+            if (card != GuildCardDisposition::not_card) { dispatch_card(receive_context_); continue; }
         }
-        if (s != Status::ok) continue;
-        if (!transmit) { ++stats_.lobby_mode_suppressed; continue; }
-        if (!outbound_lobby_eligible(entry.bytes.data(), entry.size)) { ++stats_.lobby_eligibility_suppressed; continue; }
-        PdpBridgeSubmit submitted;
-        if (!lobby_bridge_ || lobby_bridge_->submit_native_lobby(entry, submitted) != Status::ok) ++stats_.lobby_routing_refused;
-        else ++stats_.lobby_submitted;
+        submit_lobby(entry, transmit);
+    }
+    stats_.guild_card = card_relay_.stats();
+}
+
+// Translates, taps and (bidirectional) submits one native-form lobby datagram.
+void BackendOwner::submit_lobby(const OutboundLobbyEntry& entry, bool transmit) noexcept {
+    const LobbyInput input{entry.bytes.data(), entry.size};
+    LobbyBytes psp;
+    const Status s = socket_->translate_outbound_lobby(entry.destination.broadcast ? kBroadcastMac : entry.destination.mac, input, psp);
+    if (s == Status::ok) ++stats_.lobby_translated; else ++stats_.lobby_rejected;
+    if (lobby_tap_) {
+        LobbyTranslation t;
+        t.generation = entry.destination.generation; t.sequence = entry.sequence; t.broadcast = entry.destination.broadcast;
+        t.key = native_lobby_key(entry.bytes.data(), entry.size);
+        t.records = inspect_lobby_datagram_layout(LobbyDirection::native_to_psp, input).records;
+        t.status = s; t.native = entry.bytes.data(); t.native_size = entry.size;
+        if (s == Status::ok) { t.psp = psp.data(); t.psp_size = psp.size(); }
+        lobby_tap_->outbound(t);
+    }
+    if (s != Status::ok) return;
+    if (!transmit) { ++stats_.lobby_mode_suppressed; return; }
+    if (!outbound_lobby_eligible(entry.bytes.data(), entry.size)) { ++stats_.lobby_eligibility_suppressed; return; }
+    PdpBridgeSubmit submitted;
+    if (!lobby_bridge_ || lobby_bridge_->submit_native_lobby(entry, submitted) != Status::ok) ++stats_.lobby_routing_refused;
+    else ++stats_.lobby_submitted;
+}
+
+// Relay outputs: to_remote along the stored route, revalidated like a queued entry; to_local into
+// the game's receive queue as critical lobby records from the remote hunter's ticket.
+void BackendOwner::dispatch_card(const ReceiveContext& context) noexcept {
+    static thread_local OutboundLobbyEntry out;          // 8 KiB: off the owner's stack.
+    for (const auto& a : card_actions_) {
+        if (a.bytes.size() > out.bytes.size()) { ++stats_.card_stale; continue; }
+        if (a.kind == GuildCardAction::Kind::to_remote) {
+            const auto& d = a.route.destination;
+            if (!active_ || d.generation != active_->generation || !adapter_.ticket_valid(d) ||
+                !adapter_.outbound_valid(a.route.stamp)) { ++stats_.card_stale; continue; }
+            out.destination = d; out.port = kLobbyPort; out.stamp = a.route.stamp;
+            out.sequence = 0; out.enqueued_ms = now(); out.size = a.bytes.size();
+            std::copy(a.bytes.begin(), a.bytes.end(), out.bytes.begin());
+            ++stats_.card_tx;
+            submit_lobby(out, true);
+            continue;
+        }
+        const PeerTicket* ticket = nullptr;
+        for (std::size_t i = 0; i < context.count; ++i)
+            if (context.peers[i].mac == a.peer) ticket = &context.peers[i];
+        if (!ticket) { ++stats_.card_no_peer; continue; }
+        const auto pushed = adapter_.admit_receive(context, *ticket, kLobbyPort, true, a.bytes.data(), a.bytes.size());
+        if (pushed == InboundPush::ok || pushed == InboundPush::evicted_oldest_normal) ++stats_.card_rx;
+        else ++stats_.card_rx_refused;
     }
 }
 
@@ -340,6 +388,7 @@ void BackendOwner::flush_lobby() noexcept {
     if (lobby_inbound_) stats_.lobby_in_flushed += receives(lobby_mode_)
         ? adapter_.flush_receive() : lobby_inbound_->flush();
     receive_context_present_ = barrier_active_ = false; barrier_ = {};
+    card_relay_.reset(); card_actions_.clear(); stats_.guild_card = card_relay_.stats();
 }
 
 void BackendOwner::drain_events() noexcept {

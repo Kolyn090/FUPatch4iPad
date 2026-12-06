@@ -1219,7 +1219,7 @@ void receive_post_activation_transport_failure() {
             CHECK(after.closed_sent == terminal.closed_sent && after.lost_sent == terminal.lost_sent);
             CHECK(udp.receive_calls.size() == reads && udp.closed.size() == 2 && r.pro.count(FakePro::Event::close) == 1);
             CHECK(after.lobby_rx_bridge == after.lobby_rx_enqueued + after.lobby_rx_no_peer +
-                  after.lobby_rx_udp_closed + after.lobby_rx_queue_full + after.lobby_rx_rejected);
+                  after.lobby_rx_udp_closed + after.lobby_rx_queue_full + after.lobby_rx_rejected + after.lobby_rx_card);
             if (uncertain) {
                 udp.close_error = 0; enter(*r.adapter);
                 for (int i = 0; i < 4; ++i) r.owner->step();
@@ -1388,6 +1388,66 @@ void lobby_bidirectional() {
     cancel_wrapper(*r.adapter); r.idle();
     CHECK(r.adapter->outstanding()==0 && r.owner->stats().udp_graceful_closes==1 && r.pro.live()==0);
     CHECK(r.out.stats().pushed==r.out.stats().popped+r.out.stats().flushed+r.out.stats().depth);
+}
+// Stage 4D.3E.2C: owner wiring of the Guild Card relay (native -> PSP, first three steps, sendUDPALL).
+std::vector<std::uint8_t> card_record(bool psp, std::uint32_t type, const MacAddress& dest, const std::vector<std::uint8_t>& payload) {
+    std::vector<std::uint8_t> id;
+    if (psp) id.assign(dest.begin(), dest.end());
+    else { NativePeerAlias a{}; CHECK(encode_unicast(dest, a) == Status::ok); id.assign(a.begin(), a.end()); }
+    std::vector<std::uint8_t> x{static_cast<std::uint8_t>(type), 0, 0, 0};
+    x.insert(x.end(), id.begin(), id.end()); if (psp) x.insert(x.end(), {0, 0}); x.insert(x.end(), payload.begin(), payload.end());
+    std::vector<std::uint8_t> body(20, 0); body[1] = 18; body[2] = 'K'; body[4] = 'L';
+    body.push_back(static_cast<std::uint8_t>(x.size() >> 8)); body.push_back(static_cast<std::uint8_t>(x.size()));
+    body.insert(body.end(), x.begin(), x.end());
+    std::vector<std::uint8_t> out{0x01, 0x02, 0xa0, 0xb0, 1, 0x10, 0x64, 0x04,
+        static_cast<std::uint8_t>(body.size() >> 8), static_cast<std::uint8_t>(body.size()), 0x12, 0x34, 0, 0};
+    out.insert(out.end(), id.begin(), id.end()); out.insert(out.end(), {0, 0x5a, 0xff, 0xff});
+    out.insert(out.end(), body.begin(), body.end());
+    return out;
+}
+std::uint32_t tail_index(const std::vector<std::uint8_t>& d, std::size_t at) {
+    return static_cast<std::uint32_t>(d[at] | (d[at + 1] << 8U) | (d[at + 2] << 16U)) | (static_cast<std::uint32_t>(d[at + 3]) << 24U);
+}
+void lobby_guild_card() {
+    ScriptedUdp udp; LobbyRig r(LobbyUdpMode::bidirectional, true, {}, &udp); r.join({remote(2)});
+    r.adapter->udp_open(); r.until([&] { return r.owner->view().udp_receive_ready; });
+    std::vector<std::uint8_t> card(kNativeCardBytes);                  // Synthetic native card.
+    for (std::size_t i = 0; i < card.size(); ++i) card[i] = static_cast<std::uint8_t>(i * 7 + 1);
+    std::fill(card.begin() + 0x14C, card.begin() + 0x14C + 31 * 8, 0);  // Representable monsters.
+    const auto chunk = [&](unsigned index) {
+        std::vector<std::uint8_t> p(kNativeCardChunkPayload, 0);
+        p[0] = 0x5a;
+        const std::size_t len = index == 5 ? kNativeCardLastChunk : kNativeCardChunk;
+        std::copy_n(card.begin() + static_cast<long>(index * kNativeCardChunk), len, p.begin() + 8);
+        p[8 + kNativeCardChunk] = 7; p[12 + kNativeCardChunk] = static_cast<std::uint8_t>(index);
+        return card_record(false, 0, remote(2).mac, p);
+    };
+    const auto send = [&](unsigned index) {
+        const auto d = chunk(index);
+        // The original game sends hall records through sendUDPALL (section 32); the header names the recipient.
+        CHECK(r.adapter->admit_outbound(kBroadcastMac, d.data(), d.size(), r.clock.now) == OutboundAdmission::ok);
+    };
+    char data[1024], sender[16]; unsigned short port{}; NativeReceiveStats rx;
+    const auto deliver = [&](std::uint32_t index) {
+        r.until([&] { return r.in.stats().depth == 1; });
+        CHECK(deliver_native_receive(r.in, *r.adapter, data, 1024, sender, &port, rx) == 88 && port == 10000);
+        const std::vector<std::uint8_t> got(data, data + 88);
+        CHECK(tail_index(got, 4 + 52) == 1 && tail_index(got, 4 + 72) == 2 && tail_index(got, 84) == index);
+    };
+    send(0); r.until([&] { return udp.sent_remote.size() == 1; });
+    CHECK(udp.sent_bytes[0].size() == 810 && tail_index(udp.sent_bytes[0], 46) == 0 && tail_index(udp.sent_bytes[0], 806) == 0);
+    std::vector<std::uint8_t> ack(12, 0); ack[0] = 2; ack[4] = 7;     // PSP intermediate ack 0, result 2.
+    udp.inject(10000, remote(2).ipv4, 10000, card_record(true, 1, r.cfg.value.mac, ack));
+    deliver(0);                                                      // Forwarded real ack.
+    send(1); deliver(1);                                             // The one relay ack.
+    CHECK(udp.sent_remote.size() == 1);
+    send(2); r.until([&] { return udp.sent_remote.size() == 2; });
+    CHECK(udp.sent_bytes[1].size() == 810 && tail_index(udp.sent_bytes[1], 806) == 1);
+    auto s = r.owner->stats();
+    CHECK(s.card_tx == 2 && s.card_rx == 2 && s.lobby_rx_card == 1 && s.guild_card.relay_acks == 1 && s.guild_card.chunks_in == 3);
+    CHECK(s.lobby_rx_bridge == s.lobby_rx_enqueued + s.lobby_rx_no_peer + s.lobby_rx_udp_closed + s.lobby_rx_queue_full + s.lobby_rx_rejected + s.lobby_rx_card);
+    cancel_wrapper(*r.adapter); r.idle();                            // Session cleanup drops the transfer.
+    s = r.owner->stats(); CHECK(s.guild_card.resets >= 1 && r.adapter->outstanding() == 0);
 }
 void lobby_bidirectional_failures() {
     for (int error : {EAGAIN,EINTR,EHOSTUNREACH,EBADF}) {
@@ -1600,6 +1660,7 @@ void suite() {
     lobby_bidirectional();
     quest_maintenance_roles();
     lobby_bidirectional_failures();
+    lobby_guild_card();
     lobby_disabled_preserves_4c2();
     lobby_per_step_bound();
     thread_lifecycle();

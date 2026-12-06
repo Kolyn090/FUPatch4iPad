@@ -26,6 +26,7 @@
 #include "mhnet/pdp_socket.hpp"
 #include "mhnet/ptp_socket.hpp"
 #include "mhnet/native_lobby.hpp"
+#include "mhnet/guild_card.hpp"
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
@@ -133,9 +134,9 @@ struct OwnerStats {
     std::uint64_t lobby_stale_peer{}, lobby_not_joined{}, lobby_flushed{};
     std::uint64_t lobby_mode_suppressed{}, lobby_eligibility_suppressed{}, lobby_routing_refused{}, lobby_submitted{}, lobby_expired{};
     // Stage 4C.3C receive-only (owner side). Identity: lobby_rx_bridge == lobby_rx_enqueued +
-    // lobby_rx_no_peer + lobby_rx_udp_closed + lobby_rx_queue_full + lobby_rx_rejected, where
-    // lobby_rx_bridge counts every receive_lobby call that returned a datagram-level outcome
-    // (translated or consumed rejection). flush_lobby's inbound flushes count in
+    // lobby_rx_no_peer + lobby_rx_udp_closed + lobby_rx_queue_full + lobby_rx_rejected +
+    // lobby_rx_card, where lobby_rx_bridge counts every receive_lobby call that returned a
+    // datagram-level outcome (translated or consumed rejection). flush_lobby's inbound flushes count in
     // lobby_in_flushed; the delivery hook counts its own closed-state flushes.
     std::uint64_t lobby_rx_bridge{}, lobby_rx_enqueued{}, lobby_rx_no_peer{}, lobby_rx_udp_closed{};
     std::uint64_t lobby_rx_queue_full{}, lobby_rx_rejected{}, lobby_in_flushed{};
@@ -149,6 +150,11 @@ struct OwnerStats {
     std::uint64_t stream_out_bytes{}, stream_in_bytes{};
     std::uint64_t barrier_attempts{}, barrier_activated{}, barrier_failures{}, barrier_restarts{};
     std::uint64_t barrier_socket_calls{}, barrier_socket_discarded{}, barrier_staged_discarded{};
+    // Stage 4D.3E.2C Guild Card relay (bidirectional only). lobby_rx_card counts received
+    // records the relay took (it joins the lobby_rx_bridge identity). card_tx/card_rx count relay
+    // outputs submitted to PSP / admitted to the game; card_stale and card_no_peer refused ones.
+    std::uint64_t lobby_rx_card{}, card_tx{}, card_rx{}, card_rx_refused{}, card_stale{}, card_no_peer{};
+    GuildCardRelayStats guild_card{};
     StartFailure last_start_failure{};       // The most recent one.
 };
 struct ReceiveTransportAccounting {
@@ -225,6 +231,10 @@ private:
     OutboundLobbyQueue* lobby_outbound_; InboundLobbyQueue* lobby_inbound_; LobbyTap* lobby_tap_;
     LobbyUdpMode lobby_mode_; PdpSocketSyscalls* udp_calls_;
     void process_lobby() noexcept;
+    void submit_lobby(const OutboundLobbyEntry& entry, bool transmit) noexcept;
+    void dispatch_card(const ReceiveContext& context) noexcept;
+    GuildCardRelay card_relay_;
+    std::vector<GuildCardAction> card_actions_;
     void service_sends() noexcept;
     void process_gameplay() noexcept;
     void receive_gameplay(const ReceiveContext& context, std::uint64_t core_generation) noexcept;

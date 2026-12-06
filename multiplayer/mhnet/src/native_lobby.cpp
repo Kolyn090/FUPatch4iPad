@@ -119,6 +119,16 @@ static bool native_exchange_record(const std::uint8_t* h, std::size_t body) noex
            (type == 17 && body == 58) || (type == 18 && body == 178);
 }
 
+// Stage 4D.3E.2C Guild Card records (section 30). `chunk_body` is 794 for MHNet's relay form
+// (transmission) and 790 for the game's own form (delivery). Acknowledgments are 54 on both.
+// Chunks: 0x6404 types 0/2/16, 0x6402 types 2/16 (automatic broadcast); acknowledgments 0x6404.
+static bool native_card_record(const std::uint8_t* h, std::size_t body, std::size_t chunk_body) noexcept {
+    if (h[0] != 1 || h[1] != 0x10 || h[2] != 0x64 || (h[3] != 0x02 && h[3] != 0x04) || h[53] || h[54] || h[55]) return false;
+    const unsigned type = h[52];
+    if (body == chunk_body) return type == 2 || type == 16 || (type == 0 && h[3] == 0x04);
+    return body == 54 && (type == 1 || type == 3) && h[3] == 0x04;
+}
+
 // Transmission policy only. Codec and routing validation still run independently over the whole
 // datagram. Exact family/kind/body sizes prevent broadening eligibility via a supported key.
 bool outbound_lobby_eligible(const std::uint8_t* data, std::size_t size) noexcept {
@@ -146,6 +156,7 @@ bool outbound_lobby_eligible(const std::uint8_t* data, std::size_t size) noexcep
         }
         // Stage 4D.3E.1: directed item and Felyne exchange (native body = 42 + payload).
         eligible = eligible || native_exchange_record(h, body);
+        eligible = eligible || native_card_record(h, body, 794);
         eligible = eligible || quest_lobby_record_eligible({h, 30 + body});
         if (!eligible) return false;
         at += 30 + body;
@@ -168,6 +179,8 @@ bool native_lobby_critical(const std::uint8_t* data, std::size_t size) noexcept 
         if (body > size - off - 30) return false;          // Malformed walk: conservative false.
         // Stage 4D.3E.1: an exchange record is a single-shot transaction step: never evicted.
         if (body >= 26 && native_exchange_record(data + off, body)) return true;
+        // Stage 4D.3E.2C: Guild Card chunks and acknowledgments are paced one at a time.
+        if (body >= 26 && native_card_record(data + off, body, 790)) return true;
         off += 30 + body;
     }
     return false;
