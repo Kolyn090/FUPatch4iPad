@@ -2403,3 +2403,265 @@ correction proposed.
 - IPAs: `multiplayer/local/solo_hall_r1/` (same dylib in both).
 - Physical result (operator report): PASS on `4D.3D-solo-hall-1`; independent entry into an
   empty gathering hall works.
+
+## 29. Stage 4D.3E — gathering hall item, Guild Card and Felyne Comrade exchange (investigation)
+
+Sources: cached decompilations only. PSP event-9 handler `0889B1A4` and native `10022AAF0`
+(`local/stage4b43/psp-4b44.txt`, `native-4b44.txt`); central producers PSP `0889D8A8` and native
+`1002293A0` (`local/stage4d1/psp.txt`, `native.txt`); subtype 11/13 handlers `09AB0F60` /
+`1002A868C`/`1002A8720`/`1002A874C`. No new extraction. Payload sizes below are nested X
+payloads (X length minus the 12-byte PSP / 20-byte native X header). C = confirmed in both builds'
+code, I = inferred, U = unknown.
+
+### Shared transaction mechanism (items and Felyne Comrades)
+
+- Both exchanges use one per-local-player transaction block (PSP player +0x5C8.., native
+  PlayerManager player +0x6E4..): state byte (+0x5C8/+0x6E4: 0 open, 0xFF giver completed,
+  1 recipient success, 2 recipient failure), partner identity (+0x5CE MAC6 / +0x6EA alias16),
+  item id u16 and quantity u16 (+0x5CA,+0x5CC / +0x6E6,+0x6E8), Felyne slot index (+0x5D8 /
+  +0x6FC) and a 16-byte Felyne token (+0x5DC / +0x700). C.
+- The giver validates the request: sender identity equal to the stored partner, the echoed
+  values equal to the stored offer, state still 0. Then it completes once (state 0xFF), replies
+  status 0, and otherwise replies status 1. Either way it clears the block and calls
+  `0889D608`/`0889D6EC` (native `10022D8E8`/`1002292F4`), I: ends the exchange mode. C.
+- The recipient's result handler does **not** check the sender; it trusts the reply (C), so exact
+  directed delivery matters.
+- Replies go back to the sender as directed 0x6404 (producer with a destination); a null
+  destination broadcasts 0x6402. Producers refuse in LobbyNet states 0/1/5. C.
+- Guild Cards use a separate GuildCard-singleton chunk protocol (below), not this block.
+
+### Item exchange (X types 6, 7, 8)
+
+| Type | Direction | Payload (both) | Receiver action |
+|---|---|---|---|
+| 6 | giver → recipient | 4: u16 item, u16 qty | store offer, start receive action (`09AAEF70`/`1002A5B9C`, state 5/0x10): I, the accept prompt |
+| 7 | recipient → giver | 4: u16 item, u16 qty (echo) | check partner, item, qty, state; check availability (`088568AC`/`100201A88` ≥ qty, I); remove qty from the giver (`088D72A4`/`10028C16C` with −qty); reply 8 status 0, else 8 status 1 |
+| 8 | giver → recipient | 8: u16 item, u16 qty, u32 status | status 0: add qty, notification 0xD with the item; else state 2 |
+
+- Semantics: a move. The giver's inventory is debited when it accepts 7, before 8 reaches the
+  recipient; a lost 8 loses the item (original behaviour). C.
+- Rejection/cancellation and timeout are not network messages: no 7 is ever sent, and the local
+  receive-action state machine ends the exchange. I; its timer is U.
+- Eligibility: the giver's availability check at 7 is the only network-side restriction seen;
+  menu-level eligibility (which items can be offered) is in the UI and was not traced. U.
+- The item id is carried as a raw u16 on both platforms. Equal numbering of the PSP and iOS item
+  tables is likely (same game data) but not verified. U, to check before enabling.
+
+### Felyne Comrade exchange (X types 17, 18)
+
+| Type | Direction | Payload (both) | Receiver action |
+|---|---|---|---|
+| 17 | requester → owner | 16: token (+0x5DC / +0x700) | check partner, token, state; reply 18 status 0 and mark complete, else 18 status 1 |
+| 18 | owner → requester | 0x88: 0x70 comrade record, 0x12-byte owner hunter name at 0x70, u32 status at 0x84 | status 0: store the record in the requester's preselected slot (+0x5D8 / +0x6FC) and show "received" with the comrade's name-table entry; else state 2 |
+
+- The 18 producer serializes the owner's comrade slot (PSP GameSys+0x69BEC + slot×0x70, native
+  GameSys+0x67300 + slot×0x70), so the stride is the same. Both builds sanitize the **same**
+  offsets before sending: byte 0 cleared, 0x12, 0x14, 0x22, 0x24, 0x25, 0x2A and 0x4A zeroed, and
+  the low byte of the u16 at 0x20 forced to 0x55. The PSP copies field by field and native uses
+  memcpy, so the record layout is identical by construction (I, strong). The owner name comes
+  from GameSys+0x4A0 (PSP) and GameSys+0x4A4 (native), 0x12 bytes, as in the hall roster.
+- Semantics: a move. On status 0 the owner deletes its slot (`088511B4` / `1001FC998`) and logs
+  the transfer with the partner's roster entry (`09C279F0` / Training `425DEC`) before 18 is
+  delivered. C. The requester registers the comrade (PSP: direct copy, type byte 8 for slots 0–2
+  and 4 otherwise, counter at +0x10 cleared, per-slot flag cleared; native: Training
+  `10022E0B8`). Save persistence follows the game's normal save. I.
+- No fragmentation: one 0x88-byte payload.
+- How the requester learns the owner's 16-byte token and picks the slot (the offer step) is not a
+  separate PSP network type in 0–18, so it is UI/local state, or a field of an earlier exchange.
+  U. It is needed only to explain a failure; the network contract is 17 → 18.
+
+### Guild Card exchange (X types 0–3, 16; related 4/5)
+
+- Type 2 (chunk 0, broadcast after join completion) starts the automatic exchange. The receiver
+  stores the chunk in GuildCard (`088FC934` / `1003D1E24`, last args 1 and is-16) and acks with 3.
+  For type 2 chunk 0 it also sends its own card back as type 16. Type 3 ack: chunk index 5 commits
+  the card (`088FC848` / `1003D1DBC`); otherwise send chunk index+1 as type 2. Type 0/1 is the same
+  chain without reciprocation (I: explicit send) and with ack 1. The GuildCard-busy flag and hall
+  states 4/5 suppress receipt. C.
+- Chunks 0–5. PSP: 8-byte save id (GameSys+0x679A0) + 0x2E0 data (chunk 5: 0x218) from GameSys
+  +0x67758 + u32 index + u32 aux: payload 752 (0x2F0), block 0x1078. Native: 8-byte save id
+  (GameSys+0x6511C) + 0x2DC data (chunk 5: 0x1C0) from GameSys+0x64ED8 + 2×u32: payload 748
+  (0x2EC), block 0x100C. C. The blocks differ by 108 bytes and every chunk boundary shifts by
+  4×index, so a chunk of one platform does not map to the same chunk of the other.
+- Card recognition is passed the save id (I: existing-card update by save id); the field map of
+  the 0x1078/0x100C blocks (identity, statistics, platform-only fields) is **not** in the cache.
+- Types 4/5: request/reply of an indexed fixed block (static table PSP 0x08A5C560 / native
+  0x10080A2E0, 0x2E0 each, indices ≥ 0x24 only 0x80 bytes) copied into an outstanding buffer at
+  LobbyNet +0x1B04/+0x2118. Purpose U; same 0x2FC X size.
+- Native-only types 19–23 (PSP switch ends at 18): 19/20/21 drive a native state machine
+  (`1003DF100`), 22 is the roster acknowledgment, 23 sets LobbyNet+0x2108. Not exchange-related.
+- Types 11/12/13 (u16 payload) are seat-index requests and replies (seat table +0x628 / +0x7FA,
+  LbManager state 0x14). Not part of the exchanges.
+
+### MHNet compatibility
+
+- **Filtering:** `convert_hall_record` allows only 0x6402 types 9/10/14 and 0x6404 types 14/15.
+  Types 0–8, 16, 17 and 18 return `unsupported_schema`, so every exchange is dropped in both
+  directions, native-to-native included (all native traffic is converted to the PSP wire form).
+  This explains the open "native item gift not received by PSP" note (4C.3D).
+- **Size classification:** `inspect` accepts message bodies only for payload 16 or 1. Item
+  payloads 4/4/8 and Felyne 18 (0x88) are refused as malformed before the type check. Felyne 17
+  (16 bytes) passes sizing but fails the allowlist.
+- **Size limit:** the 768-byte body cap fits items and Felyne (largest: native 18, body 180).
+  Guild Card/type-5 bodies are 788 (PSP) and 792 (native), above the cap; the 8192-byte datagram
+  and queue limits are not a problem.
+- **Directed delivery:** 6/7/8/17/18 travel as 0x6404 with the lobby and X destinations set to the
+  partner. The codec already requires the X destination to repeat the outer one and converts both
+  through the registry (MAC6 ↔ alias16). The givers compare the converted sender with the partner
+  they stored from their own roster table (MAC on PSP, alias on native), so consistent registry
+  mapping is enough. Recipients do not check the sender, so no exchange record may ever be
+  broadcast or rerouted.
+- **Field comparison:** items and Felyne 17 are the same bytes on both platforms. Felyne 18 is the
+  same 0x88 bytes by construction (same record stride and sanitization). Guild Cards differ in
+  layout and chunking and need a field map that does not exist yet.
+- **Loss:** both moves debit the giver before the result is delivered (original behaviour).
+  MHNet must not drop or reorder 7/8/17/18 once admitted (no queue eviction for these records).
+
+### Minimum implementation proposal (not implemented)
+
+1. **Items and Felyne (codec-only, no new state):** classify 0x6404 message payloads 4 (types
+   6, 7), 8 (type 8), 16 (type 17) and 0x88 (type 18). Allow exactly those type/size pairs,
+   directed only (0x6404, outer and X destinations equal and a registered peer), payload copied
+   bit-exact. Keep everything else rejected. Exempt these records from drop-oldest eviction.
+   No synthesized acknowledgments, inventory or comrade handling. Before enabling, check
+   statically that the PSP and iOS item-id tables match, and confirm the Felyne record fields at
+   one or two offsets (name, level). Tests: round trip for each type in both directions, wrong
+   sizes and broadcast forms rejected, a three-hunter hall with directed delivery only to the
+   partner.
+2. **Guild Cards (separate stage, needs more analysis first):** a focused static extraction of the
+   GuildCard block layout on both builds (writer at GameSys+0x67758/+0x64ED8 and the card viewer)
+   to build a field map, then a design for converting a whole card. The chunk boundaries differ,
+   so conversion needs per-sender reassembly of all six chunks while the receiver's real acks pace
+   delivery, plus a raised body cap for these records only (≥ 792). It is deferred until the map
+   exists, because equal chunk counts do not establish compatibility. Types 0/1 follow
+   automatically once 2/3/16 work; 4/5 stay rejected until their purpose is known.
+3. Everything else is unchanged: accepted gameplay, automatic network configuration, presence,
+   peer rejoin, solo hall, UI profiles and diagnostic retention.
+
+### Stage 4D.3E.1 implementation: item and Felyne exchange (runtime `4D.3E1-exchange-1`)
+
+**Targeted verification (before implementation):**
+- **Item ids:** the item-add routine on both builds (PSP `088D72A4`, native `10028C16C`
+  "stackItem") bounds ids at < 0x4ED, treats id 0x80 as a no-op and reads 24-byte rows (max carry
+  at +3) from PSP 0x0899D2B8 / native 0x100708DB0. All 1261 rows are **byte-identical** between
+  the PSP RAM image and the iOS executable, so ids and per-item limits match. The availability
+  check (`088568AC`/`100201A88`) is the pouch count of that item, so the giver must still hold the
+  quantity at accept time. Over-carry clamping on receipt is the original behaviour on both builds.
+- **Felyne record:** the receivers copy the full 0x70 record into slot < 13. The PSP
+  `0889BCB4` does this field by field (u8/u16/u32 at the same offsets), native Training
+  `10022E0B8` with memcpy. Both then set byte 0 to 8 (slots 0–2) or 4, clear the u16 at +0x10 and
+  register the comrade. Both CPUs are little-endian. The record is compatible as serialized.
+  Minor difference: the PSP clears its per-slot flag for every slot, native only for slots 0–2
+  (local bookkeeping, not carried).
+- **Sizes, routing, repeat:** 0x6404 only (repeat 0, status 0, outer destination = X destination =
+  a registered peer). PSP bodies 38/38/42/50/170 and native 46/46/50/58/178 for 6/7/8/17/18.
+  Producer state gates (LobbyNet state not 0/1/5) are the game's own and are unchanged.
+
+**Implementation:**
+- `lobby_codec.cpp`: 0x6404 message bodies with payload 4, 8 and 0x88 are classified (payload 16
+  already was). `exchange_variant` allows exactly 6/4, 7/4, 8/8, 17/16 and 18/0x88 on 0x6404,
+  both directions. The payload is copied byte for byte and only the identities are converted.
+  The 0x6402 forms and every other type/size pairing stay rejected, as do Guild Card types.
+- `native_lobby.cpp`: `outbound_lobby_eligible` admits exactly these native variants.
+  `native_lobby_critical` marks them critical, so the inbound queue evicts movement before them
+  and never evicts one exchange step for another (a full queue of critical records drops the
+  newcomer, counted, as for announcements). The outbound queue never evicts. FIFO order is kept.
+- No acknowledgments, retries, inventory or comrade handling: the game's own transaction runs
+  end to end. Native-to-native exchanges use the same path (native → PSP wire → native).
+- **Tests** (`hall_codec_tests` `exchange_messages`): all five types in both directions, item
+  ids and quantities, status values, a byte-exact Felyne result. Four-hunter directed delivery to
+  peers 3 and 4. Broadcast forms, unknown and departed recipients and X/outer destination
+  mismatch rejected. Wrong type/size pairings and truncated records rejected. Outbound
+  eligibility and the critical flag. Queue pressure: four exchange steps evict four movement
+  records, keep their order, and a fifth critical record is dropped rather than evicting a step.
+  Core normal + sanitizer 31/31, native host normal + ASan 2101, hunter runtime 24.
+- **IPAs:** `multiplayer/local/exchange_r1/` (same dylib in both). Physical acceptance pending.
+  Assumption for the physical test: the game sends offer 6 as directed 0x6404, like every reply.
+  A broadcast 6 would still be rejected and would show up as `unsupported_schema`/`malformed`
+  in the diagnostics. Guild Cards remain for Stage 4D.3E.2.
+
+### Stage 4D.3E.1 physical failure and correction r2 (runtime `4D.3E1-exchange-2`)
+
+**Failure (exchange_r1).** Observation: the iPad tries to give a Potion to the PSP hunter; the
+give list shows the other hunter greyed out and refuses it. Only log after the r1 build: PPSSPP
+`local/peer_rejoin_r1/ppsspp-mhnet-peer-rejoin-20261205-185021.txt` (18:50:21–18:53:07 local, one
+native peer, no quest). The PSP received the iPad's 0x6101 about twice a second until 52:00.689 and
+none for the remaining 67 s, while the iPad's 0x6402 position (74 B) and keepalive (24 B) traffic
+continued. No exchange datagram either way. The native log `mhnet-native-20261205T235038Z-38732.log`
+was not found on the Mac (newest native log in Downloads: 22:47Z).
+
+**Give-list predicate (C, identical in both builds).** List draw PSP `08829B58` → `0882A8B8`,
+native `1003A66xx` → `10036FE24`; confirm PSP `0881CB2C`, native `10036F6D4`. They read only the
+other hunter's participant-record lobby status (PSP minidata 0x9F = record+0xBF, native 0xB9 =
+record+0xE1): 5 → name drawn with attribute 10 (grey) and confirm refused (sound 0x15); 0 → empty
+slot; anything else selectable. Native confirm also refuses when its own status is 5. No item,
+transaction-block or offer field is read. The status is written only to the local record (PSP
+`0889CF34`, native `100229268`); value 5 comes only from the departure commit (PSP `0889ACC0`,
+native `10022CF94`). A peer record changes only by copying that peer's 0x6101 (PSP `0889C2F0`,
+unconditional) or at first insertion by 0x6201 (`0889C914`, adds only if absent, never updates).
+MHNet copies the status byte unchanged. **No status 5 could exist in the logged run, so the grey
+entry is not explained by the available evidence (U).** The predicate is left untouched.
+
+**Offers are published in minidata, not by an X type (C).** After a hunter is chosen, the giver
+writes partner identity, item and quantity into its own participant record and resends 0x6101
+(PSP `0889D3FC` + `0889D6EC`; native `10022DBB8` + `1002292F4`); Felyne offers write the 16-byte
+token and partner (`0889D504` / `10022DC54`). The recipient detects an offer addressed to itself by
+scanning records (PSP `0889D7E8` item / `0889D848` Felyne; native `10022DCE4` / `10022DD34`, polled
+from PlayerManager `1002A6828`), prompts (native `1003854FC`, carry-capacity check) and then sends
+X 7. The clear (`0889D608` / `10022D8E8`) zeroes partner, item and quantity but **keeps the token**.
+
+| Minidata field | PSP | Native |
+|---|---|---|
+| Felyne token (16) | 0x7C–0x8B | 0x82–0x91 |
+| Partner identity | 0x8D–0x92 (MAC6) | 0x93–0xA2 (alias16) |
+| Item u16 / quantity u16 | 0x94 / 0x96 | 0xA4 / 0xA6 |
+| Still unknown (must stay zero) | none | 0x7C–0x81, 0x92 |
+
+**Root cause.** `convert_minidata` required zero across PSP 0x7C–0x9D / native 0x7C–0xB7 apart
+from seat and room fields, so the giver's offer turned every 0x6101 into `malformed_record` for as
+long as the offer stood (after any Felyne offer, for the rest of the session). The recipient never
+saw the offer and its view of the giver froze, matching the log at 52:00.689.
+
+**Correction r2 (`lobby_codec.cpp` `convert_minidata` only).** Token copied byte for byte in both
+directions, also with no partner (original retention). Partner converted through the existing
+registry with the room-owner routine (`map_header_identity`, MAC6 ↔ alias16). All-zero partner:
+item and quantity copied as-is (the recipient tests partner == self first). Broadcast partner:
+`malformed_record`. Partner not a current member (departed or unknown, `missing_membership`):
+partner, item and quantity emitted as zero, token kept, status/presence translated, so an offer is
+never redirected and the announcement still flows. Other registry errors propagate. Unknown native
+bytes 0x7C–0x81 and 0x92 are still rejected; X 6/7/8/17/18 handling is unchanged.
+
+**Tests** (`hall_codec_tests` `exchange_offer_minidata`): repeated 0x6101 through a whole item
+then Felyne exchange (idle, standing offer, clear, token offer, token retained, offer to the local
+hunter), statuses 2 and 3 with and without a room owner, both directions, datagram sizes 186/222,
+native outbound eligibility, matching 0x6201 participants; unknown partner emptied, broadcast
+partner rejected, unknown native bytes rejected beside a valid offer; partner removed from the
+registry mid-offer over repeated announcements while an offer to a surviving hunter still maps.
+Existing gap tests moved to the still-unknown native bytes. Core normal + sanitizer 31/31, native
+host normal + ASan 2101, hunter runtime 24.
+
+**IPAs** (`multiplayer/local/exchange_r2/`, only the dylib changed): iPad
+`MHFU_mhnet_ipad_exchange_r2.ipa` `f534a1b851d7d349fef1d6686427b2c3e25ab35783ab71bec38c425e360b1186`,
+iPhone 12/13/14 `MHFU_mhnet_iphone12_13_14_exchange_r2.ipa`
+`93520f8ae1749728ffa8ab913910187c5615ed5be42a3633b03a39f6132c1945`, dylib
+`c37b4993266012bae85fb07ea3ddafbf800f68bbb2233677cb93996ed8fb3f4b`. Physical acceptance pending;
+the grey-entry question stays open.
+
+### Stage 4D.3E.1 physical results (runtime `4D.3E1-exchange-2`)
+
+| Case | Result |
+|---|---|
+| Gathering Hall item exchange, iPad → PSP | PASS |
+| Gathering Hall item exchange, PSP → iPad | PASS |
+| Native-to-native item exchange | PASS |
+| In-quest item exchange | PASS with the existing implementation |
+| Felyne Comrade exchange | Implemented; offline tests PASS; physical verification deferred (test hunters have not unlocked combat Felynes) |
+| Guild Card exchange | Not implemented (Stage 4D.3E.2) |
+| Three-hunter quest | Communication error observed; exact failure point unverified |
+
+- **Correction:** the earlier read-only conclusion that the original game has no in-quest item
+  exchange (QuestNet family 7 subtypes 3–8 treated as unrelated, LobbyNet producers refusing in
+  gameplay status) is wrong. In-quest exchange works physically through paths MHNet already
+  forwards; its exact protocol remains unidentified (U).
+- The greyed-out give-list entry seen with exchange_r1 was not reproduced as a blocker with r2; its
+  cause remains unexplained (status-5 predicate unchanged).

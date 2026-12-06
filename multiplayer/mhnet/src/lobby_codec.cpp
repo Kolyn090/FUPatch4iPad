@@ -3,6 +3,7 @@
 #include "mhnet/identity.hpp"
 
 #include <algorithm>
+#include <array>
 #include <new>
 #include <utility>
 
@@ -84,6 +85,15 @@ constexpr std::size_t kNativeFlag = 0xB8, kNativeStatus = 0xB9;
 constexpr std::uint8_t kMaxLobbyStatus = 5;
 constexpr std::uint16_t kHallFull = 0x8072;
 constexpr std::size_t kHallPayload = 16;          // Types 10/15 nested payload slot.
+// Stage 4D.3E.1 exchange payloads (ORIGINAL_MULTIPLAYER_LOGIC section 29), identical on both
+// platforms: item offer/accept {u16 item, u16 qty}, item result {+ u32 status}, Felyne token
+// (16, the same size as kHallPayload) and Felyne result {0x70 record, 0x12 name, u32 status}.
+constexpr std::size_t kItemPayload = 4, kItemResultPayload = 8, kFelyneResultPayload = 0x88;
+// Directed 0x6404 exchange variants: exact type/size pairs only; payload copied byte for byte.
+constexpr bool exchange_variant(std::uint32_t type, std::size_t payload) noexcept {
+    return ((type == 6 || type == 7) && payload == kItemPayload) || (type == 8 && payload == kItemResultPayload) ||
+           (type == 17 && payload == kHallPayload) || (type == 18 && payload == kFelyneResultPayload);
+}
 // Nested message bodies: D(2+18) + X(2 + header + payload).
 constexpr std::size_t message_body(bool psp, std::size_t payload) noexcept {
     return 2 + kDescriptorBytes + 2 + (psp ? 12U : 20U) + payload;
@@ -178,6 +188,9 @@ LobbyResult inspect_hall_header(const LobbyContext& context, LobbyInput input, s
         // Type 14 request: one residue byte on either carrier; types 10/15: 16-byte slot.
         if (body == message_body(psp, kHallPayload)) payload = kHallPayload;
         else if (body == message_body(psp, 1)) payload = 1;
+        else if (hall->key == 0x6404 && body == message_body(psp, kItemPayload)) payload = kItemPayload;
+        else if (hall->key == 0x6404 && body == message_body(psp, kItemResultPayload)) payload = kItemResultPayload;
+        else if (hall->key == 0x6404 && body == message_body(psp, kFelyneResultPayload)) payload = kFelyneResultPayload;
         else return error(Status::malformed_record, 4);
     } else if (body != hall_body(*hall, psp, 0)) {
         return error(Status::malformed_record, 4);
@@ -389,6 +402,18 @@ bool finite_f32(const std::uint8_t* bytes) noexcept {
     return (bits & 0x7f800000U) != 0x7f800000U;
 }
 
+// Exchange-offer fields (ORIGINAL_MULTIPLAYER_LOGIC section 29, Stage 4D.3E.1-r2): the giver publishes
+// its offer in its own minidata and resends 0x6101. PSP setters 0889D3FC/0889D504, clear 0889D608;
+// native 10022DBB8/10022DC54, clear 10022D8E8 (the clears keep the Felyne token, so it may persist).
+struct OfferLayout { std::size_t token, partner, partner_width, item, qty; };
+constexpr OfferLayout kPspOffer{0x7C, 0x8D, 6, 0x94, 0x96};
+constexpr OfferLayout kNativeOffer{0x82, 0x93, 16, 0xA4, 0xA6};
+constexpr std::size_t kOfferToken = 16;
+constexpr bool offer_byte(const OfferLayout& o, std::size_t i) noexcept {
+    return (i >= o.token && i < o.token + kOfferToken) || (i >= o.partner && i < o.partner + o.partner_width) ||
+           (i >= o.item && i < o.item + 2) || (i >= o.qty && i < o.qty + 2);
+}
+
 // Shared 0x6101/participant minidata conversion; source points at the BE16 length.
 Status convert_minidata(const PeerRegistry& registry, const LobbyContext& context,
                         const std::uint8_t* source, std::uint8_t* target) noexcept {
@@ -403,8 +428,12 @@ Status convert_minidata(const PeerRegistry& registry, const LobbyContext& contex
     // PSP setters 0889D008/0889D318; native 10022D254/10022D0CC.
     const std::size_t room_byte = psp ? 0x93 : 0xA3, room_id = psp ? 0x98 : 0xA8;
     const std::size_t room_width = psp ? 6 : 16;
+    const OfferLayout& from = psp ? kPspOffer : kNativeOffer;
+    const OfferLayout& to = psp ? kNativeOffer : kPspOffer;
+    // Remaining unknown bytes (native 0x7C..0x81 and 0x92; none left on PSP) must stay zero.
     for (std::size_t i = kMinidataCallerEnd; i < flag; ++i) {
-        if ((psp && i == kPspSeat) || i == room_byte || (i >= room_id && i < room_id + room_width)) continue;
+        if ((psp && i == kPspSeat) || i == room_byte || (i >= room_id && i < room_id + room_width) ||
+            offer_byte(from, i)) continue;
         if (in[i] != 0) return Status::malformed_record;
     }
     if (in[status] > kMaxLobbyStatus) return Status::malformed_record;
@@ -418,6 +447,29 @@ Status convert_minidata(const PeerRegistry& registry, const LobbyContext& contex
         if (is_broadcast_destination(context, in + room_id)) return Status::malformed_record;
         const auto mapped = map_header_identity(registry, context, in + room_id, out + (psp ? 0xA8 : 0x98));
         if (mapped != Status::ok) return mapped;
+    }
+    // Felyne token: identical 16 comrade bytes on both builds; copied even with no partner
+    // (the original clear keeps it).
+    std::copy_n(in + from.token, kOfferToken, out + to.token);
+    // Partner identity through the registry, never a broadcast. A partner that is no longer a
+    // current member (departed or unknown) yields an empty offer, never another hunter, so the
+    // announcement's status and presence still flow.
+    const auto* partner = in + from.partner;
+    if (std::any_of(partner, partner + from.partner_width, [](std::uint8_t b) { return b != 0; })) {
+        if (is_broadcast_destination(context, partner)) return Status::malformed_record;
+        std::array<std::uint8_t, 16> mapped{};
+        const auto st = map_header_identity(registry, context, partner, mapped.data());
+        if (st == Status::ok) {
+            std::copy_n(mapped.data(), to.partner_width, out + to.partner);
+            std::copy_n(in + from.item, 2, out + to.item);
+            std::copy_n(in + from.qty, 2, out + to.qty);
+        } else if (st != Status::missing_membership) {
+            return st;
+        }
+    } else {
+        // No partner: copied as-is; the recipient tests partner == self first, so it cannot match.
+        std::copy_n(in + from.item, 2, out + to.item);
+        std::copy_n(in + from.qty, 2, out + to.qty);
     }
     out[psp ? kNativeFlag : kPspFlag] = in[flag];
     out[psp ? kNativeStatus : kPspStatus] = in[status];
@@ -594,7 +646,8 @@ LobbyResult convert_hall_record(const PeerRegistry& registry, const LobbyContext
     const bool allowed = hall.key == 0x6402 ? (((type == 9 || type == 10) && info.hall_payload == kHallPayload) ||
                                                (type == 14 && info.hall_payload == 1))
                                             : ((type == 15 && info.hall_payload == kHallPayload) ||
-                                               (type == 14 && info.hall_payload == 1));
+                                               (type == 14 && info.hall_payload == 1) ||
+                                               exchange_variant(type, info.hall_payload));
     if (!allowed) return error(Status::unsupported_schema, read_at + 2);
     // Nested destination must repeat the outer destination exactly in the source form.
     if (!std::equal(x + 4, x + 4 + (psp ? 6 : 16), input.data + 10)) return error(Status::malformed_record, read_at + 6);
@@ -620,6 +673,10 @@ LobbyResult convert_hall_record(const PeerRegistry& registry, const LobbyContext
     } else if (type == 15) {
         // Adds area byte 0xA and flag 0xD; 0xE..0xF unwritten: zero-filled.
         std::copy_n(payload, 0xE, target_payload);
+    } else if (hall.key == 0x6404 && exchange_variant(type, info.hall_payload)) {
+        // Item 6/7/8 and Felyne 17/18: same bytes on both platforms (item tables byte-identical,
+        // Felyne record stride, sanitization and receiver copy identical); no field is rewritten.
+        std::copy_n(payload, info.hall_payload, target_payload);
     }
     // Type 14: single unwritten residue byte, zero-filled (result is zero initialized).
     out = std::move(result);

@@ -265,9 +265,10 @@ void minidata_rules() {
     CHECK(back == md_record(true, canonical(lossy)) && back != md_record(true, lossy));
     CHECK(std::equal(back.begin() + 22 + 0x71, back.begin() + 22 + 0x79, m.game.begin() + 0x71)); // Save ID kept.
     // Unknown nonzero gap bytes are rejected, not copied or dropped.
-    auto gap = md_record(true, m); gap[22 + 0x80] = 1; fails(f, f.context(P2N), gap, Status::malformed_record);
-    gap = md_record(false, m); gap[32 + 0x8C] = 1; fails(f, f.context(N2P), gap, Status::malformed_record);
-    gap = md_record(false, m); gap[32 + 0xA7] = 1; fails(f, f.context(N2P), gap, Status::malformed_record);
+    // PSP 0x7C..0x9D is fully assigned (offer, seat, room); native 0x7C..0x81 and 0x92 stay unknown.
+    for (const std::size_t at : {0x7CU, 0x81U, 0x92U}) {
+        auto gap = md_record(false, m); gap[32 + at] = 1; fails(f, f.context(N2P), gap, Status::malformed_record);
+    }
     // Embedded participant minidata uses the same routine.
     ok(f, P2N, participant(true, 0x6201, 0, lossy), participant(false, 0x6201, 0, canonical(lossy)));
 }
@@ -295,8 +296,7 @@ void quest_minidata_transitions() {
             const auto unknown = identity(form, 9);
             std::copy(unknown.begin(), unknown.end(), bad.begin() + offset);
             fails(f, f.context(direction), bad, Status::missing_membership);
-            bad = input; bad[(form ? 22U : 32U) + (form ? 0x97U : 0xA7U)] = 1;
-            fails(f, f.context(direction), bad, Status::malformed_record);
+            if (!form) { bad = input; bad[32U + 0x92U] = 1; fails(f, f.context(direction), bad, Status::malformed_record); }
         }
     }
 }
@@ -512,7 +512,8 @@ void quest_workflow() {
         bad = ad; bad[8] = 0x80; fails(f, f.context(d), bad, Status::malformed_record);
         bad = quest_join(form); put16(bad, sh + 2, 18); fails(f, f.context(d), bad, Status::malformed_record);
         bad = quest_join(form); put16(bad, sh + 4, 17); fails(f, f.context(d), bad, Status::malformed_record);
-        bad = quest_join(form); bad[sh + 4 + 20 + 2 + 0x7c] = 1; fails(f, f.context(d), bad, Status::malformed_record);
+        // Native 0x7C stays unknown; PSP 0x7C is now the Felyne offer token (section 29).
+        if (!form) { bad = quest_join(form); bad[sh + 4 + 20 + 2 + 0x7c] = 1; fails(f, f.context(d), bad, Status::malformed_record); }
         bad = quest_roster(form); bad[8] = 0x80; fails(f, f.context(d), bad, Status::malformed_record);
         bad = quest_roster(form, {2, 2}); fails(f, f.context(d), bad, Status::malformed_record);
         bad = quest_roster(form, {3, 1}); fails(f, f.context(d), bad, Status::malformed_record);
@@ -660,7 +661,154 @@ void departure_workflow() {
     rejected(rec(false, 0x6705, 1, 5, 1, {}));
     rejected(roster(false, 2, {2, 3, 1}));
 }
+// Stage 4D.3E.1: directed item (6/7/8) and Felyne (17/18) exchange. Payloads are synthetic.
+LobbyBytes item(std::uint16_t id, std::uint16_t qty, bool result = false, std::uint32_t status = 0) {
+    LobbyBytes out{static_cast<std::uint8_t>(id), static_cast<std::uint8_t>(id >> 8U),
+                   static_cast<std::uint8_t>(qty), static_cast<std::uint8_t>(qty >> 8U)};
+    if (result) append(out, {static_cast<std::uint8_t>(status), static_cast<std::uint8_t>(status >> 8U), 0, 0});
+    return out;
+}
+LobbyBytes felyne_result(std::uint32_t status) {
+    LobbyBytes out(0x88);
+    for (std::size_t i = 0; i < 0x84; ++i) out[i] = static_cast<std::uint8_t>(0x11 + i * 13U);   // Every byte distinct-ish.
+    out[0] = 0; out[0x20] = 0x55;                                                               // Sender sanitization.
+    out[0x84] = static_cast<std::uint8_t>(status);
+    return out;
+}
+// Stage 4D.3E.1-r2: exchange offers published in the giver's own minidata (section 29).
+// PSP token 0x7C, partner MAC 0x8D, item 0x94, qty 0x96; native token 0x82, partner alias 0x93,
+// item 0xA4, qty 0xA6. partner 0 = none, 0xff = broadcast form, otherwise registry peer id.
+struct Offer { bool token{}; std::uint8_t partner{}; std::uint16_t item{}, qty{}; };
+LobbyBytes offer_record(bool psp_form, const Minidata& m, const Offer& o, std::uint16_t txn = 0x1234) {
+    Header h; h.key = 0x6101; h.repeat = 5; h.txn = txn;
+    auto md = minidata(psp_form, m);
+    const std::size_t token = psp_form ? 0x7C : 0x82, partner = psp_form ? 0x8D : 0x93;
+    const std::size_t item = psp_form ? 0x94 : 0xA4, qty = psp_form ? 0x96 : 0xA6;
+    if (o.token) for (std::size_t i = 0; i < 16; ++i) md[2 + token + i] = static_cast<std::uint8_t>(0xc0 + i);
+    if (o.partner) {
+        const auto id = identity(psp_form, o.partner == 0xff ? 0 : o.partner);
+        std::copy(id.begin(), id.end(), md.begin() + 2 + static_cast<long>(partner));
+    }
+    md[2 + item] = static_cast<std::uint8_t>(o.item); md[3 + item] = static_cast<std::uint8_t>(o.item >> 8U);
+    md[2 + qty] = static_cast<std::uint8_t>(o.qty); md[3 + qty] = static_cast<std::uint8_t>(o.qty >> 8U);
+    return record(psp_form, h, md);
+}
+void exchange_offer_minidata() {
+    Fixture f; CHECK(f.registry->connect(f.generation, peer(4)) == Status::ok);   // Local 1, members 2..4.
+    auto m = sample_minidata();
+    for (const auto d : {P2N, N2P}) {
+        const bool p = psp(d);
+        // Repeated announcements through a whole item then Felyne exchange, as the original resends
+        // 0x6101 while an offer stands; every one keeps translating with status and room intact.
+        const Offer phases[] = {{}, {false, 3, 0x0001, 1}, {false, 3, 0x0001, 1}, {false, 3, 0x0001, 1}, {},
+                                {true, 4, 0, 0}, {true, 4, 0, 0}, {true, 0, 0, 0}, {true, 0, 0, 0},
+                                {false, 1, 0x04ec, 99}, {true, 1, 0, 0}};
+        std::uint16_t txn = 0x1000;
+        for (const auto& o : phases) {
+            for (const std::uint8_t status : {std::uint8_t{2}, std::uint8_t{3}}) {
+                m.status = status; m.room_owner = status == 3 ? 2 : 0; m.room_byte = status == 3 ? 4 : 0;
+                const auto in = offer_record(p, m, o, ++txn);
+                ok(f, d, in, offer_record(!p, m, o, txn));
+                CHECK(datagram(in).size() == (p ? 186U : 222U));
+                if (!p) CHECK(native::outbound_lobby_eligible(datagram(in).data(), datagram(in).size()));
+                ok(f, d, participant(p, 0x6201, 0, m), participant(!p, 0x6201, 0, m));
+            }
+        }
+        m.status = 2; m.room_owner = 0; m.room_byte = 0;
+        // Unknown partner: the offer is emptied (token kept), never redirected; status still flows.
+        ok(f, d, offer_record(p, m, {true, 9, 0x0001, 1}), offer_record(!p, m, {true, 0, 0, 0}));
+        ok(f, d, offer_record(p, m, {false, 9, 0x0001, 1}), offer_record(!p, m, {}));
+        // A broadcast partner is malformed, as for the room owner.
+        fails(f, f.context(d), offer_record(p, m, {false, 0xff, 1, 1}), Status::malformed_record);
+        // Remaining unknown native bytes stay rejected even beside a valid offer.
+        if (!p) for (const std::size_t at : {0x7CU, 0x81U, 0x92U}) {
+            auto bad = offer_record(false, m, {true, 3, 1, 1}); bad[32 + at] = 1;
+            fails(f, f.context(d), bad, Status::malformed_record);
+        }
+    }
+    // Departed partner: removed from the registry mid-offer; the giver keeps announcing.
+    CHECK(f.registry->remove(f.generation, peer(3).mac) == Status::ok);
+    for (const auto d : {P2N, N2P}) {
+        const bool p = psp(d);
+        for (std::uint16_t txn = 1; txn <= 3; ++txn)
+            ok(f, d, offer_record(p, m, {true, 3, 0x0001, 1}, txn), offer_record(!p, m, {true, 0, 0, 0}, txn));
+        ok(f, d, offer_record(p, m, {false, 4, 0x0001, 1}), offer_record(!p, m, {false, 4, 0x0001, 1})); // Survivor.
+    }
+}
+void exchange_messages() {
+    Fixture f; CHECK(f.registry->connect(f.generation, peer(4)) == Status::ok);   // Four hunters.
+    LobbyBytes token(16); for (std::size_t i = 0; i < 16; ++i) token[i] = static_cast<std::uint8_t>(0xc0 + i);
+    const std::pair<std::uint32_t, LobbyBytes> variants[] = {
+        {6, item(0x04ec, 99)}, {7, item(0x04ec, 99)}, {8, item(0x04ec, 99, true, 0)}, {8, item(1, 1, true, 1)},
+        {6, item(0x0001, 1)}, {17, token}, {18, felyne_result(0)}, {18, felyne_result(1)}};
+    for (const auto d : {P2N, N2P}) {
+        const bool p = psp(d);
+        for (const auto& v : variants) {
+            for (const std::uint8_t dest : {3, 4}) {
+                const auto in = x_record(p, 0x6404, v.first, dest, v.second, 0x77);
+                ok(f, d, in, x_record(!p, 0x6404, v.first, dest, v.second));   // Byte-exact payload, mapped identity.
+            }
+            fails(f, f.context(d, false), x_record(p, 0x6404, v.first, 3, v.second), Status::unsupported_schema);
+            fails(f, f.context(d), x_record(p, 0x6404, v.first, 0, v.second), Status::malformed_record);   // Never broadcast.
+            fails(f, f.context(d), x_record(p, 0x6404, v.first, 5, v.second), Status::missing_membership); // Unknown recipient.
+            auto mismatch = x_record(p, 0x6404, v.first, 3, v.second);           // X destination must repeat outer.
+            const auto other = identity(p, 4); std::copy(other.begin(), other.end(), mismatch.begin() + (p ? 20 : 30) + 20 + 2 + 4);
+            fails(f, f.context(d), mismatch, Status::malformed_record);
+        }
+        CHECK(datagram(x_record(p, 0x6404, 6, 3, item(1, 1))).size() == (p ? 62U : 80U));
+        CHECK(datagram(x_record(p, 0x6404, 18, 3, felyne_result(0))).size() == (p ? 194U : 212U));
+        // Broadcast carrier and every other type/size pairing stay rejected.
+        fails(f, f.context(d), x_record(p, 0x6402, 6, 0, item(1, 1)), Status::malformed_record);
+        fails(f, f.context(d), x_record(p, 0x6402, 17, 0, token), Status::unsupported_schema);
+        fails(f, f.context(d), x_record(p, 0x6404, 6, 3, item(1, 1, true)), Status::unsupported_schema);
+        fails(f, f.context(d), x_record(p, 0x6404, 8, 3, item(1, 1)), Status::unsupported_schema);
+        fails(f, f.context(d), x_record(p, 0x6404, 17, 3, item(1, 1)), Status::unsupported_schema);
+        fails(f, f.context(d), x_record(p, 0x6404, 18, 3, token), Status::unsupported_schema);
+        fails(f, f.context(d), x_record(p, 0x6404, 7, 3, felyne_result(0)), Status::unsupported_schema);
+        fails(f, f.context(d), x_record(p, 0x6404, 18, 3, LobbyBytes(0x87)), Status::malformed_record);
+        fails(f, f.context(d), x_record(p, 0x6404, 6, 3, LobbyBytes(3)), Status::malformed_record);
+        fails(f, f.context(d), x_record(p, 0x6404, 5, 3, item(1, 1)), Status::unsupported_schema);
+        fails(f, f.context(d), x_record(p, 0x6404, 0x106, 3, item(1, 1)), Status::unsupported_schema);
+        // Stale identity: a departed recipient is no longer addressable.
+    }
+    {
+        Fixture g; CHECK(g.registry->connect(g.generation, peer(4)) == Status::ok);
+        CHECK(g.registry->remove(g.generation, peer(4).mac) == Status::ok);
+        for (const auto d : {P2N, N2P})
+            fails(g, g.context(d), x_record(psp(d), 0x6404, 7, 4, item(1, 1)), Status::missing_membership);
+    }
+    // Native outbound eligibility and inbound eviction protection (exact native variants only).
+    for (const auto& v : variants) {
+        const auto pkt = datagram(x_record(false, 0x6404, v.first, 3, v.second));
+        CHECK(native::outbound_lobby_eligible(pkt.data(), pkt.size()) && native::native_lobby_critical(pkt.data(), pkt.size()));
+    }
+    for (const auto& bad : {x_record(false, 0x6404, 6, 3, item(1, 1, true)), x_record(false, 0x6402, 17, 0, token),
+                            x_record(false, 0x6404, 2, 3, item(1, 1)), x_record(false, 0x6404, 18, 3, LobbyBytes(0x87))}) {
+        const auto pkt = datagram(bad);
+        CHECK(!native::outbound_lobby_eligible(pkt.data(), pkt.size()) && !native::native_lobby_critical(pkt.data(), pkt.size()));
+    }
+    // Queue pressure: movement fills the queue; exchange steps evict movement, never each other,
+    // and keep their original order.
+    native::InboundLobbyQueue q(4); native::PeerTicket t{};
+    const auto move = datagram(x_record(false, 0x6402, 10, 0, payload(Move{})));
+    for (int i = 0; i < 4; ++i)
+        CHECK(q.push(t, 3658, native::native_lobby_critical(move.data(), move.size()), move.data(), move.size()) == native::InboundPush::ok);
+    std::vector<LobbyBytes> steps;
+    for (std::uint32_t type : {6U, 7U, 8U, 17U}) {
+        const auto& body = type == 8 ? item(5, 2, true) : type == 17 ? token : item(5, 2);
+        steps.push_back(datagram(x_record(false, 0x6404, type, 3, body)));
+        CHECK(q.push(t, 3658, native::native_lobby_critical(steps.back().data(), steps.back().size()), steps.back().data(), steps.back().size()) ==
+              native::InboundPush::evicted_oldest_normal);
+    }
+    const auto last = datagram(x_record(false, 0x6404, 18, 3, felyne_result(0)));
+    CHECK(q.push(t, 3658, native::native_lobby_critical(last.data(), last.size()), last.data(), last.size()) == native::InboundPush::dropped_full_critical);
+    native::InboundLobbyEntry e{};
+    for (const auto& step : steps) { CHECK(q.pop(e) && e.size == step.size() && std::equal(step.begin(), step.end(), e.bytes.begin())); }
+    CHECK(!q.pop(e) && q.stats().evicted_normal == 4);
+}
 void suite() {
+    exchange_offer_minidata();
+    exchange_messages();
     target_pose_messages();
     quest_maintenance();
     quest_workflow();

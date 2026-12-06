@@ -111,6 +111,14 @@ int deliver_native_receive(InboundLobbyQueue& queue, Adapter& adapter, void* buf
     return adapter.deliver_receive(queue, buffer, max_length, sender16, port, stats);
 }
 
+// Native-form 0x6404 exchange record header check (h = 30-byte record header; LE32 type at h+52).
+static bool native_exchange_record(const std::uint8_t* h, std::size_t body) noexcept {
+    if (h[0] != 1 || h[1] != 0x10 || h[2] != 0x64 || h[3] != 0x04 || h[53] || h[54] || h[55]) return false;
+    const unsigned type = h[52];
+    return ((type == 6 || type == 7) && body == 46) || (type == 8 && body == 50) ||
+           (type == 17 && body == 58) || (type == 18 && body == 178);
+}
+
 // Transmission policy only. Codec and routing validation still run independently over the whole
 // datagram. Exact family/kind/body sizes prevent broadening eligibility via a supported key.
 bool outbound_lobby_eligible(const std::uint8_t* data, std::size_t size) noexcept {
@@ -136,6 +144,8 @@ bool outbound_lobby_eligible(const std::uint8_t* data, std::size_t size) noexcep
                  (body == 58 && (type == (key == 0x6402 ? 10U : 15U) ||
                                 (key == 0x6402 && type == 9))));
         }
+        // Stage 4D.3E.1: directed item and Felyne exchange (native body = 42 + payload).
+        eligible = eligible || native_exchange_record(h, body);
         eligible = eligible || quest_lobby_record_eligible({h, 30 + body});
         if (!eligible) return false;
         at += 30 + body;
@@ -156,6 +166,8 @@ bool native_lobby_critical(const std::uint8_t* data, std::size_t size) noexcept 
         if (key == 0x6201 || key == 0x6202 || key == 0x6005 || key == 0x6205) return true;
         const unsigned body = (static_cast<unsigned>(data[off + 4]) << 8U) | data[off + 5];
         if (body > size - off - 30) return false;          // Malformed walk: conservative false.
+        // Stage 4D.3E.1: an exchange record is a single-shot transaction step: never evicted.
+        if (body >= 26 && native_exchange_record(data + off, body)) return true;
         off += 30 + body;
     }
     return false;
