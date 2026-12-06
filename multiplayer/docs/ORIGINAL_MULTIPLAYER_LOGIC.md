@@ -3213,3 +3213,79 @@ in normal, ASan and TSan; hunter runtime tests pass in normal and ASan. IPAs are
 - **Felyne Comrade exchange: PASS.** This resolves the deferred physical acceptance in §29.
 - **Hunter health synchronization: PASS.** The health bar no longer flickers (§31). Healing
   behaviour is not separately verified.
+
+## 33. False Felyne offer from self after PRO server loss and hall reentry (corrected in `4D-disconnect-fix-1`)
+
+Observed on `4D.3E2-guildcard-2`. The PRO server shut down while the iPad stayed in the game. When
+the hunter went back into the Gathering Hall, a Felyne "giving" offer appeared from the local
+hunter. No exchange had been started in that session. No native or PPSSPP log from that session
+is available; the newest native log (`4D.3E2-guildcard-1`, 13:48) shows the same loss path but no
+reentry after it.
+
+**Original offer predicate** (CONFIRMED, native `0x10022DD34`; item twin `0x10022DCE4`). For a
+participant record `r` (stride 0x130 from LobbyNet +0x740):
+
+- Felyne offer: `memcmp(r+0xBB, localAlias, 16) == 0` **and** `u16 r+0xCC == 0`; returns `r+0xAA`.
+- Item offer: the same partner test **and** `u16 r+0xCC != 0`.
+- `r+0xAA` token, `r+0xBB` partner and `r+0xCC` item are minidata 0x82, 0x93 and 0xA4 (§29).
+  `localAlias` is the global at `0x1007558CC`. **The token is never tested.**
+- Callers loop over every slot `0..count-1` (+0x1477), the local slot included: hall notifier
+  `0x10022EEC0` (icon 0x1EE and sound, LobbyNet status 2 or 4), row icon `0x100383F90` and menu
+  test `0x100385444`.
+
+**Where the local alias comes from** (CONFIRMED). `requestEnterLobby` (`0x10022A668`) zeroes the
+participant table and calls `0x10000F560`. That function bzeroes the lobby net block from
+`0x1007554F8`, then copies `getMatchPlayers:` entry 0 (via `0x10000EB88` → `0x10035F0C8` →
+`0x1004570DC`) into `0x10074D0C0` and into `localAlias`. This runs on every hall entry, including
+reentry from IN_HALL or IN_QUEST.
+
+**Root cause.** On an established-session loss, `Adapter::session_lost_locked` calls
+`clear_roster_locked`, which memsets the whole roster, so entry 0 becomes 16 zero bytes. The game
+stays IN_HALL (log: `update.result -10000`, `adapter roster=0`, then `hall.state status=2`). The
+next hall entry copies that zero entry into `localAlias`. The local record's partner is zero
+(table bzero, and `0x10022D8E8` clears it) and its item is zero. So the predicate reads
+`partner == localAlias && item == 0` as true on the local slot, and the game shows a Felyne offer
+from self. Retained tokens play no part. The original never reaches this state after
+authentication: entry 0 is the Game Center player ID and no disconnect clears it.
+
+**Same mechanism elsewhere.** While `localAlias` is zero, any record with a zero partner and zero
+item also matches. That includes idle remote records, and partners the codec emits as zero for
+non-members (§29). The menu would offer to accept them, and acceptance reads that record's
+`r+0xAA` token. Self-record lookups in `0x10022DC54` and `0x10022D8E8`, and recipient checks
+against `localAlias`, also run on the zero value. The item notification needs a nonzero item, so
+it does not fire from default state. PSP is not affected, because PPSSPP's local MAC is never
+zero.
+
+**Minimum correction.** On unexpected loss, keep roster entry 0 (the local
+alias, count 1) and clear only the remotes and session state. The game's own reset paths
+(`initMatchMaking`, `matchEnd`, `matchCancel`, `setForceDisconnectFlg`, a new attempt) still run
+`end_attempt_locked`, which clears entry 0. So "zero outside a session" still holds once the game
+leaves the online flow (plan §1.1), and the original predicate, tokens and cleanup are untouched.
+
+**Predicted log signature.** After `terminal=1` or `lost=1` and `-10000`, a `hall.state` line
+shows the local `T=` entry as `-` after reentry.
+
+**Correction (`4D-disconnect-fix-1`, IPAs in `multiplayer/local/disconnect_fix_r1/`).**
+- `Adapter::session_lost_locked` keeps roster entry 0 (local alias) with count 1 after
+  `clear_roster_locked`. Remotes, presence, backend peers, receive state and the owed leave are
+  released as before. `session_active_` stays false, and `matchingFlg`, `matchOnline` and
+  `update()` (-10000 once, then -1) are unchanged. The kept alias does not mean there is a PRO
+  connection.
+- Only an established session that is lost is affected (`closed`, `lost`, or an identity
+  conflict while matched). Failures before a session still leave entry 0 zero.
+- The explicit paths all clear entry 0 through `end_attempt_locked`: `initMatchMaking`,
+  `matchEnd`, `matchCancel`, the cancel wrapper, `setForceDisconnectFlg`, restart, and a new
+  entry. `localPlayerDidChange:` is still dropped in MHNet mode.
+- The Felyne and item predicates, tokens, exchange logic and codec are unchanged.
+- Diagnostic: the `adapter` line now carries `identity_preserved`. After a loss it shows
+  `roster=1`.
+- Tests:
+  - `native_adapter` `disconnect_identity`: loss in the hall and during a quest, an empty-hall
+    session, repeated disconnected hall entry against a model of the original copy and the Felyne
+    predicate, reconnection and discovery, every explicit reset, and pre-session failures.
+  - `native_owner` `server_loss_keeps_local_identity`: a FakePro hangup, then reconnection.
+  - Two existing expectations changed from `count 0` to the kept local alias.
+- Results: 32/32 normal, ASan+UBSan and TSan; native host 2101; hunter runtime 24 (normal, ASan
+  and TSan).
+- Physical acceptance: false SELF Felyne offer PASS on `4D-disconnect-fix-1`.
+

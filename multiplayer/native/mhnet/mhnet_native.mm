@@ -64,7 +64,7 @@ using namespace mhnet::native;
 
 namespace {
 
-constexpr const char* kVersion = "4D.3E2-guildcard-2";
+constexpr const char* kVersion = "4D-disconnect-fix-1";
 constexpr const char* kExpectedBundleId = "local.fupatch.mhfu.mhnet";   // Compared only; never logged.
 
 // Diagnostic channels (rate limiting and call summaries); at most mhnet_probe::kChannels.
@@ -757,8 +757,9 @@ void monitor() noexcept {
     if ((attempt != m.attempt || gen != m.gen || roster != m.roster || matching != m.matching || outstanding != m.outstanding) &&
         mhnet_probe::allow(cMonitorAdapter)) {
         const Field f[] = {{"attempt", attempt}, {"gen", gen}, {"roster", roster}, {"matching", matching},
-                           {"first", a.is_first_match_making()}, {"outstanding", outstanding}};
-        mhnet_probe::post("adapter", f, 6);
+                           {"first", a.is_first_match_making()}, {"outstanding", outstanding},
+                           {"identity_preserved", static_cast<long long>(a.stats().identity_preserved)}};
+        mhnet_probe::post("adapter", f, 7);
         m.attempt = attempt; m.gen = gen; m.roster = roster; m.matching = matching; m.outstanding = outstanding;
     }
     const auto ps=a.stats();

@@ -188,7 +188,8 @@ void roster_integrity() {
     { auto a = mhnet_adapter(cfg, clock); enter(*a, 24000); drain(*a);
       CHECK(a->deliver(result(ResultKind::joined, a->generation(), {kPeerA})) == Status::ok);
       CHECK(a->deliver(result(ResultKind::roster, a->generation(), {kPeerB, kPeerB})) == Status::identity_conflict);
-      CHECK(a->update() == kUpdateForcedDisconnect && a->update() == kUpdateOffline && roster(*a).count == 0);
+      CHECK(a->update() == kUpdateForcedDisconnect && a->update() == kUpdateOffline);
+      auto kept = roster(*a); CHECK(kept.count == 1 && entry(kept, 0) == alias_of(cfg.value.mac) && entry(kept, 1) == kZero16);   // §33.
       CHECK(drain(*a).size() == 1); }
     { auto a = mhnet_adapter(cfg, clock); enter(*a, 24000); drain(*a);
       CHECK(a->deliver(result(ResultKind::roster, a->generation(), {kPeerA})) == Status::invalid_state);
@@ -280,7 +281,7 @@ void terminal_results() {
       CHECK(a->deliver(result(ResultKind::joined, a->generation(), {kPeerA})) == Status::ok);
       CHECK(a->deliver(result(ResultKind::closed, a->generation())) == Status::ok);
       CHECK(a->update() == kUpdateForcedDisconnect && a->update() == kUpdateOffline);
-      CHECK(!a->match_online() && roster(*a).count == 0 && !a->matching_flg() && drain(*a).empty() && a->outstanding() == 0); }
+      CHECK(!a->match_online() && roster(*a).count == 1 && !a->matching_flg() && drain(*a).empty() && a->outstanding() == 0); }   // §33: alias kept.
     // Generation isolation: terminal results for an old generation retire it without touching
     // the current attempt; joined/roster for it are stale; unknown generations are stale.
     { auto a = mhnet_adapter(cfg, clock); enter(*a, 24000); const auto g1 = a->generation(); drain(*a);
@@ -605,10 +606,105 @@ void permanent_disable() {
       a.disable_backend(); a.set_match_proc(kProcStart); CHECK(drain(a).empty() && a.stats().refusals_disabled == 0); }
 }
 
+// §33: unexpected PRO session loss keeps the local alias in roster entry 0 (count 1), so the
+// game's requestEnterLobby (0x10022A668 -> 0x10000F560) never copies a zero local alias into
+// 0x1007558CC. Remotes, session state and transport resources clear normally; the game's own
+// resets still clear entry 0.
+struct GameHall {   // Model of the original copy and Felyne predicate (0x10022DD34); not MHNet code.
+    std::string local_alias = kZero16;
+    struct Record { std::string identity = kZero16, partner = kZero16; std::uint16_t item{}; };
+    std::vector<Record> records;
+    void request_enter_lobby(Adapter& a) {
+        local_alias = entry(roster(a), 0);                      // Entry 0 -> 0x1007558CC.
+        records.assign(1, Record{});                            // Table bzero; own record.
+        records[0].identity = local_alias;
+    }
+    bool felyne_offer_from(std::size_t i) const { return records[i].partner == local_alias && records[i].item == 0; }
+};
+void disconnect_identity() {
+    FakeClock clock; FakeConfig cfg; const std::string local = alias_of(cfg.value.mac);
+    auto matched = [&](Adapter& a, std::initializer_list<MacAddress> peers) {
+        enter(a, 24000); drain(a); CHECK(a.deliver(result(ResultKind::joined, a.generation(), peers)) == Status::ok);
+        CHECK(a.matching_flg() && a.is_first_match_making() == kFlagSuccess);
+    };
+    auto kept_only = [&](Adapter& a) {
+        auto r = roster(a); CHECK(r.count == 1 && entry(r, 0) == local);
+        for (int i = 1; i < 4; ++i) CHECK(entry(r, i) == kZero16);
+        CHECK(!a.matching_flg() && !a.match_online() && a.attempt_state() == AttemptState::idle);
+    };
+    // Unexpected server loss while in the hall (lost, then the owner's confirmed close).
+    { auto a = mhnet_adapter(cfg, clock); matched(*a, {kPeerA, kPeerB});
+      CHECK(a->deliver(result(ResultKind::lost, a->generation())) == Status::ok);
+      kept_only(*a); CHECK(a->stats().identity_preserved == 1);
+      CHECK(a->update() == kUpdateForcedDisconnect && a->update() == kUpdateOffline);
+      auto c = drain(*a); CHECK(c.size() == 1 && c[0].kind == CommandKind::leave);   // Transport released normally.
+      CHECK(a->deliver(result(ResultKind::closed, c[0].generation)) == Status::ok && a->outstanding() == 0);
+      kept_only(*a); CHECK(a->stats().identity_preserved == 1);
+      CHECK(a->deliver(result(ResultKind::roster, c[0].generation, {kPeerA})) == Status::stale_generation);
+      kept_only(*a);
+      a->delete_player(alias_of(kPeerA).c_str(), false); kept_only(*a);           // No remote to delete.
+      a->delete_all_player_person(); kept_only(*a); }
+    // Unexpected loss during a quest (the session is the same; the game stays IN_QUEST).
+    { auto a = mhnet_adapter(cfg, clock); matched(*a, {kPeerA});
+      CHECK(a->deliver(result(ResultKind::closed, a->generation())) == Status::ok);  // Owner already released.
+      kept_only(*a); CHECK(a->update() == kUpdateForcedDisconnect && drain(*a).empty() && a->outstanding() == 0); }
+    // Empty-hall session (§28) lost: identity kept the same way.
+    { auto a = mhnet_adapter(cfg, clock); matched(*a, {});
+      CHECK(a->deliver(result(ResultKind::lost, a->generation())) == Status::ok); kept_only(*a); confirm_leaves(*a); }
+    // Returning to the hall and repeated disconnected hall entry: every copy sees the local alias,
+    // and the own record is never a Felyne offer to itself.
+    { auto a = mhnet_adapter(cfg, clock); matched(*a, {kPeerA});
+      GameHall hall; hall.request_enter_lobby(*a); CHECK(hall.local_alias == local && !hall.felyne_offer_from(0));
+      CHECK(a->deliver(result(ResultKind::lost, a->generation())) == Status::ok); confirm_leaves(*a);
+      CHECK(a->update() == kUpdateForcedDisconnect);
+      for (int i = 0; i < 5; ++i) {
+          hall.request_enter_lobby(*a);
+          CHECK(hall.local_alias == local && hall.records[0].identity == local && !hall.felyne_offer_from(0));
+          CHECK(a->update() == kUpdateOffline && !a->matching_flg() && drain(*a).empty());
+      }
+      CHECK(a->stats().identity_preserved == 1 && a->stats().roster_reads_outside_session >= 5); }
+    // Regression model: without preservation (zero entry 0) the original predicate fires on self.
+    { GameHall hall; hall.records.assign(1, GameHall::Record{}); CHECK(hall.felyne_offer_from(0)); }
+    // Reconnection and discovery of remote hunters after a loss.
+    { auto a = mhnet_adapter(cfg, clock); matched(*a, {kPeerA});
+      CHECK(a->deliver(result(ResultKind::lost, a->generation())) == Status::ok); confirm_leaves(*a);
+      CHECK(a->update() == kUpdateForcedDisconnect);
+      a->match_end(); CHECK(roster(*a).count == 0 && entry(roster(*a), 0) == kZero16);   // Game's own reset.
+      enter(*a, 24000); const auto gen = a->generation();
+      auto c = drain(*a); CHECK(c.size() == 1 && c[0].kind == CommandKind::join && c[0].generation == gen);
+      CHECK(roster(*a).count == 0 && a->update() == kUpdateOk);                     // Pending: no identity yet.
+      CHECK(a->deliver(result(ResultKind::joined, gen, {kPeerB})) == Status::ok);
+      CHECK(a->deliver(result(ResultKind::roster, gen, {kPeerB, kPeerC})) == Status::ok);
+      auto r = roster(*a); CHECK(r.count == 3 && entry(r, 0) == local && entry(r, 1) == alias_of(kPeerB) && entry(r, 2) == alias_of(kPeerC));
+      CHECK(a->matching_flg() && a->update() == kUpdateOk); }
+    // A new entry without the game's reset also starts from a clean roster.
+    { auto a = mhnet_adapter(cfg, clock); matched(*a, {kPeerA});
+      CHECK(a->deliver(result(ResultKind::closed, a->generation())) == Status::ok);
+      enter(*a, 24000); CHECK(roster(*a).count == 0 && a->update() == kUpdateOk); drain(*a); }
+    // Explicit reset and sign-out paths still clear entry 0, before and after a loss.
+    for (int how = 0; how < 5; ++how) {
+        auto a = mhnet_adapter(cfg, clock); matched(*a, {kPeerA});
+        CHECK(a->deliver(result(ResultKind::lost, a->generation())) == Status::ok); confirm_leaves(*a); kept_only(*a);
+        switch (how) {
+        case 0: a->match_end(); break;
+        case 1: a->init_match_making(); break;
+        case 2: cancel_wrapper(*a, false); break;
+        case 3: cancel_wrapper(*a, true); break;
+        case 4: a->set_match_proc(kProcRestart); break;
+        }
+        auto r = roster(*a); CHECK(r.count == 0); for (int i = 0; i < 4; ++i) CHECK(entry(r, i) == kZero16);
+        CHECK(drain(*a).empty() && a->outstanding() == 0);
+    }
+    // Failures before a session never invent an identity.
+    { auto a = mhnet_adapter(cfg, clock); enter(*a, 24000); drain(*a);
+      CHECK(a->deliver(result(ResultKind::lost, a->generation())) == Status::ok && roster(*a).count == 0);
+      CHECK(a->stats().identity_preserved == 0); confirm_leaves(*a); }
+}
+
 void suite() {
     mode_selection(); single_flight_initialization(); hall_mapping(); solo_join_success(); roster_integrity();
     native_roster_contract(); deadline_boundaries(); terminal_results(); guaranteed_cleanup(); forced_notification_scope();
-    cancellation_everywhere(); reset_flag_semantics(); repeated_cycles(); unsupported_transport(); clock_outside_lock(); deadline_at_extraction(); join_revalidation(); backend_attachment(); permanent_disable(); concurrency();
+    cancellation_everywhere(); reset_flag_semantics(); repeated_cycles(); unsupported_transport(); clock_outside_lock(); deadline_at_extraction(); join_revalidation(); backend_attachment(); permanent_disable(); disconnect_identity(); concurrency();
 }
 }
 int main() { return test::run("native_adapter", suite); }

@@ -354,7 +354,32 @@ void identity_conflict_is_terminal() {
     r.pro.push(connect_wire(moved)); r.idle();
     CHECK(r.pro.live() == 0 && r.owner->stats().closed_sent == 1 && r.owner->stats().graceful_leaves == 0);
     CHECK(r.adapter->update() == kUpdateForcedDisconnect && r.adapter->update() == kUpdateOffline);  // One-shot.
-    CHECK(players(*r.adapter).count == 0);
+    const auto kept = players(*r.adapter);   // §33: local alias kept, remotes cleared.
+    CHECK(kept.count == 1 && person(kept, 0) == alias_of(r.cfg.value.mac) && person(kept, 1) == std::string(16, '\0'));
+    r.exactly_once();
+}
+
+// §33: PRO server hangup while in a hall keeps only the local alias (no connection implied);
+// sockets and remotes are released; a later entry reconnects and discovers remotes normally.
+void server_loss_keeps_local_identity() {
+    Rig r; const std::string local = alias_of(r.cfg.value.mac), zero(16, '\0');
+    r.join_matched({remote(2), remote(3)});
+    r.pro.hangup(); r.idle();
+    CHECK(r.pro.live() == 0 && !r.owner->view().socket_present && !r.owner->view().health.backend_joined);
+    CHECK(r.adapter->update() == kUpdateForcedDisconnect && r.adapter->update() == kUpdateOffline);
+    for (int i = 0; i < 3; ++i) {                                  // Repeated disconnected hall entries.
+        const auto p = players(*r.adapter);
+        CHECK(p.count == 1 && person(p, 0) == local && person(p, 1) == zero && person(p, 2) == zero);
+        CHECK(!r.adapter->matching_flg() && !r.adapter->match_online() && r.adapter->outstanding() == 0);
+        r.owner->step();
+    }
+    CHECK(r.adapter->stats().identity_preserved == 1 && r.pro.opened() == 1);
+    r.adapter->match_end(); CHECK(players(*r.adapter).count == 0 && person(players(*r.adapter), 0) == zero);
+    r.join_matched({remote(4)});                                   // Reconnection and discovery.
+    const auto p = players(*r.adapter);
+    CHECK(p.count == 2 && person(p, 0) == local && person(p, 1) == alias_of(remote(4).mac) && r.adapter->matching_flg());
+    CHECK(r.pro.opened() == 2);
+    cancel_wrapper(*r.adapter); r.idle(); CHECK(players(*r.adapter).count == 0 && r.pro.live() == 0);
     r.exactly_once();
 }
 
@@ -1627,6 +1652,7 @@ void suite() {
     automatic_network_configuration();
     success_with_remote_peer();
     success_without_remote_peer_and_membership();
+    server_loss_keeps_local_identity();
     unauthorized_peer_rejection();
     identity_conflict_is_terminal();
     connection_failures();

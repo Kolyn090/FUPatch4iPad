@@ -175,7 +175,15 @@ void Adapter::session_lost_locked() {
     // Established session lost: -10000 once for this generation, original reset values.
     forced_generation_ = generation_;
     online_ = false; proc_ = 0; group_ = 0; attempt_ = AttemptState::idle;
+    // §33: the game stays IN_HALL/IN_QUEST and every requestEnterLobby copies entry 0 into its
+    // local alias (0x1007558CC). The original never loses that identity on a disconnect, so keep
+    // the local alias (count 1) and clear remotes and session state. session_active_ stays false:
+    // the kept alias implies no PRO connection. The game's explicit resets (end_attempt_locked)
+    // still clear it.
+    const PersonInfo local = roster_.persons[0];
     clear_roster_locked();
+    static const PersonInfo zero{};
+    if (std::memcmp(&local, &zero, sizeof local) != 0) { roster_.persons[0] = local; roster_.count = 1; ++stats_.identity_preserved; }
 }
 
 // ---------------------------------------------------------------- matchmaking

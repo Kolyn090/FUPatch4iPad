@@ -97,6 +97,7 @@ struct AdapterStats {
     std::uint64_t results_accepted{}, results_stale{}, results_rejected{}, config_loads{};
     std::uint64_t attempts{}, refusals{}, deadline_failures{}, udp_dropped{}, tcp_unsupported{};
     std::uint64_t roster_reads{}, roster_reads_outside_session{};
+    std::uint64_t identity_preserved{};   // §33: local alias kept in entry 0 across a session loss.
     std::uint64_t refusals_disabled{};     // Hall entries refused after permanent backend shutdown.
 };
 
