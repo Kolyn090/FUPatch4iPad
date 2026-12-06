@@ -2575,7 +2575,7 @@ code, I = inferred, U = unknown.
   eligibility and the critical flag. Queue pressure: four exchange steps evict four movement
   records, keep their order, and a fifth critical record is dropped rather than evicting a step.
   Core normal + sanitizer 31/31, native host normal + ASan 2101, hunter runtime 24.
-- **IPAs:** `multiplayer/local/exchange_r1/` (same dylib in both). Physical acceptance pending at the time; Felyne Comrade exchange later PASS on `4D.3E2-guildcard-2` (§32, §34 summary). Item exchange is not separately recorded.
+- **IPAs:** `multiplayer/local/exchange_r1/` (same dylib in both). Physical acceptance pending at the time; item exchange was then PASS on `4D.3E1-exchange-2` (see physical results below), and Felyne Comrade exchange PASS on `4D.3E2-guildcard-2` (§32, §34 summary).
   Assumption for the physical test: the game sends offer 6 as directed 0x6404, like every reply.
   A broadcast 6 would still be rejected and would show up as `unsupported_schema`/`malformed`
   in the diagnostics. Guild Cards remain for Stage 4D.3E.2.
@@ -3394,13 +3394,20 @@ and return -10000. With `matchOnline` now kept, MHNet does the same.
   hunter runtime 24 (normal, ASan, TSan).
 - **Physical acceptance (`4D-disconnect-fix-2`): PASS.** False SELF Felyne offer does not appear, and after an unexpected PRO server shutdown the hunter leaves the hall through the original communication-error path. Backgrounding after a loss and reconnection after the exit are covered by tests only and are not separately verified on device.
 
-**Milestone physical acceptance (Stage 4D.3E and the disconnect fixes, consolidated):**
+**Milestone physical acceptance (Stage 4D.3E and the disconnect fixes, consolidated).** "Accepted
+on" is the runtime where each item was physically verified. The latest runtime is
+`4D-disconnect-fix-2`; only the rows accepted on it were retested there. The other rows are
+earlier acceptances that were not retested on the latest runtime.
 
-| Area | Runtime | Result | Scope not verified |
-|---|---|---|---|
-| Guild Card exchange (§30, §32) | `4D.3E2-guildcard-2` | PASS | Only the exercised directions; complete data fidelity; automatic card refresh |
-| Felyne Comrade exchange (§29) | `4D.3E2-guildcard-2` | PASS | — |
-| Hunter health synchronization (§31) | `4D.3E2-guildcard-2` | PASS (flicker resolved) | Healing behaviour |
-| False SELF Felyne offer (§33) | `4D-disconnect-fix-2` | PASS | — |
-| Unexpected server loss and hall exit (§34) | `4D-disconnect-fix-2` | PASS | Loss during a quest; backgrounding after a loss |
-| Event Quest crossplay, matching Apollo-injected PSP DLC | operator report | PASS for shared quest entry | Quest completion and rewards |
+| Area | Accepted on | Result | Retested on `4D-disconnect-fix-2` | Scope not verified |
+|---|---|---|---|---|
+| Hall item exchange, iPad → PSP (§29) | `4D.3E1-exchange-2` | PASS | No | — |
+| Hall item exchange, PSP → iPad (§29) | `4D.3E1-exchange-2` | PASS | No | — |
+| Native-to-native item exchange (§29) | `4D.3E1-exchange-2` | PASS | No | — |
+| In-quest item exchange (§29) | `4D.3E1-exchange-2` | PASS | No | — |
+| Guild Card exchange (§30, §32) | `4D.3E2-guildcard-2` | PASS | No | Unexercised directions; full data fidelity; automatic card refresh |
+| Felyne Comrade exchange (§29) | `4D.3E2-guildcard-2` | PASS | No | — |
+| Hunter health synchronization (§31) | `4D.3E2-guildcard-2` | PASS (flicker resolved) | No | Healing behaviour |
+| Event Quest crossplay, matching Apollo-injected PSP DLC | operator report (before `4D-disconnect-fix-2`) | PASS for shared quest entry | No | Quest completion and rewards |
+| False SELF Felyne offer (§33) | `4D-disconnect-fix-1`, `4D-disconnect-fix-2` | PASS | Yes | — |
+| Unexpected server loss and hall exit (§34) | `4D-disconnect-fix-2` | PASS | Yes | Loss during a quest; backgrounding after a loss |
