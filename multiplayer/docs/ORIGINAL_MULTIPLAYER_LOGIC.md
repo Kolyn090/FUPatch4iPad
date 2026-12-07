@@ -1,5 +1,15 @@
 # Original multiplayer logic and MHNet compatibility
 
+> **Current checkpoint:** Stage4E.2/4E.3 implementation and saved offline verification are
+> preserved. Later four-hunter quest evidence establishes exercised connection/entry only,
+> not every role, exit order or return lifecycle. Stage4E.4 physical acceptance **FAILED**;
+> transport termination handling remains implemented, not a successful membership correction.
+> The original-game harness subsequently reproduces PSP status-vector-driven roster removal
+> offline (57 assertions PASS; deterministic repeats). Its networking/second-native models and
+> unexecuted LobbyNet/loading remain limitations. Phase2 has **not started**. Earlier pending
+> or untested statements below are historical checkpoints; see ARCHITECTURE_REVIEW.md and
+> `native/mhnet/test/original/HARNESS.md` for the current distinction.
+
 > **Current disposition:** Stage4D.1.3 sustained quest membership physically PASSes only for
 > iPad host / PSP member. Reverse roles, cancellation/rejoin and quest departure remain
 > unaccepted by that session. MPA.5 live debugger development/acquisition is **SUSPENDED**;
