@@ -104,11 +104,29 @@ int main() {
     CHECK(concurrent_allowed.load() >= 4);
 
     // Text sanitizing: control characters and quotes replaced, length bounded.
-    post("text", "a\nb\"c\x01" "0123456789012345678901234567890123456789XYZ");
+    // Stage 4E.4: 63 characters are kept (kTextBytes 64); a lifecycle notification name fits whole.
+    post("text", "a\nb\"c\x01" "01234567890123456789012345678901234567890123456789012345XYZ");
+    post("lifecycle", "UIApplicationWillEnterForegroundNotification");
     flush();
     text = read_file(path.c_str());
     CHECK(text.find("\"a?b?c?") != std::string::npos);
-    CHECK(text.find("XYZ") == std::string::npos);
+    CHECK(text.find("012345X\"") != std::string::npos && text.find("XY") == std::string::npos);
+    CHECK(text.find("\"UIApplicationWillEnterForegroundNotification\"") != std::string::npos);
+
+    // Stage 4E.4: every field of a full record is written; an oversized pointer post is counted and
+    // reported instead of being cut silently.
+    {
+        static const char* keys[] = {"k0", "k1", "k2", "k3", "k4", "k5", "k6", "k7", "k8", "k9", "k10", "k11", "k12"};
+        Field wide[13];
+        for (int i = 0; i < 13; ++i) wide[i] = {keys[i], 1000 + i};
+        const auto before = stats().truncated_fields;
+        post("wide.full", wide, kMaxKeys);
+        post("wide.over", wide, 13);
+        flush();
+        text = read_file(path.c_str());
+        CHECK(text.find("wide.full k0=1000 k1=1001 k2=1002 k3=1003 k4=1004 k5=1005 k6=1006 k7=1007 k8=1008 k9=1009 k10=1010 k11=1011") != std::string::npos);
+        CHECK(stats().truncated_fields == before + 1 && text.find("truncated fields=1 lines=0") != std::string::npos);
+    }
 
     // File cap: keep posting until the cap is reached; the file never exceeds it.
     for (int round = 0; round < 50; ++round) {

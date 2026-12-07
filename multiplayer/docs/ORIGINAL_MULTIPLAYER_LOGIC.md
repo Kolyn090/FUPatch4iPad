@@ -3816,3 +3816,245 @@ Every PPSSPP instance must use **port offset 0** (direct P2P). After changing th
 instance still joins the PRO group but exchanges no lobby records: the first Windows instance in
 this run received the Mac's datagrams on 10000, and the Mac received nothing from it (V). The port
 mismatch is the inferred mechanism (I).
+
+## 37. Stage 4E.4 — asymmetric peer loss during a quest
+
+Investigated on runtime `4E.3-hall-entry-1` (both natives, read-only); the approved correction is
+runtime `4E.4-quest-departure-1` (uncommitted, physically untested). Labels: **V** verified from logs or disassembly, **I** inferred, **U**
+unresolved.
+
+### Evidence and clock correlation
+
+- iPad `mhnet-native-20261207T001549Z-39442.log`, iPhone `mhnet-native-20261207T010357Z-34134.log`
+  (operator copies in `~/Downloads`). No PPSSPP log for this run was on the Mac (the newest,
+  `~/Desktop/ppsspp-windows-test.txt`, predates it), so PRO-server timing comes from the natives.
+- Each log uses its own monotonic millisecond clock. Offset iPad − iPhone = 1 608 444 747 ms,
+  anchored on the quest load (`lb_scene=-2` → quest index set: iPad 2113051184.042, iPhone
+  504606436.848). Independent checks: the file-name start times give the same quest start within
+  0.2 s (01:18:09.6Z / 01:18:09.8Z), and the iPhone's app termination (504802878) maps to 116 ms
+  before the iPad's next PRO roster publication (2113247741.300). Accuracy ≈ ±0.2 s.
+
+### Observations (all V)
+
+| Event | iPad | iPhone (iPad clock) |
+|---|---|---|
+| QuestNet roster, 4 participants | 2113048517.696 | 504603799.896 (−0.1 s) |
+| Quest load | 2113051184.042 | anchor |
+| iPhone stops calling `Tcp*` (quest exit; 828 of ~936 calls in its last quest window) | | ≈504693780 (2113138527) |
+| iPad game calls `deletePlayer:` (summary `deletePlayer:=1` in 2113128832–2113139833), `adapter roster=3` | 2113138879.959 | |
+| iPad hunter table drops slot 1 (`9ef34ab2f774`, the iPhone's entry 0), `platform_count=2` | 2113138913.289 | |
+| Hall return (`lb_scene=0`) | 2113154412.443 | 504697286.138 (12.4 s before the iPad) |
+| iPad hall with 3, iPhone hall with 4 (T lists) | from 2113154545 | throughout |
+| iPhone terminates → PRO roster on the iPad (`owner.joins roster` 3→4) | 2113247741.300 | 504802878.282 |
+
+- The iPad's deletion follows the iPhone's quest exit by ≈0.35 s. The iPhone left the quest first.
+- No PRO change reached the iPad between the quest start and the iPhone's termination: `owner.joins
+  roster` (count of roster publications) stays 3 from 2112993186 to 2113247741, the session stays
+  joined (`owner phase=4`), and `owner.closes` is unchanged (V).
+- No in-quest `deletePlayer:` on the iPhone; its roster stays 4 until termination (V).
+
+### Every path that removes a peer (V, code)
+
+- Registry: only a PRO DISCONNECT record (`Session` membership step → `registry_->remove`) or a new
+  membership generation. Neither happened.
+- Owner → adapter roster: only `ResultKind::roster` from a `SessionMembershipChange`, or session
+  loss / end. None in the window.
+- PTP/PDP transport closure, presence ticks, the 4E.3 identification gate and peer incarnations
+  never remove a registry peer.
+- Adapter: `deletePlayer:` erases the entry (`erase_player_locked`, original `0x100455B3C`). The
+  hall presence retention applies only to the LobbyNet watchdog callsite `0x100228EE0` in
+  bidirectional mode. An erased peer that is still in PRO comes back only with the next roster
+  publication (`STAGE4C2_1_NATIVE_ADAPTER.md`, "Roster republication").
+
+**The removal is local: the iPad's own game called `deletePlayer:` (V). The PRO server is not
+involved (V).**
+
+### Why the iPad's game deleted the iPhone
+
+- In a quest the facade `0x100457120` has two callers: QuestNet peer status 6 (`0x100008018`) and
+  the Quest/PlayerManager loop `0x1002C1E54`. The loop shows the departure message for the
+  departure bit (+0x17B) and the failure bit (+0x179), but calls `deletePlayer:` only for the
+  **failure** bit (V, disassembly). A clean quest departure does not delete a player.
+- A failure needs a stream failure seen by the game (status 6 after `TcpSend` returns 1, §16). In
+  the original, `TcpSend` to a player still in the match returns 0, and a remote `TcpClose` sends
+  nothing (§22), so the original never deletes a peer that leaves the quest first (V, §22).
+- MHNet makes `TcpSend` return 1 only for a slot marked **broken** without `remote_closed`
+  (`NativeStreamSlots`). A slot becomes remote-closed only if `PtpTransport` read an orderly EOF
+  before any other error (`invalidate`, first status wins). A reset or write error first
+  (`transport_failure`), or a write timeout, marks it broken (V, code).
+- Therefore the iPad's stream slot for the iPhone was classified as **broken** when the iPhone
+  closed it (I; no other path yields status 6 within 0.35 s of the close).
+
+**Root cause.** When a native leaves a quest before another native, its PTP close reaches the
+remaining native as a stream failure instead of the orderly remote close that the 4D.2F correction
+handles. The remaining native's game treats it as peer loss and calls `deletePlayer:`, MHNet erases
+the peer from the GameKit roster for the rest of the session, and nothing republishes it because
+PRO membership never changed. The departing native is unaffected, so the loss is one-sided.
+
+- I, likely transport mechanism: the iPhone's `PtpSocketIo::close` is a plain `close(fd)`. XNU
+  answers any segment that arrives for a closed descriptor with RST. If the iPad's data was in
+  flight or sent before it read the FIN, the RST follows. XNU then reports `ECONNRESET`, because the
+  socket error is checked before end-of-stream. PPSSPP peers (4D.2F) produced a readable EOF first.
+- U: whether the reset was seen on receive or on send. Stream counters (`stream_broken`,
+  `stream_remote_closed`) and the break reason are not logged, so this cannot be confirmed from the
+  existing logs.
+- Native-only: a PSP departure takes the verified 4D.2F remote-close path, and the iPad deleted
+  neither PSP (one `deletePlayer:` in the window).
+
+### Interactions with earlier corrections
+
+- 4E.3 identification gate: not involved. Generation 2 had already joined, so every 0x6005 passed.
+  Diagnostic defect found: `lobby.tx.policy` posts 10 fields but the probe keeps 8 (`kMaxKeys`), so
+  `identify_answered` and `identify_suppressed` never reach the log. 4E.3 hall entry evidence must
+  come from the hall result itself (four participants on both devices, V).
+- 4D.3C presence retention: hall-only by design. It never covers quest-path deletions.
+- 4D.2F remote close: covers orderly EOF only. This is the gap.
+- §33/§34 session-loss handling: not triggered (no session loss until termination).
+
+### Correction (`4E.4-quest-departure-1`)
+
+**Transport (`PtpTransport`, `PtpBridge`).**
+- Each connection records why it left `connected` (`PtpTermination`, first cause wins) with its
+  errno: `orderly_eof`, `peer_reset_receive` (ECONNRESET on receive), `peer_reset_send` (EPIPE or
+  ECONNRESET on send), `receive_error`, `send_error`, `stream_fault` (MHNet's own malformed-frame or
+  capacity fault), `write_timeout`, `connect_failed`, `local_close`, `peer_removed`,
+  `membership_ended`. Only the first three are the peer's own end (`ptp_peer_terminated`).
+- A peer reset keeps the bytes already received for draining, like an orderly EOF. Path failures
+  drop them as before.
+- After a failed write the bridge no longer reads the closed descriptor in the same pass, so a
+  second, local error cannot discard the bytes the first cause kept.
+- Unchanged: socket ownership and exactly-once close, incarnation and generation checks, peer
+  removal on PRO DISCONNECT (`synchronize`), the EOF drain.
+
+**Owner (`service_streams`).** After the drain, a slot whose connection ended by the peer's own
+action while the peer is still a PRO member is marked remote-closed: the 4D.2F rule, now for any
+peer-side end and not only an orderly EOF. Everything else is marked broken exactly as before.
+That covers path errors, write timeouts, MHNet stream faults, a peer PRO already removed, and a
+connection discarded at membership change.
+
+**Why this cannot hide a genuine failure indefinitely.**
+- Remote close ends when the PRO server removes the peer or the session ends: `mark_peer_lost`
+  restores `TcpSend` = 1 on the next owner pass.
+- It also ends when the game closes or reuses the slot (normal quest exit).
+- A dead device or a lost network ends the PRO TCP connection, so PRO removes the peer.
+- Path failures (timeouts, unreachable host or network) were never peer terminations, so they still
+  fail at once.
+- No timers, packets or game-state transitions are added. Peer lifetime follows match membership,
+  which is the original GameKit contract (§22).
+
+**Diagnostics.**
+- `quest.stream` (change-only): connected, remote_closed, peer_reset_closed, broken, removed,
+  peer_lost, send_failures (`TcpSend` returned 1), discarded, closed, last_reason (`PtpTermination`
+  ordinal, named in the text), last_errno.
+- `quest.stream.end`: one counter per `PtpTermination`.
+- Probe records widened to 12 fields and 64 text bytes. Array posts are size-checked at compile time
+  (`post(name, fields)`), and any runtime overflow is counted and logged as
+  `truncated fields=… lines=…`. Retention unchanged (no caps, rotation or deletion).
+- Audit: every probe post was checked. Only `lobby.tx.policy` (10 fields) was cut. `lobby.send`
+  and `lobby.receive` deliberately split into `.limit` / `.owner` events. Text was cut at 39
+  characters, which shortened lifecycle notification names; it now fits them.
+
+**Tests.**
+- Core `questnet_transport`: the reason for each end, which ends keep or drop buffered bytes,
+  stream faults, local closes.
+- Host `test_questnet_eof_drain`, ten scenarios through the real hooks:
+  - PSP orderly EOF in the four existing shapes;
+  - native peer reset on receive with buffered data;
+  - peer reset on send after data;
+  - path failures on receive and on send;
+  - PRO departure before the reset;
+  - the local native leaving first;
+  - PRO departure ending remote close;
+  - slot reuse in the next quest.
+  Each scenario checks the GameKit roster (kept unless PRO removed the peer), the reason counters,
+  and the `quest.stream` log line.
+- Host `test_lobby_identify_gate`: all ten `lobby.tx.policy` fields reach the log, with no
+  truncation.
+- Probe `log_host_test`: a full 12-field record, a counted oversize post, a 63-character text and
+  a full lifecycle name.
+- Regression: core ctest 32/32 in normal, ASan/UBSan and TSan builds (`pdp_bridge_loopback`
+  skipped as before); `native_host_test` 2312 checks normal/ASan/TSan; `hunter_runtime` 24 checks
+  normal/ASan; probe host tests OK; iOS dylib builds with `-Werror`.
+
+**Physical IPAs** (`multiplayer/local/quest_departure_r1/`, accepted sources with only the dylib
+replaced; hashes in `preparation-report.json`): `MHFU_mhnet_ipad_quest_departure_r1.ipa`,
+`MHFU_mhnet_iphone12_13_14_quest_departure_r1.ipa`.
+
+**Remaining uncertainty.**
+- The TCP-level event in the failing run is inferred, not observed: probably a reset after the
+  iPhone's plain `close()`, per XNU's handling of data that arrives for a closed descriptor. Those
+  logs predate the new counters. The correction covers both possibilities (reset on receive, reset
+  on send) and an orderly EOF, so it does not depend on which one occurred.
+- If a native close ever surfaced as another errno (e.g. ETIMEDOUT), it would still be treated as a
+  failure. The new `quest.stream` reason and errno would show it.
+- Hall resynchronization after return is covered offline only through the kept GameKit roster and
+  the absence of a `TcpSend` failure. The game's own hall behaviour with the retained peer is the
+  same path the PSP-first case already uses (§22, physical PASS), but it is unverified for
+  native-first departures.
+
+**Physical acceptance owed (not verified).**
+- A four-hunter quest where each native leaves first in turn, and where a PSP leaves first.
+- Every remaining hunter keeps the leaver and returns to a hall of four.
+- Expected evidence on the remaining native: `quest.stream remote_closed` rising, with reason
+  `orderly_eof` or `peer_reset_*`; `send_failures` unchanged; no `deletePlayer:` in the quest window.
+
+### Physical acceptance of `4E.4-quest-departure-1`: FAILED (iPad `mhnet-native-20261207T020913Z-39523.log`)
+
+Full analysis: `ARCHITECTURE_REVIEW.md` §4.5. Summary:
+
+- **Log (V, iPad monotonic ms).**
+  - Quest load at 2116197707.
+  - At 2116262237: `quest.stream remote_closed=1 broken=1 peer_reset_closed=0 send_failures=0
+    discarded=0 closed=0 last_reason=orderly_eof`.
+  - At 2116262370: `adapter roster=3`, and `quest.stream.end` shows `orderly_eof=1` with every
+    other reason 0.
+  - At 2116262403: T and P lose `9ef34ab2f774`; `lb_scene` is still −2.
+  - At 2116262470: `closed=1`.
+  - One `deletePlayer:` in the window ending 2116264104, none later. The hall return
+    (2116268470–268636) shows three hunters.
+- **`broken=1` with `remote_closed=1`** is the remote-closed slot state (`mark_remote_closed` sets
+  `broken` and the flag; both counters rise). It is not a failure (V).
+- **The deciding path.** One `deletePlayer:` plus one game `TcpClose` is the QuestNet setter
+  `100007FB4(idx, 6)` (`100008018`, then `100217AD4`) (V).
+  - The Quest loop's `deletePlayer:` (`1002C1E54`) is unreachable in normal flow. Its failure bit
+    is cleared at loop entry (`1002C1D5C`) before it is re-read (`1002C1E30`) (V). That corrects
+    the "two callers in a quest" statement above: only the setter deletes.
+- **Status-6 sites ruled out for this run (V):**
+  - send pump `10000859C`: every nonzero MHNet `TcpSend` return except −1 is counted, and
+    `send_failures=0`;
+  - recv pump `100008A8C`: the iOS facade `10035F2AC`/`1002179A4` never returns a negative;
+  - status checks `100009B7C` and `100009AE0`: the status stub `100217988` always reports state 4
+    and backlog 0x2000;
+  - readiness and settlement: not in state 4;
+  - `100009950`: it would mark every remote 6.
+- **Remaining sites.**
+  - Status-vector apply `1000099F8`/`1000099AC`. It runs for flag-0x10 frames from a peer in
+    status 3/4, and sets any non-6 entry to 6, including a departed peer in status 5. It is the
+    leading explanation (I).
+  - The controller's 60 s status-4 deadline (`100009118`) and 60 s inactivity (`10000911C`,
+    statuses 1–4 only). Possible, but not coupled to the close (I).
+- **PSP side (V, `pd.sh` decompiles).** `088A7F6C`, called first by the reliable send pump
+  `088A812C`, sets status 6 for any peer whose `GetPtpStat` state is not 4. `088A812C` carries the
+  status vector at least every 1–2 s. MHNet forwards the vector unchanged
+  (`gameplay_filter.hpp:3-6`). Propagation needs a third participant that is a PSP. That explains
+  why the §22 two-hunter case passed after 4D.2F.
+- **The quest-exit path (V).**
+  - Exit `100206CD0` → `1002C12C0`: command 4 only if the local status is 3, then one tick, then
+    teardown `1000098D8`, which zeroes every status without the setter and closes the handles.
+  - Command 2 (status 4, 60 s, area transitions `100203948` and `100205268`) suppresses
+    command 4.
+  - In the original iOS game, a peer that leaves first is never deleted.
+- **Reassessment of this section.**
+  - "No other path yields status 6 within 0.35 s of the close" is wrong: the vector path was
+    omitted.
+  - The TCP reset inference is unsupported for this run, which had an orderly EOF and still
+    deleted.
+  - The 4E.4 transport changes and diagnostics are correct but do not fix the defect.
+- **Correction to §16:** config +0x54 is stored at controller +0x134 (60.0), and +0x50 at +0x13C
+  as the integer 15 (`100007F28-100007F40`, V).
+- **Open (U):**
+  - the iPhone and PPSSPP logs of this run;
+  - PPSSPP's PTP status after a remote close;
+  - whether game code relies on the status-6 erasure from `getMatchPlayers:` during a quest.
+
+  No fix is proposed here: incremental fixing is suspended pending the architectural review.

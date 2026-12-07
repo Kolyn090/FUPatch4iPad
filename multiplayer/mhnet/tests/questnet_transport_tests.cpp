@@ -21,7 +21,7 @@ struct FakeTcp final : PtpSocketSyscalls {
     std::map<int, TransportEndpoint> bound, connected_to;
     std::map<int, Bytes> sent;
     std::map<int, std::deque<Bytes>> inbox;            // Empty Bytes in the queue = orderly EOF.
-    std::map<int, int> fail_receive;
+    std::map<int, int> fail_receive, fail_send;
     std::deque<int> connect_results;                    // 0 pending, 1 done, -1 refused
     std::deque<std::pair<int, TransportEndpoint>> pending_accepts;
     std::size_t max_send{1 << 20}; bool send_blocked{};
@@ -43,12 +43,13 @@ struct FakeTcp final : PtpSocketSyscalls {
     }
     PtpSocketCall send(int fd, const std::uint8_t* d, std::size_t n) noexcept override {
         if (send_blocked) return {-1, EAGAIN};
+        if (fail_send.count(fd)) return {-1, fail_send[fd]};
         const auto k = std::min(n, max_send); sent[fd].insert(sent[fd].end(), d, d + k);
         return {static_cast<std::int64_t>(k), 0};
     }
     PtpSocketCall receive(int fd, std::uint8_t* d, std::size_t cap) noexcept override {
-        if (fail_receive.count(fd)) return {-1, fail_receive[fd]};
         auto& q = inbox[fd];
+        if (q.empty() && fail_receive.count(fd)) return {-1, fail_receive[fd]};   // Error after queued bytes.
         if (q.empty()) return {-1, EAGAIN};
         auto& front = q.front();
         if (front.empty()) { q.pop_front(); return {0, 0}; }
@@ -183,6 +184,7 @@ void eof_and_failure_cleanup() {
     w.tcp.inbox[100] = {f, Bytes{}};                                         // Data, then orderly EOF.
     CHECK(w.bridge->pump() == Status::ok);
     CHECK(w.view(h).phase == PtpPhase::draining_eof && w.view(h).orderly_eof);              // Orderly remote close.
+    CHECK(w.view(h).termination == PtpTermination::orderly_eof && ptp_peer_terminated(w.view(h).termination));
     Bytes out; CHECK(w.s->ptp_receive_gameplay(h, 4096, out) == Status::ok && out == f);   // Queued data first.
     CHECK(w.s->ptp_receive_gameplay(h, 4096, out) == Status::disconnected);
     CHECK(w.tcp.is_closed(100));
@@ -190,11 +192,13 @@ void eof_and_failure_cleanup() {
     TransportHandle h2; CHECK(w.s->ptp_open(0, kRemote.mac, 1, h2) == Status::ok && w.s->ptp_connect(h2, op) == Status::pending);
     w.tcp.connect_results = {-1}; CHECK(w.bridge->pump() == Status::ok);
     CHECK(w.view(h2).phase != PtpPhase::connected && w.tcp.is_closed(101));
+    CHECK(w.view(h2).termination == PtpTermination::connect_failed && !ptp_peer_terminated(w.view(h2).termination));
     // Hard receive error and Session invalidation release every descriptor exactly once.
     TransportHandle h3; CHECK(w.s->ptp_open(0, kRemote.mac, 1, h3) == Status::ok && w.s->ptp_connect(h3, op) == Status::pending);
     w.tcp.connect_results = {1}; CHECK(w.bridge->pump() == Status::ok && w.view(h3).phase == PtpPhase::connected);
     w.tcp.fail_receive[102] = ECONNRESET; CHECK(w.bridge->pump() == Status::ok && w.tcp.is_closed(102));
-    CHECK(w.view(h3).phase == PtpPhase::draining_eof && !w.view(h3).orderly_eof);           // Failure, not a close.
+    CHECK(w.view(h3).phase == PtpPhase::draining_eof && !w.view(h3).orderly_eof);           // Not an orderly EOF...
+    CHECK(w.view(h3).termination == PtpTermination::peer_reset_receive && w.view(h3).termination_error == ECONNRESET);   // ...the peer's reset (4E.4).
     CHECK(w.s->ptp_receive_gameplay(h3, 4096, out) == Status::disconnected);
     TransportHandle h4; CHECK(w.s->ptp_open(0, kRemote.mac, 1, h4) == Status::ok);
     w.s->invalidate();
@@ -202,6 +206,51 @@ void eof_and_failure_cleanup() {
     std::vector<int> sorted = w.tcp.closed; std::sort(sorted.begin(), sorted.end());
     CHECK(std::adjacent_find(sorted.begin(), sorted.end()) == sorted.end());    // No double close.
     CHECK(w.ptp.stats().uncertain_closes == 0);
+}
+
+// Stage 4E.4: every way a connected stream ends is recorded once (first cause wins). The peer's reset
+// keeps bytes already received for draining, exactly like an orderly EOF; path errors and MHNet's own
+// stream faults are never peer terminations.
+void termination_reasons() {
+    const auto f = frame(2, 1, {record(2, 3, 0x14)});
+    struct Case { int receive_error; int send_error; bool data; PtpTermination expected; bool keeps; };
+    const Case cases[] = {
+        {ECONNRESET, 0, true, PtpTermination::peer_reset_receive, true},
+        {ETIMEDOUT, 0, true, PtpTermination::receive_error, false},
+        {0, EPIPE, false, PtpTermination::peer_reset_send, true},
+        {0, ECONNRESET, false, PtpTermination::peer_reset_send, true},
+        {0, EHOSTUNREACH, false, PtpTermination::send_error, false},
+    };
+    for (const auto& c : cases) {
+        World w; TransportHandle h; TransportOperation op;
+        CHECK(w.s->ptp_open(0, kRemote.mac, 1, h) == Status::ok && w.s->ptp_connect(h, op) == Status::pending);
+        w.tcp.connect_results = {1}; CHECK(w.bridge->pump() == Status::ok && w.view(h).phase == PtpPhase::connected);
+        if (c.data) w.tcp.inbox[100] = {f};
+        if (c.receive_error) w.tcp.fail_receive[100] = c.receive_error;
+        if (c.send_error) {
+            w.tcp.inbox[100] = {f}; CHECK(w.bridge->pump() == Status::ok && w.view(h).received_bytes == f.size());   // Received first.
+            w.tcp.fail_send[100] = c.send_error;
+            const auto keep = frame(1, 1, {Bytes{4, 0, 1, 0xFF}});
+            CHECK(w.s->ptp_send_gameplay(h, {keep.data(), keep.size()}) == Status::ok);
+        }
+        CHECK(w.bridge->pump() == Status::ok && w.tcp.is_closed(100));
+        const auto v = w.view(h);
+        CHECK(v.phase == PtpPhase::draining_eof && v.termination == c.expected && !v.orderly_eof);
+        CHECK(v.termination_error == (c.receive_error ? c.receive_error : c.send_error));
+        CHECK(ptp_peer_terminated(v.termination) == c.keeps);
+        Bytes out; const auto r = w.s->ptp_receive_gameplay(h, 4096, out);
+        if (c.keeps) { CHECK(r == Status::ok && out == f); CHECK(w.s->ptp_receive_gameplay(h, 4096, out) == Status::disconnected); }
+        else CHECK(r == Status::disconnected);                                 // Failure: buffered bytes dropped as before.
+        CHECK(w.ptp.stats().live == 0);
+    }
+    // MHNet's own stream fault (malformed frame) and a local close are local, never the peer's.
+    World w; TransportHandle h; TransportOperation op;
+    CHECK(w.s->ptp_open(0, kRemote.mac, 1, h) == Status::ok && w.s->ptp_connect(h, op) == Status::pending);
+    w.tcp.connect_results = {1}; CHECK(w.bridge->pump() == Status::ok);
+    CHECK(w.s->ptp_failed(h, 0) == Status::ok && w.view(h).termination == PtpTermination::stream_fault);
+    CHECK(std::string(ptp_termination_name(PtpTermination::peer_reset_send)) == "peer_reset_send");
+    CHECK(!ptp_peer_terminated(PtpTermination::local_close) && !ptp_peer_terminated(PtpTermination::peer_removed) &&
+          !ptp_peer_terminated(PtpTermination::write_timeout) && !ptp_peer_terminated(PtpTermination::stream_fault));
 }
 
 void listener_accept() {
@@ -448,6 +497,7 @@ void suite() {
     configuration_gates();
     connector_stream();
     eof_and_failure_cleanup();
+    termination_reasons();
     listener_accept();
     gameplay_datagrams();
     native_slot_contract();

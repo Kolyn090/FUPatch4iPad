@@ -768,6 +768,16 @@ void BackendOwner::receive_gameplay(const ReceiveContext& context, std::uint64_t
 }
 // Native Tcp* slots <-> Session PTP handles. Connect/listen start only on the game's own request;
 // failures leave the game's slot pending so its original 10.0 retry / 15.0 deadline decide.
+bool BackendOwner::stream_peer_member(const SessionSnapshot& snap, const NativePeerAlias& peer) noexcept {
+    if (!snap.roster.membership_active) return false;
+    for (const auto& p : snap.roster.peers) if (!p.local && p.alias == peer) return true;
+    return false;
+}
+void BackendOwner::note_stream_end(const PtpConnectionView& view) noexcept {
+    const auto index = static_cast<std::size_t>(view.termination);
+    if (index < stats_.stream_terminations.size()) ++stats_.stream_terminations[index];
+    stats_.stream_last_termination = index; stats_.stream_last_error = static_cast<std::uint64_t>(static_cast<std::uint32_t>(view.termination_error));
+}
 void BackendOwner::service_streams() noexcept {
     if (!streams_ || !ptp_bridge_ || !socket_) return;
     Session* session = socket_->data_plane_session();
@@ -812,11 +822,9 @@ void BackendOwner::service_streams() noexcept {
             continue;
         }
         if (link->failed) {
-            // An orderly-closed slot stays send-tolerant only while its peer is a current member.
+            // A remote-closed slot stays send-tolerant only while its peer is a current member.
             if (v.remote_closed) {
-                bool member = false;
-                for (const auto& p : snap.roster.peers) if (!p.local && p.alias == v.peer) member = true;
-                if (!member || !snap.roster.membership_active) streams_->mark_peer_lost(v.slot, v.incarnation);
+                if (!stream_peer_member(snap, v.peer)) streams_->mark_peer_lost(v.slot, v.incarnation);
             }
             continue;
         }
@@ -846,7 +854,7 @@ void BackendOwner::service_streams() noexcept {
         // PSP sends its final frame and closes in the same instant. Broken only once drained.
         const bool draining = cv && cv->phase == PtpPhase::draining_eof;
         if (!cv || (draining && !link->connected)) {
-            if (link->connected) { streams_->mark_broken(v.slot, v.incarnation); ++stats_.stream_broken; }
+            if (link->connected) { streams_->mark_broken(v.slot, v.incarnation); ++stats_.stream_broken; if (!cv) ++stats_.stream_end_removed; }
             else if (cv) (void)session->ptp_close(link->handle);
             link->failed = true; continue;
         }
@@ -873,10 +881,17 @@ void BackendOwner::service_streams() noexcept {
                 if (!native.empty() && streams_->put_inbound(v.slot, v.incarnation, native.data(), native.size())) stats_.stream_in_bytes += native.size();
             } else if (s == Status::disconnected && !draining) {
                 // EOF arrived after this pass's snapshot: classify it on the next pass.
-            } else if (s == Status::disconnected && cv->orderly_eof) {   // Orderly EOF, drained: original remote-close semantics.
+            } else if (s == Status::disconnected && ptp_peer_terminated(cv->termination) && stream_peer_member(snap, v.peer)) {
+                // Drained end caused by the peer (orderly EOF, or its reset seen by receive/send) while it
+                // is still a PRO member: original remote-close semantics (4D.2F, extended by 4E.4). The
+                // original native never sees a failure when a peer tears down first; mark_peer_lost above
+                // restores failure as soon as PRO removes the peer or membership ends.
                 streams_->mark_remote_closed(v.slot, v.incarnation); ++stats_.stream_broken; ++stats_.stream_remote_closed; link->failed = true;
+                if (cv->termination != PtpTermination::orderly_eof) ++stats_.stream_peer_reset_closed;
+                note_stream_end(*cv);
             } else if (s != Status::would_block) {
                 streams_->mark_broken(v.slot, v.incarnation); ++stats_.stream_broken; link->failed = true;
+                if (s == Status::disconnected) note_stream_end(*cv);
             }
         }
     }

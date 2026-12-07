@@ -118,7 +118,7 @@ void post_packet(const char* name, long long result, std::size_t length, const P
     const Field f[] = {{"len", static_cast<long long>(length)}, {"result", result},
                        {"env", m.envelope_type}, {"port", m.port}, {"family", m.family},
                        {"kind", m.kind}, {"key", m.key}, {"records", m.records}};
-    mhnet_probe::post(name, f, 8, m.layout);
+    mhnet_probe::post(name, f, m.layout);
 }
 
 std::size_t data_length(id data) {
@@ -135,7 +135,7 @@ PacketMeta classify_data(id data, bool envelope) {
 void post_simple(const char* name, const char* key = nullptr, long long value = 0) {
     if (key) {
         const Field f[] = {{key, value}};
-        mhnet_probe::post(name, f, 1);
+        mhnet_probe::post(name, f);
     } else {
         mhnet_probe::post(name);
     }
@@ -153,7 +153,7 @@ void note_change(StateTrack& track, int value, const char* name, unsigned channe
     if (!track.recorded.compare_exchange_strong(previous, value)) return;
     const bool gap = track.gap.exchange(false);
     const Field f[] = {{"value", value}, {"previous", previous == kUnset ? -1 : previous}};
-    mhnet_probe::post(name, f, 2, previous == kUnset ? "first" : (gap ? "gap" : nullptr));
+    mhnet_probe::post(name, f, previous == kUnset ? "first" : (gap ? "gap" : nullptr));
 }
 
 // ---------------------------------------------------------------------------------------
@@ -253,7 +253,7 @@ void h_didChangeState(id self, SEL cmd, id match, id player, long long state) {
     Scope s(kDidChangeState);
     if (s.outermost()) {
         const Field f[] = {{"state", state}, {"player", player ? 1 : 0}};
-        mhnet_probe::post("match.didChangeState", f, 2);
+        mhnet_probe::post("match.didChangeState", f);
     }
     o_didChangeState(self, cmd, match, player, state);
 }
@@ -358,7 +358,7 @@ int h_receiveUDP(id self, SEL cmd, void* buffer, int max_length, char* sender, u
         post_packet("recv.game", r, static_cast<std::size_t>(readable), m);
         if (!inspect || r > max_length) {
             const Field f[] = {{"result", r}, {"max_length", max_length}, {"buffer", buffer ? 1 : 0}};
-            mhnet_probe::post("recv.game.inconsistent_length", f, 3, inspect ? "truncated" : "not_inspected");
+            mhnet_probe::post("recv.game.inconsistent_length", f, inspect ? "truncated" : "not_inspected");
         }
     }
     return r;
@@ -452,7 +452,7 @@ Method own_method(Class cls, SEL selector) {
 
 void log_status(const char* what, const char* detail, MHNetProbeStatus status) {
     const Field f[] = {{"status", status}};
-    mhnet_probe::post(what, f, 1, detail);
+    mhnet_probe::post(what, f, detail);
     os_log(OS_LOG_DEFAULT, "MHNetProbe %{public}s status=%d %{public}s", what, status, detail ? detail : "");
 }
 
@@ -507,7 +507,7 @@ extern "C" MHNetProbeStatus mhnet_probe_install(const char* class_name) {
     }
     g_installed.store(true);
     const Field f[] = {{"status", MHNetProbeInstalled}, {"hooks", kSpecCount}};
-    mhnet_probe::post("install", f, 2, class_name);
+    mhnet_probe::post("install", f, class_name);
     os_log(OS_LOG_DEFAULT, "MHNetProbe installed %u hooks on %{public}s", kSpecCount, class_name);
     return MHNetProbeInstalled;
 }
@@ -527,7 +527,7 @@ extern "C" MHNetProbeStatus mhnet_probe_initialize(const char* log_directory) {
         return MHNetProbeLogUnavailable;
     }
     const Field f[] = {{"pid", getpid()}, {"main", mhnet_probe::is_main_thread() ? 1 : 0}};
-    mhnet_probe::post("loaded", f, 2, kVersion);
+    mhnet_probe::post("loaded", f, kVersion);
     const MHNetProbeStatus status = mhnet_probe_install("GameCenterSupport");
     mhnet_probe::start_writer();
     mhnet_probe::flush_wait(250);    // Startup lines on disk early; bounded wait.

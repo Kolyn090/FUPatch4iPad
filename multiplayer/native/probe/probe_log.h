@@ -10,8 +10,11 @@
 
 namespace mhnet_probe {
 
-constexpr unsigned kMaxKeys = 8;
-constexpr std::size_t kTextBytes = 40;
+// Stage 4E.4: 12 keys / 64 text bytes. Wider events (lobby.tx.policy has 10) were silently cut at 8,
+// and lifecycle notification names at 39 characters. Array posts are checked at compile time; any
+// remaining runtime overflow is counted and reported in the log ("truncated ...").
+constexpr unsigned kMaxKeys = 12;
+constexpr std::size_t kTextBytes = 64;
 constexpr unsigned kChannels = 32;
 
 struct Field {
@@ -41,6 +44,12 @@ const char* log_path();
 // Producer API. Safe from any thread; O(1); no allocation, no I/O.
 void post(const char* name, const Field* fields, unsigned count, const char* text = nullptr);
 void post(const char* name, const char* text = nullptr);
+// Preferred form for local field arrays: the count is the array size and may not exceed kMaxKeys.
+template <std::size_t N>
+inline void post(const char* name, const Field (&fields)[N], const char* text = nullptr) {
+    static_assert(N >= 1 && N <= kMaxKeys, "probe event has more fields than a record holds");
+    post(name, fields, static_cast<unsigned>(N), text);
+}
 
 // Rate limiting for one channel (0..kChannels-1). Returns false and counts a suppression
 // when the channel's bucket is empty.
@@ -66,6 +75,7 @@ struct Stats {
     unsigned long long posted, written, dropped_capacity, dropped_file_limit, suppressed;
     unsigned long long bytes;
     bool file_limit_reached;
+    unsigned long long truncated_fields{}, truncated_lines{};   // Stage 4E.4: counted, logged.
 };
 Stats stats();
 

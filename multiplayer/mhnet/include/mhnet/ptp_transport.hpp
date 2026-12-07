@@ -4,6 +4,15 @@
 namespace mhnet {
 enum class PtpPhase : std::uint8_t { allocated, connecting, connected, listening, draining_eof };
 enum class PtpOperationKind : std::uint8_t { connect, accept, send };
+// Stage 4E.4: why a connection left `connected` (first cause wins). Peer-side ends are an orderly
+// EOF and a reset reported by the socket (ECONNRESET on receive; EPIPE/ECONNRESET on send). Every
+// other cause is local or a failure of the path and is never treated as the peer's own close.
+enum class PtpTermination : std::uint8_t {
+    none, orderly_eof, peer_reset_receive, peer_reset_send, receive_error, send_error, stream_fault,
+    write_timeout, connect_failed, local_close, peer_removed, membership_ended
+};
+const char* ptp_termination_name(PtpTermination termination) noexcept;
+bool ptp_peer_terminated(PtpTermination termination) noexcept;
 struct PtpAccepted { TransportHandle handle{}; MacAddress peer{}; std::uint16_t remote_port{}; };
 struct PtpOutcome {
     TransportOutcome result{}; PtpOperationKind kind{PtpOperationKind::connect};
@@ -26,6 +35,7 @@ struct PtpConnectionView {
     std::size_t outbound_bytes{}, received_bytes{}, writes{};
     std::optional<TransportOperation> pending{};
     bool orderly_eof{};   // draining_eof reached by the peer's orderly shutdown, not a failure.
+    PtpTermination termination{PtpTermination::none}; std::int32_t termination_error{};
 };
 struct PtpStats { std::size_t handles{}, resources{}, pending{}, writes{}, outbound_bytes{}, received_bytes{}, completions{}; };
 
@@ -71,6 +81,7 @@ private:
         TransportHandle key{}; PtpPhase phase{PtpPhase::allocated}; SimResource resource{};
         TransportEndpoint local{}, remote{}; std::optional<MacAddress> peer{};
         std::optional<Operation> pending{}; TransportBytes received{}; bool orderly_eof{};
+        PtpTermination termination{PtpTermination::none}; std::int32_t termination_error{};
     };
     struct Write { TransportWriteToken token{}; TransportBytes bytes{}; TransportTime queued{}; };
     Status options_status() const noexcept;
@@ -82,7 +93,8 @@ private:
     void complete(Connection& connection, Status status, std::int32_t error = 0,
                   std::optional<PtpAccepted> accepted = {}) noexcept;
     void finish_write(std::size_t index, Status status, std::int32_t error = 0) noexcept;
-    void invalidate(Connection& connection, Status status, std::int32_t error = 0, bool keep_receive = false) noexcept;
+    void invalidate(Connection& connection, Status status, std::int32_t error = 0, bool keep_receive = false,
+                    PtpTermination reason = PtpTermination::local_close) noexcept;
     bool has_credit() const noexcept;
     std::size_t free_slot() const noexcept;
     const PeerRegistry& registry_; SimulatedTransportIo& io_; const PtpOptions options_;

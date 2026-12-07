@@ -54,7 +54,7 @@ int g_queue_key = 0;    // Address used with dispatch_queue_set_specific to dete
 dispatch_source_t g_timer = nullptr;
 
 std::atomic<unsigned long long> g_posted{0}, g_written{0}, g_dropped_capacity{0},
-    g_dropped_file{0}, g_suppressed{0}, g_bytes{0};
+    g_dropped_file{0}, g_suppressed{0}, g_bytes{0}, g_truncated_fields{0}, g_truncated_lines{0};
 std::atomic<bool> g_file_limit{false};
 #ifdef MHNET_NATIVE_TESTING
 std::atomic<bool> g_inject_open_fail{false};    // Stage 4C.3B.3 host-test seam.
@@ -104,6 +104,7 @@ std::size_t format_record(const Record& r, char* out, std::size_t cap) {
         n += std::snprintf(out + n, cap - n, " \"%s\"", r.text);
     }
     if (n < 0) return 0;
+    if (static_cast<std::size_t>(n) >= cap - 1) g_truncated_lines.fetch_add(1);
     std::size_t size = static_cast<std::size_t>(n) < cap - 1 ? static_cast<std::size_t>(n) : cap - 2;
     out[size++] = '\n';
     out[size] = 0;
@@ -232,6 +233,7 @@ void post(const char* name, const Field* fields, unsigned count, const char* tex
     r.tid = thread_id();
     r.main = is_main_thread();
     r.name = name;
+    if (count > kMaxKeys) g_truncated_fields.fetch_add(1);
     r.count = count > kMaxKeys ? kMaxKeys : count;
     for (unsigned i = 0; i < r.count; ++i) r.fields[i] = fields[i];
     sanitize(r.text, text);
@@ -286,7 +288,7 @@ void flush() {
     g_active ^= 1;
     g_fill = 0;
     os_unfair_lock_unlock(&g_lock);
-    char line[512];
+    char line[1024];
     for (std::size_t i = 0; i < count; ++i) {
         const std::size_t size = format_record(batch[i], line, sizeof(line));
         if (size) emit_line(line, size);
@@ -300,6 +302,16 @@ void flush() {
                                     t / 1000000ULL, (t / 1000ULL) % 1000ULL, dropped - reported_dropped);
         if (n > 0) emit_line(note, static_cast<std::size_t>(n));
         reported_dropped = dropped;
+    }
+    const unsigned long long cut_fields = g_truncated_fields.load(), cut_lines = g_truncated_lines.load();
+    static unsigned long long reported_fields = 0, reported_lines = 0;
+    if (cut_fields != reported_fields || cut_lines != reported_lines) {
+        char note[128];
+        const int n = std::snprintf(note, sizeof(note), "%llu.%03llu truncated fields=%llu lines=%llu\n",
+                                    t / 1000000ULL, (t / 1000ULL) % 1000ULL, cut_fields - reported_fields,
+                                    cut_lines - reported_lines);
+        if (n > 0) emit_line(note, static_cast<std::size_t>(n));
+        reported_fields = cut_fields; reported_lines = cut_lines;
     }
     if (t - g_last_summary_ns >= static_cast<unsigned long long>(g_config.summary_interval_ms) * 1000000ULL) {
         emit_summary(t);
@@ -379,7 +391,7 @@ void shutdown() {
 
 Stats stats() {
     return {g_posted.load(), g_written.load(), g_dropped_capacity.load(), g_dropped_file.load(),
-            g_suppressed.load(), g_bytes.load(), g_file_limit.load()};
+            g_suppressed.load(), g_bytes.load(), g_file_limit.load(), g_truncated_fields.load(), g_truncated_lines.load()};
 }
 
 }  // namespace mhnet_probe

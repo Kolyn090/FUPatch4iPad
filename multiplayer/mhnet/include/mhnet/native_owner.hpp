@@ -27,6 +27,7 @@
 #include "mhnet/ptp_socket.hpp"
 #include "mhnet/native_lobby.hpp"
 #include "mhnet/guild_card.hpp"
+#include <array>
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
@@ -149,6 +150,11 @@ struct OwnerStats {
     std::uint64_t gameplay_rx_enqueued{}, gameplay_rx_no_peer{}, gameplay_rx_closed{}, gameplay_rx_rejected{};
     std::uint64_t quest_participants{};      // Stage 4E.2: Session indexed-roster count (0 = none this generation).
     std::uint64_t stream_opens{}, stream_listens{}, stream_connected{}, stream_accepted{}, stream_broken{}, stream_closed{}, stream_errors{}, stream_remote_closed{};
+    // Stage 4E.4: how each connected stream ended, indexed by PtpTermination (first cause wins);
+    // stream_end_removed counts connections the transport discarded before the owner saw them
+    // (PRO departure, membership end). stream_last_* hold the most recent classified end.
+    std::array<std::uint64_t, 12> stream_terminations{};
+    std::uint64_t stream_end_removed{}, stream_peer_reset_closed{}, stream_last_termination{}, stream_last_error{};
     std::uint64_t local_auto_selected{};   // Sessions whose local address was chosen automatically.
     std::uint64_t stream_out_bytes{}, stream_in_bytes{};
     std::uint64_t barrier_attempts{}, barrier_activated{}, barrier_failures{}, barrier_restarts{};
@@ -237,6 +243,8 @@ private:
     void submit_lobby(const OutboundLobbyEntry& entry, bool transmit) noexcept;
     void dispatch_card(const ReceiveContext& context) noexcept;
     void sync_identify_stats() noexcept;
+    static bool stream_peer_member(const SessionSnapshot& snap, const NativePeerAlias& peer) noexcept;
+    void note_stream_end(const PtpConnectionView& view) noexcept;
     GuildCardRelay card_relay_;
     IdentifyReplyGate identify_gate_;
     std::vector<GuildCardAction> card_actions_;

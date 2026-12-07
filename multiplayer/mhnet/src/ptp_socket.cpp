@@ -212,15 +212,23 @@ Status PtpBridge::pump(std::size_t reads) noexcept {
         }
         if (c.phase != PtpPhase::connected) continue;
         // Writes: queued bytes in order; a partial write keeps its offset in PtpTransport.
+        bool write_failed = false;
         for (std::size_t n = 0; n < 16; ++n) {
             PtpPendingWrite w;
             if (session_.ptp_pending(c.handle, w) != Status::ok || w.bytes.empty()) break;
             TransportWriteResult r; (void)io_.write(c.resource, w.bytes.data(), w.bytes.size(), r);
             (void)session_.ptp_report(w.token, r);
-            if (r.disposition != TransportWriteDisposition::progress) { if (r.disposition == TransportWriteDisposition::failure) ++stats_.failures; break; }
+            if (r.disposition != TransportWriteDisposition::progress) {
+                if (r.disposition == TransportWriteDisposition::failure) { ++stats_.failures; write_failed = true; }
+                break;
+            }
             stats_.bytes_written += r.bytes;
             if (r.bytes < w.bytes.size()) break;
         }
+        // Stage 4E.4: a failed write already ended the connection and closed its descriptor. Reading the
+        // closed resource would report a second, local failure and discard the bytes the first cause
+        // kept for draining (the peer's reset).
+        if (write_failed) continue;
         // Reads: bounded, never beyond PtpTransport's receive capacity for this handle.
         PtpConnectionView v = c;
         for (std::size_t n = 0; n < reads; ++n) {

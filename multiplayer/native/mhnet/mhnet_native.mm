@@ -64,7 +64,7 @@ using namespace mhnet::native;
 
 namespace {
 
-constexpr const char* kVersion = "4D-disconnect-fix-2";
+constexpr const char* kVersion = "4E.4-quest-departure-1";
 constexpr const char* kExpectedBundleId = "local.fupatch.mhfu.mhnet";   // Compared only; never logged.
 
 // Diagnostic channels (rate limiting and call summaries); at most mhnet_probe::kChannels.
@@ -332,7 +332,7 @@ public:
                                {"key", t.key}, {"records", static_cast<long long>(t.records)},
                                {"in", static_cast<long long>(t.native_size)}, {"out", static_cast<long long>(t.psp_size)},
                                {"status", static_cast<long long>(t.status)}, {"bcast", t.broadcast ? 1 : 0}};
-            mhnet_probe::post("lobby.out", f, 8, t.status == Status::ok ? "translated" : "rejected");
+            mhnet_probe::post("lobby.out", f, t.status == Status::ok ? "translated" : "rejected");
         }
         capture.write(t, clock ? clock->now_ms() : 0);
     }
@@ -408,25 +408,25 @@ void post_probe_record(const mhnet_native::ProbeRecord& r) {
     using K = mhnet_native::ProbeRecord::Kind;
     const auto& o = r.observation;
     switch (r.kind) {
-    case K::enabled: { const Field f[] = {{"value", r.flag ? 1 : 0}}; mhnet_probe::post("lnprobe.enabled", f, 1); break; }
+    case K::enabled: { const Field f[] = {{"value", r.flag ? 1 : 0}}; mhnet_probe::post("lnprobe.enabled", f); break; }
     case K::skip:
-        if (mhnet_probe::allow(cProbe)) { const Field f[] = {{"gen", static_cast<long long>(r.generation)}}; mhnet_probe::post("lnprobe.skip", f, 1, mhnet_native::probe_skip_name(r.skip)); }
+        if (mhnet_probe::allow(cProbe)) { const Field f[] = {{"gen", static_cast<long long>(r.generation)}}; mhnet_probe::post("lnprobe.skip", f, mhnet_native::probe_skip_name(r.skip)); }
         break;
     case K::start: {
         const Field f[] = {{"probe", static_cast<long long>(r.probe)}, {"gen", static_cast<long long>(r.generation)}, {"reason_api", r.flag ? 1 : 0}};
-        mhnet_probe::post("lnprobe.start", f, 3); break; }
+        mhnet_probe::post("lnprobe.start", f); break; }
     case K::trigger: {
         const Field f[] = {{"probe", static_cast<long long>(r.probe)}, {"errno", r.error}};
-        mhnet_probe::post("lnprobe.trigger", f, 2, "udp_connect"); break; }
+        mhnet_probe::post("lnprobe.trigger", f, "udp_connect"); break; }
     case K::state: {
         const Field f[] = {{"probe", static_cast<long long>(r.probe)}, {"state", o.state}, {"path", o.path_status},
                            {"reason", o.reason}, {"domain", o.error_domain}, {"code", o.error_code}};
-        mhnet_probe::post("lnprobe.state", f, 6, mhnet_native::nw_state_name(o.state)); break; }
+        mhnet_probe::post("lnprobe.state", f, mhnet_native::nw_state_name(o.state)); break; }
     case K::end: {
         const Field f[] = {{"probe", static_cast<long long>(r.probe)}, {"gen", static_cast<long long>(r.generation)},
                            {"state", o.state}, {"path", o.path_status}, {"reason", o.reason}, {"domain", o.error_domain},
                            {"code", o.error_code}, {"ms", static_cast<long long>(r.elapsed_ms)}};
-        mhnet_probe::post("lnprobe.end", f, 8, mhnet_native::probe_outcome_name(r.outcome)); break; }
+        mhnet_probe::post("lnprobe.end", f, mhnet_native::probe_outcome_name(r.outcome)); break; }
     }
 }
 
@@ -481,7 +481,7 @@ ConfigStatus Bootstrap::load(NativeConfig& out) {
                            {"peers", ok ? static_cast<long long>(out.lan.peer_count) : 0},
                            {"local_auto", ok && out.lan.local == Ipv4Address{} ? 1 : 0},
                            {"mac_auto", ok && out.mac_auto ? (mac_created ? 2 : 1) : 0}};
-        mhnet_probe::post("config", f, 6, config_status_name(s));
+        mhnet_probe::post("config", f, config_status_name(s));
     }
     if (s != ConfigStatus::ok) return s;
     // Diagnostic initialization failure never changes configuration/effective transport mode.
@@ -544,7 +544,7 @@ ConfigStatus Bootstrap::load(NativeConfig& out) {
                     runtime->environment.gameplay_outbound = runtime->gameplay_out.get();
                     runtime->environment.streams = runtime->streams.get();
                     runtime->questnet.store(true);
-                    mhnet_probe::post("questnet", "enabled; verified gameplay record subset, two hunters");
+                    mhnet_probe::post("questnet", "enabled; verified gameplay record subset, 2-4 hunters from the 0x6704 roster");
                 } catch (...) { runtime->gameplay_out.reset(); runtime->streams.reset(); mhnet_probe::post("questnet", "initialization failed; disabled"); }
             }
         } else {
@@ -553,7 +553,7 @@ ConfigStatus Bootstrap::load(NativeConfig& out) {
         runtime->lobby_mode.store(static_cast<int>(effective));
         const Field f[] = {{"requested", static_cast<long long>(out.lobby_udp)}, {"effective", static_cast<long long>(effective)},
                            {"capture", effective != LobbyUdpMode::disabled && out.lobby_capture ? 1 : 0}};
-        mhnet_probe::post("lobby_udp", f, 3, lobby_udp_mode_name(effective));
+        mhnet_probe::post("lobby_udp", f, lobby_udp_mode_name(effective));
     }
     std::unique_ptr<OwnerThread> thread;
     Status st = OwnerThread::create(runtime->adapter, *runtime->clock, runtime->environment, runtime->owner_options,
@@ -565,7 +565,7 @@ ConfigStatus Bootstrap::load(NativeConfig& out) {
         runtime->lobby_mode.store(static_cast<int>(LobbyUdpMode::disabled));
         runtime->environment.lobby_outbound = nullptr; runtime->environment.lobby_inbound = nullptr; runtime->environment.lobby_tap = nullptr;
         const Field f[] = {{"status", static_cast<long long>(st)}};
-        mhnet_probe::post("backend.init_failed", f, 1, "configuration refused; original behaviour");
+        mhnet_probe::post("backend.init_failed", f, "configuration refused; original behaviour");
         return ConfigStatus::io_error;
     }
     runtime->owner.store(thread.release(), std::memory_order_release);   // Process lifetime.
@@ -688,7 +688,7 @@ void hall_state_poll() noexcept {
     alias('T',now.table); if (at<sizeof text-2) alias('P',now.platform);
     const Field f[]={{"valid",now.valid},{"room",now.room_state},{"status",now.status},{"lb_scene",now.lb_scene},
                      {"quest_index",now.quest_index},{"platform_count",static_cast<long long>(now.platform_count)}};
-    mhnet_probe::post("hall.state",f,6,text);
+    mhnet_probe::post("hall.state", f,text);
 }
 
 // ------------------------------------------------------------------------------- diagnostics
@@ -703,9 +703,9 @@ void note_change(StateTrack& t, int value, const char* name, unsigned channel) {
     if (!t.recorded.compare_exchange_strong(previous, value)) return;
     const bool gap = t.gap.exchange(false);
     const Field f[] = {{"value", value}, {"previous", previous == kUnset ? -1 : previous}};
-    mhnet_probe::post(name, f, 2, previous == kUnset ? "first" : (gap ? "gap" : nullptr));
+    mhnet_probe::post(name, f, previous == kUnset ? "first" : (gap ? "gap" : nullptr));
 }
-void post_value(const char* name, const char* key, long long value) { const Field f[] = {{key, value}}; mhnet_probe::post(name, f, 1); }
+void post_value(const char* name, const char* key, long long value) { const Field f[] = {{key, value}}; mhnet_probe::post(name, f); }
 
 // Change-only monitor of adapter and owner state. Runs on hook threads (try-lock: a concurrent
 // caller skips), reads only snapshots: the adapter's getters (each its short lock) and the owner
@@ -720,13 +720,16 @@ struct Monitor {
     long long started = -1, withdrawn = -1, refused = -1, joined_sent = -1, roster_sent = -1;
     long long refused_blocked = -1, refused_busy = -1, refused_create = -1, refused_start = -1;
     unsigned long long start_records = 0;
+    long long quest_participants = -1;
     long long graceful = -1, forced = -1, closes = -1, uncertain_closes = -1, terminal = -1, lost = -1, unknown = -1;
     std::array<long long,3> presence_state{};bool presence_recorded{};
     std::array<long long, 9> lobby_send_state{};
     std::array<long long, 8> lobby_owner_state{};
     std::array<long long, 10> lobby_receive_state{};
     bool lobby_send_recorded{}, lobby_owner_recorded{}, lobby_receive_recorded{};
-    std::array<long long, 7> tx_policy_state{}; bool tx_policy_recorded{};
+    std::array<long long, 10> tx_policy_state{}; bool tx_policy_recorded{};
+    std::array<long long, 11> stream_state{}; std::array<long long, 12> stream_end_state{};   // Stage 4E.4.
+    bool stream_recorded{}, stream_end_recorded{};
     std::array<long long, 8> tx_io_state{}, tx_bridge_state{}, tx_outcome_state{}, tx_queue_state{};
     bool tx_io_recorded{}, tx_bridge_recorded{}, tx_outcome_recorded{}, tx_queue_recorded{};
     std::array<long long, 8> card_flow_state{}, card_fault_state{}; bool card_flow_recorded{}, card_fault_recorded{};
@@ -759,14 +762,14 @@ void monitor() noexcept {
         const Field f[] = {{"attempt", attempt}, {"gen", gen}, {"roster", roster}, {"matching", matching},
                            {"first", a.is_first_match_making()}, {"outstanding", outstanding},
                            {"identity_preserved", static_cast<long long>(a.stats().identity_preserved)}};
-        mhnet_probe::post("adapter", f, 7);
+        mhnet_probe::post("adapter", f);
         m.attempt = attempt; m.gen = gen; m.roster = roster; m.matching = matching; m.outstanding = outstanding;
     }
     const auto ps=a.stats();
     const Field presence[]={{"refreshes",static_cast<long long>(ps.presence_refreshes)},
         {"retained",static_cast<long long>(ps.presence_retained)}, {"expired",static_cast<long long>(ps.presence_expired)}};
     if ((r->lobby_mode.load()==static_cast<int>(LobbyUdpMode::bidirectional) || ps.presence_refreshes || ps.presence_retained || ps.presence_expired) &&
-        lobby_changed(m.presence_state,m.presence_recorded,presence)) mhnet_probe::post("lobby.presence",presence,3);
+        lobby_changed(m.presence_state,m.presence_recorded,presence)) mhnet_probe::post("lobby.presence", presence);
     OwnerThread* o = r->owner.load(std::memory_order_acquire);
     if (!o) return;
     const OwnerView v = o->view();
@@ -779,7 +782,7 @@ void monitor() noexcept {
          rejected != m.rejected || blocked != m.blocked) && mhnet_probe::allow(cMonitorOwner)) {
         const Field f[] = {{"phase", phase}, {"active", active}, {"pending", pending}, {"uncertain", uncertain},
                            {"pro_joined", joined}, {"rejected_peers", rejected}, {"blocked", blocked}};
-        mhnet_probe::post("owner", f, 7);
+        mhnet_probe::post("owner", f);
         m.phase = phase; m.active = active; m.pending = pending; m.uncertain = uncertain; m.joined = joined; m.rejected = rejected; m.blocked = blocked;
     }
     const long long started = static_cast<long long>(s.joins_started);
@@ -790,7 +793,7 @@ void monitor() noexcept {
         mhnet_probe::allow(cMonitorStats)) {
         const Field f[] = {{"started", started}, {"withdrawn", withdrawn}, {"refused", refused},
                            {"joined", joined_sent}, {"roster", roster_sent}};
-        mhnet_probe::post("owner.joins", f, 5);
+        mhnet_probe::post("owner.joins", f);
         m.started = started; m.withdrawn = withdrawn; m.refused = refused; m.joined_sent = joined_sent; m.roster_sent = roster_sent;
     }
     // Stage 4C.2.4A: the components of `refused` (their sum is the aggregate above).
@@ -799,8 +802,36 @@ void monitor() noexcept {
     if ((rb != m.refused_blocked || ru != m.refused_busy || rc != m.refused_create || rs != m.refused_start) &&
         mhnet_probe::allow(cMonitorRefusals)) {
         const Field f[] = {{"blocked", rb}, {"busy", ru}, {"create", rc}, {"start", rs}, {"total", rb + ru + rc + rs}};
-        mhnet_probe::post("owner.refusals", f, 5);
+        mhnet_probe::post("owner.refusals", f);
         m.refused_blocked = rb; m.refused_busy = ru; m.refused_create = rc; m.refused_start = rs;
+    }
+    // Stage 4E.2: QuestNet participant count taken from the indexed roster (0 = none this generation).
+    const long long qp = static_cast<long long>(s.quest_participants);
+    if (qp != m.quest_participants && mhnet_probe::allow(cMonitorStats)) {
+        const Field f[] = {{"participants", qp}, {"gen", active}};
+        mhnet_probe::post("questnet.roster", f);
+        m.quest_participants = qp;
+    }
+    // Stage 4E.4: QuestNet stream lifecycle (change-only). quest.stream: how slots ended and what the
+    // game saw (send_failures = TcpSend returned 1); last_reason is a PtpTermination ordinal, named in
+    // the text. quest.stream.end: classified ends per PtpTermination, in enum order.
+    if (r->streams) {
+        const StreamSlotStats ss = r->streams->stats();
+        const auto last = static_cast<PtpTermination>(s.stream_last_termination);
+        const Field sf[] = {{"connected", static_cast<long long>(s.stream_connected + s.stream_accepted)},
+            {"remote_closed", static_cast<long long>(s.stream_remote_closed)}, {"peer_reset_closed", static_cast<long long>(s.stream_peer_reset_closed)},
+            {"broken", static_cast<long long>(s.stream_broken)}, {"removed", static_cast<long long>(s.stream_end_removed)},
+            {"peer_lost", static_cast<long long>(ss.remote_closed_peer_lost)}, {"send_failures", static_cast<long long>(ss.send_failures)},
+            {"discarded", static_cast<long long>(ss.remote_closed_discarded_bytes)}, {"closed", static_cast<long long>(s.stream_closed)},
+            {"last_reason", static_cast<long long>(s.stream_last_termination)}, {"last_errno", static_cast<long long>(s.stream_last_error)}};
+        if (lobby_changed(m.stream_state, m.stream_recorded, sf)) mhnet_probe::post("quest.stream", sf, ptp_termination_name(last));
+        const auto& t = s.stream_terminations;
+        const Field ef[] = {{"none", static_cast<long long>(t[0])}, {"orderly_eof", static_cast<long long>(t[1])},
+            {"reset_rx", static_cast<long long>(t[2])}, {"reset_tx", static_cast<long long>(t[3])}, {"rx_error", static_cast<long long>(t[4])},
+            {"tx_error", static_cast<long long>(t[5])}, {"fault", static_cast<long long>(t[6])}, {"timeout", static_cast<long long>(t[7])},
+            {"connect_failed", static_cast<long long>(t[8])}, {"local", static_cast<long long>(t[9])}, {"removed", static_cast<long long>(t[10])},
+            {"membership", static_cast<long long>(t[11])}};
+        if (lobby_changed(m.stream_end_state, m.stream_end_recorded, ef)) mhnet_probe::post("quest.stream.end", ef);
     }
     // One record per failed startup attempt (bounded by the number of attempts; the most recent
     // failure is reported if several happened between two monitor passes, with their count).
@@ -810,7 +841,7 @@ void monitor() noexcept {
                            {"status", static_cast<long long>(sf.status)}, {"errno", sf.error},
                            {"records", static_cast<long long>(s.start_failure_records)},
                            {"missed", static_cast<long long>(s.start_failure_records - m.start_records - 1)}};
-        mhnet_probe::post("owner.start_failure", f, 6, start_operation_name(sf.operation));
+        mhnet_probe::post("owner.start_failure", f, start_operation_name(sf.operation));
         m.start_records = s.start_failure_records;
     }
     const long long graceful = static_cast<long long>(s.graceful_leaves), forced = static_cast<long long>(s.forced_closes);
@@ -822,7 +853,7 @@ void monitor() noexcept {
         // closes = confirmed LOCAL closes; server-side membership removal is never acknowledged.
         const Field f[] = {{"graceful", graceful}, {"forced", forced}, {"local_closes", closes},
                            {"uncertain", uncertain_closes}, {"terminal", terminal}, {"lost", lost}, {"unknown_leaves", unknown}};
-        mhnet_probe::post("owner.closes", f, 7);
+        mhnet_probe::post("owner.closes", f);
         m.graceful = graceful; m.forced = forced; m.closes = closes; m.uncertain_closes = uncertain_closes;
         m.terminal = terminal; m.lost = lost; m.unknown = unknown;
     }
@@ -847,7 +878,7 @@ void monitor() noexcept {
                                {"high_water", static_cast<long long>(q.high_water)},
                                {"data_plane", v.udp_data_plane ? 1 : 0}};
         if (lobby_changed(m.lobby_owner_state, m.lobby_owner_recorded, owner_fields)) {
-            mhnet_probe::post("lobby.owner", owner_fields, 8);
+            mhnet_probe::post("lobby.owner", owner_fields);
         }
     }
     if (r->lobby_mode.load() == static_cast<int>(LobbyUdpMode::bidirectional)) {
@@ -857,43 +888,46 @@ void monitor() noexcept {
         const Field policy[] = {{"submitted", static_cast<long long>(s.lobby_submitted)},
             {"mode", static_cast<long long>(s.lobby_mode_suppressed)}, {"eligibility", static_cast<long long>(s.lobby_eligibility_suppressed)},
             {"routing_refused", static_cast<long long>(s.lobby_routing_refused)}, {"expired", static_cast<long long>(s.lobby_expired)},
-            {"generation", static_cast<long long>(account.native_generation)}, {"data_plane", v.udp_data_plane ? 1 : 0}};
-        if (lobby_changed(m.tx_policy_state,m.tx_policy_recorded,policy)) mhnet_probe::post("lobby.tx.policy",policy,7);
+            {"generation", static_cast<long long>(account.native_generation)}, {"data_plane", v.udp_data_plane ? 1 : 0},
+            {"identify_requests", static_cast<long long>(s.lobby_identify_requests)},
+            {"identify_answered", static_cast<long long>(s.lobby_identify_answered)},
+            {"identify_suppressed", static_cast<long long>(s.lobby_identify_suppressed)}};
+        if (lobby_changed(m.tx_policy_state,m.tx_policy_recorded,policy)) mhnet_probe::post("lobby.tx.policy", policy);
         const Field calls[] = {{"generation", static_cast<long long>(account.native_generation)},
             {"attempts", static_cast<long long>(io.send_attempts)}, {"success", static_cast<long long>(io.send_success)},
             {"would_block", static_cast<long long>(io.send_would_block)}, {"eintr", static_cast<long long>(io.send_interrupted)},
             {"destination_error", static_cast<long long>(io.send_destination_error)}, {"short", static_cast<long long>(io.send_short)},
             {"terminal", static_cast<long long>(io.send_terminal)}};
-        if (lobby_changed(m.tx_io_state,m.tx_io_recorded,calls)) mhnet_probe::post("lobby.tx.io",calls,8);
+        if (lobby_changed(m.tx_io_state,m.tx_io_recorded,calls)) mhnet_probe::post("lobby.tx.io", calls);
         const Field operations[] = {{"generation", static_cast<long long>(account.native_generation)},
             {"parents", static_cast<long long>(bridge.native_parents)}, {"destinations", static_cast<long long>(bridge.native_destinations)},
             {"pending", static_cast<long long>(bridge.pending)}, {"committed", static_cast<long long>(bridge.permits_committed)},
             {"in_flight", static_cast<long long>(bridge.in_flight)}, {"success", static_cast<long long>(bridge.sends_completed)},
             {"failed", static_cast<long long>(bridge.sends_failed)}};
-        if (lobby_changed(m.tx_bridge_state,m.tx_bridge_recorded,operations)) mhnet_probe::post("lobby.tx.operations",operations,8);
+        if (lobby_changed(m.tx_bridge_state,m.tx_bridge_recorded,operations)) mhnet_probe::post("lobby.tx.operations", operations);
         const Field outcomes[] = {{"generation", static_cast<long long>(account.native_generation)},
             {"finalized", static_cast<long long>(bridge.sends_finalized)}, {"refused", static_cast<long long>(bridge.native_refused)},
             {"expired", static_cast<long long>(bridge.native_expired)}, {"stale", static_cast<long long>(bridge.native_stale)},
             {"flushed", static_cast<long long>(bridge.native_flushed)}, {"socket_refused", static_cast<long long>(io.send_refused)},
             {"completions", static_cast<long long>(bridge.completions)}};
-        if (lobby_changed(m.tx_outcome_state,m.tx_outcome_recorded,outcomes)) mhnet_probe::post("lobby.tx.outcomes",outcomes,8);
+        if (lobby_changed(m.tx_outcome_state,m.tx_outcome_recorded,outcomes)) mhnet_probe::post("lobby.tx.outcomes", outcomes);
         const Field queue[] = {{"pushed", static_cast<long long>(q.pushed)}, {"popped", static_cast<long long>(q.popped)},
             {"flushed", static_cast<long long>(q.flushed)}, {"depth", static_cast<long long>(q.depth)},
             {"full", static_cast<long long>(q.full)}, {"closed", static_cast<long long>(q.closed)},
             {"too_large", static_cast<long long>(q.too_large)}, {"high_water", static_cast<long long>(q.high_water)}};
-        if (lobby_changed(m.tx_queue_state,m.tx_queue_recorded,queue)) mhnet_probe::post("lobby.tx.queue",queue,8);
+        if (lobby_changed(m.tx_queue_state,m.tx_queue_recorded,queue)) mhnet_probe::post("lobby.tx.queue", queue);
         // Stage 4D.3E.2C Guild Card relay (existing change-only probe lines).
         const auto& g = s.guild_card;
         const Field card_flow[] = {{"chunks_in", static_cast<long long>(g.chunks_in)}, {"chunks_out", static_cast<long long>(g.chunks_out)},
             {"acks_forwarded", static_cast<long long>(g.acks_forwarded)}, {"relay_acks", static_cast<long long>(g.relay_acks)},
             {"acks_consumed", static_cast<long long>(g.acks_consumed)}, {"final", static_cast<long long>(g.final_results)},
             {"broadcasts", static_cast<long long>(g.broadcasts)}, {"rx_records", static_cast<long long>(s.lobby_rx_card)}};
-        if (lobby_changed(m.card_flow_state,m.card_flow_recorded,card_flow)) mhnet_probe::post("lobby.guildcard",card_flow,8);
+        if (lobby_changed(m.card_flow_state,m.card_flow_recorded,card_flow)) mhnet_probe::post("lobby.guildcard", card_flow);
         const Field card_fault[] = {{"unrepresentable", static_cast<long long>(g.unrepresentable)}, {"unexpected", static_cast<long long>(g.unexpected)},
             {"no_transfer", static_cast<long long>(g.no_transfer)}, {"capacity", static_cast<long long>(g.capacity)},
             {"expired", static_cast<long long>(g.expired)}, {"forgotten", static_cast<long long>(g.forgotten)},
             {"stale", static_cast<long long>(s.card_stale)}, {"refused", static_cast<long long>(s.card_rx_refused + s.card_no_peer + g.unknown_recipient)}};
-        if (lobby_changed(m.card_fault_state,m.card_fault_recorded,card_fault)) mhnet_probe::post("lobby.guildcard.fault",card_fault,8);
+        if (lobby_changed(m.card_fault_state,m.card_fault_recorded,card_fault)) mhnet_probe::post("lobby.guildcard.fault", card_fault);
     }
     // Stage 4C.3C receive-only (values only; change-only). Owner reception and native delivery.
     if (lobby_receive_mode(r)) {
@@ -918,7 +952,7 @@ void monitor() noexcept {
                 {"staged_discarded", static_cast<long long>(s.barrier_staged_discarded)},
                 {"generation", static_cast<long long>(ledger.token.generation)}, {"epoch", static_cast<long long>(ledger.token.epoch)},
                 {"revision", static_cast<long long>(ledger.token.revision)}};
-            mhnet_probe::post("lobby.barrier", f, 8); mhnet_probe::post("lobby.barrier.io", io, 7);
+            mhnet_probe::post("lobby.barrier", f); mhnet_probe::post("lobby.barrier.io", io);
             m.barrier_state = state; m.barrier_recorded = true;
         }
         const NativeReceiveSnapshot rx = ledger.receive;
@@ -953,7 +987,7 @@ void log_info_flags(NSDictionary* info) {
         prefix = (s && std::strncmp(s, kExpectedBundleId, std::strlen(kExpectedBundleId)) == 0) ? 1 : 0;
     }
     const Field f[] = {{"local_network_usage", usage}, {"bundle_id", bundle}, {"bundle_id_prefix", prefix}};
-    mhnet_probe::post("info", f, 3);
+    mhnet_probe::post("info", f);
 }
 
 // After a state change that may produce an owner command.
@@ -990,7 +1024,7 @@ unsigned char h_sc_flags(void* target, std::uint32_t* flags) {
             r->adapter.authenticate_player();                           // Single-flight, once per process.
             const bool mhnet = r->adapter.mode() == BackendMode::mhnet;
             const Field f[] = {{"mode", static_cast<long long>(r->adapter.mode())}, {"config", static_cast<long long>(r->adapter.config_status())}};
-            mhnet_probe::post("reachability.gate", f, 2, mhnet ? "mhnet: legacy Capcom check bypassed" : "original");
+            mhnet_probe::post("reachability.gate", f, mhnet ? "mhnet: legacy Capcom check bypassed" : "original");
             if (mhnet) { *flags = kReachable; g_gate_overrides.fetch_add(1); return 1; }
         }
     }
@@ -1028,7 +1062,7 @@ void h_authenticatePlayer(id self, SEL cmd) {
     const BackendMode mode = r->adapter.mode();
     if (!r->mode_logged.exchange(true)) {
         const Field f[] = {{"mode", static_cast<long long>(mode)}, {"config", static_cast<long long>(r->adapter.config_status())}};
-        mhnet_probe::post("backend.selected", f, 2, mode == BackendMode::mhnet ? "mhnet" : "pass_through");
+        mhnet_probe::post("backend.selected", f, mode == BackendMode::mhnet ? "mhnet" : "pass_through");
         os_log(OS_LOG_DEFAULT, "MHNet backend %{public}s", mode == BackendMode::mhnet ? "mhnet" : "pass_through");
         // A started owner with a configuration the adapter still refused (unreachable: the loader
         // validates the MAC): stop it permanently, nothing is connected.
@@ -1389,7 +1423,7 @@ void h_setForceDisconnect(id self, SEL cmd, bool value) {
 // NativeStreamSlots with the original GameCenterSupport return contract; the owner thread connects
 // them to Session PTP handles. matchingFlg gates connect/accept/send/recv like the originals.
 void tcp_note(const char* name, int r) {
-    if (mhnet_probe::allow(cTcp)) { const Field f[] = {{"result", r}}; mhnet_probe::post("tcp.unsupported", f, 1, name); }
+    if (mhnet_probe::allow(cTcp)) { const Field f[] = {{"result", r}}; mhnet_probe::post("tcp.unsupported", f, name); }
 }
 NativeStreamSlots* questnet_streams() {
     Runtime* r = runtime();
@@ -1517,7 +1551,7 @@ Method own_method(Class cls, SEL selector) {
 
 void log_status(const char* detail, MHNetNativeStatus status) {
     const Field f[] = {{"status", status}};
-    mhnet_probe::post("install", f, 1, detail);
+    mhnet_probe::post("install", f, detail);
     os_log(OS_LOG_DEFAULT, "MHNet install status=%d %{public}s", status, detail ? detail : "");
 }
 
@@ -1586,7 +1620,7 @@ extern "C" MHNetNativeStatus mhnet_native_install(const char* class_name) {
     for (unsigned c = 0; c < cChannelCount; ++c) mhnet_probe::set_channel_name(c, channel_name(c));
     g_installed.store(true);
     const Field f[] = {{"status", MHNetNativeInstalled}, {"hooks", kSpecCount}};
-    mhnet_probe::post("install", f, 2, class_name);
+    mhnet_probe::post("install", f, class_name);
     os_log(OS_LOG_DEFAULT, "MHNet installed %u hooks on %{public}s", kSpecCount, class_name);
     install_reachability_gate();
     return MHNetNativeInstalled;
@@ -1604,7 +1638,7 @@ extern "C" MHNetNativeStatus mhnet_native_initialize(const char* documents) {
     const bool diagnostics = opened == mhnet_probe::OpenStatus::ok || opened == mhnet_probe::OpenStatus::already_open;
     if (diagnostics) {
         const Field f[] = {{"pid", getpid()}, {"main", mhnet_probe::is_main_thread() ? 1 : 0}};
-        mhnet_probe::post("loaded", f, 2, kVersion);
+        mhnet_probe::post("loaded", f, kVersion);
         @autoreleasepool { log_info_flags([[NSBundle mainBundle] infoDictionary]); }
     }
     if (!runtime()) {

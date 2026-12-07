@@ -1,4 +1,5 @@
 #include "mhnet/ptp_transport.hpp"
+#include <cerrno>
 #include <algorithm>
 #include <limits>
 #include <new>
@@ -52,9 +53,32 @@ void PtpTransport::finish_write(std::size_t i, Status status, std::int32_t error
     outcomes_[outcome_count_++] = {{writes_[i]->token.operation, status, error, c ? c->peer.value_or(MacAddress{}) : MacAddress{}}, PtpOperationKind::send, {}};
     writes_[i].reset();
 }
-void PtpTransport::invalidate(Connection& c, Status status, std::int32_t error, bool keep_receive) noexcept {
+const char* ptp_termination_name(PtpTermination t) noexcept {
+    switch (t) {
+    case PtpTermination::none: return "none";
+    case PtpTermination::orderly_eof: return "orderly_eof";
+    case PtpTermination::peer_reset_receive: return "peer_reset_receive";
+    case PtpTermination::peer_reset_send: return "peer_reset_send";
+    case PtpTermination::receive_error: return "receive_error";
+    case PtpTermination::send_error: return "send_error";
+    case PtpTermination::stream_fault: return "stream_fault";
+    case PtpTermination::write_timeout: return "write_timeout";
+    case PtpTermination::connect_failed: return "connect_failed";
+    case PtpTermination::local_close: return "local_close";
+    case PtpTermination::peer_removed: return "peer_removed";
+    case PtpTermination::membership_ended: return "membership_ended";
+    }
+    return "unknown";
+}
+bool ptp_peer_terminated(PtpTermination t) noexcept {
+    return t == PtpTermination::orderly_eof || t == PtpTermination::peer_reset_receive || t == PtpTermination::peer_reset_send;
+}
+void PtpTransport::invalidate(Connection& c, Status status, std::int32_t error, bool keep_receive, PtpTermination reason) noexcept {
     const auto resource = c.resource; c.resource = 0;
-    if (c.phase != PtpPhase::draining_eof) c.orderly_eof = status == Status::disconnected && keep_receive;
+    if (c.phase != PtpPhase::draining_eof) {
+        c.orderly_eof = status == Status::disconnected && keep_receive;
+        if (c.termination == PtpTermination::none) { c.termination = reason; c.termination_error = error; }
+    }
     c.phase = PtpPhase::draining_eof;
     complete(c, status, error);
     for (std::size_t i = 0; i < writes_.size(); ++i) if (writes_[i] && same_handle(writes_[i]->token.operation.handle, c.key)) finish_write(i, status, error);
@@ -62,19 +86,19 @@ void PtpTransport::invalidate(Connection& c, Status status, std::int32_t error, 
     if (resource) io_.close(resource);
 }
 void PtpTransport::reset(Status reason) noexcept {
-    for (auto& c : connections_) if (c) { invalidate(*c, reason); c.reset(); }
+    for (auto& c : connections_) if (c) { invalidate(*c, reason, 0, false, PtpTermination::membership_ended); c.reset(); }
 }
 Status PtpTransport::synchronize() noexcept {
     const auto valid = options_status(); if (valid != Status::ok) return valid;
     const auto gen = registry_.generation();
     for (auto& c : connections_) if (c && (!registry_.membership_active() || c->key.generation != gen)) {
-        invalidate(*c, Status::stale_generation); c.reset();
+        invalidate(*c, Status::stale_generation, 0, false, PtpTermination::membership_ended); c.reset();
     }
     if (!registry_.membership_active()) return Status::missing_membership;
     PeerSnapshot s; const auto status = transport_snapshot(registry_, gen, s); if (status != Status::ok) return status;
     for (auto& c : connections_) if (c && c->peer) {
         const auto* p = member(s, *c->peer);
-        if (!p || p->local || p->peer.ipv4 != c->remote.ipv4) { invalidate(*c, Status::retiring_identity); c.reset(); }
+        if (!p || p->local || p->peer.ipv4 != c->remote.ipv4) { invalidate(*c, Status::retiring_identity, 0, false, PtpTermination::peer_removed); c.reset(); }
     }
     return Status::ok;
 }
@@ -124,7 +148,7 @@ Status PtpTransport::begin(Connection& c, PtpOperationKind kind, TransportOperat
     const auto status = kind == PtpOperationKind::connect ? io_.request_connect(c.resource, c.remote) : io_.request_accept(c.resource);
     if (status != Status::ok) {
         complete(c, status);
-        if (kind == PtpOperationKind::connect) invalidate(c, status);
+        if (kind == PtpOperationKind::connect) invalidate(c, status, 0, false, PtpTermination::connect_failed);
     }
     return Status::pending; // Admission/notification; inspect outcome on immediate simulated failure.
 }
@@ -153,7 +177,7 @@ Status PtpTransport::complete_connect(TransportOperation op, Status result, std:
     if (!c->pending || c->pending->kind != PtpOperationKind::connect || !same_operation(c->pending->token, op)) return Status::stale_operation;
     if (result == Status::would_block) return result;
     if (result == Status::ok) { c->phase = PtpPhase::connected; complete(*c, result); }
-    else invalidate(*c, result, error);
+    else invalidate(*c, result, error, false, PtpTermination::connect_failed);
     return Status::ok;
 }
 Status PtpTransport::complete_accept(TransportOperation op, Status result, TransportEndpoint remote, PtpAccepted& out, std::int32_t error) noexcept {
@@ -220,7 +244,12 @@ Status PtpTransport::report_write(TransportWriteToken token, TransportWriteResul
     auto& w = *writes_[slot];
     if (result.disposition == TransportWriteDisposition::failure) {
         if (result.bytes != 0) return Status::invalid_argument;
-        invalidate(*c, Status::transport_failure, result.error); return Status::ok;
+        // Stage 4E.4: the peer's reset seen by a send (EPIPE/ECONNRESET) keeps the received bytes for
+        // draining, like an EOF; any other send error is a local/path failure as before.
+        const bool reset = result.error == EPIPE || result.error == ECONNRESET;
+        invalidate(*c, Status::transport_failure, result.error, reset,
+                   reset ? PtpTermination::peer_reset_send : PtpTermination::send_error);
+        return Status::ok;
     }
     if ((result.disposition != TransportWriteDisposition::progress && result.disposition != TransportWriteDisposition::would_block) || result.error != 0 ||
         result.bytes > w.bytes.size() - w.token.offset || (result.disposition == TransportWriteDisposition::would_block && result.bytes != 0)) return Status::invalid_argument;
@@ -252,11 +281,16 @@ Status PtpTransport::receive(TransportHandle h, std::size_t capacity, TransportB
 Status PtpTransport::eof(TransportHandle h) noexcept {
     Connection* c{}; const auto status = ready(h, c); if (status != Status::ok) return status;
     if (c->phase != PtpPhase::connected) return Status::invalid_state;
-    invalidate(*c, Status::disconnected, 0, true); return Status::ok;
+    invalidate(*c, Status::disconnected, 0, true, PtpTermination::orderly_eof); return Status::ok;
 }
 Status PtpTransport::transport_failed(TransportHandle h, std::int32_t error) noexcept {
     Connection* c{}; const auto status = ready(h, c); if (status != Status::ok) return status;
-    invalidate(*c, Status::transport_failure, error); return Status::ok;
+    // Stage 4E.4: error 0 is MHNet's own stream fault (malformed frame, capacity); ECONNRESET is the
+    // peer's reset and keeps the received bytes for draining; other errors are path failures.
+    const bool reset = error == ECONNRESET;
+    invalidate(*c, Status::transport_failure, error, reset,
+               reset ? PtpTermination::peer_reset_receive : error == 0 ? PtpTermination::stream_fault : PtpTermination::receive_error);
+    return Status::ok;
 }
 Status PtpTransport::cancel(TransportOperation op) noexcept {
     Connection* c{}; const auto status = ready(op.handle, c); if (status != Status::ok) return status;
@@ -281,19 +315,20 @@ Status PtpTransport::advance_time(TransportTime now) noexcept {
         const auto timeout = c->pending->kind == PtpOperationKind::connect ? options_.connect_timeout_ms : options_.accept_timeout_ms;
         if (now - c->pending->started >= timeout) {
             if (c->pending->kind == PtpOperationKind::accept) complete(*c, Status::timeout);
-            else invalidate(*c, Status::timeout);
+            else invalidate(*c, Status::timeout, 0, false, PtpTermination::connect_failed);
         }
     }
     for (auto& c : connections_) if (c && c->phase == PtpPhase::connected) {
         for (const auto& w : writes_) if (w && same_handle(w->token.operation.handle, c->key) && now - w->queued >= options_.write_timeout_ms) {
-            invalidate(*c, Status::timeout); break;
+            invalidate(*c, Status::timeout, 0, false, PtpTermination::write_timeout); break;
         }
     }
     return Status::ok;
 }
 Status PtpTransport::view(TransportHandle h, PtpConnectionView& out) noexcept {
     Connection* c{}; const auto status = ready(h, c); if (status != Status::ok) return status;
-    PtpConnectionView v{c->key, c->phase, c->resource, c->local, c->remote, c->peer, 0, c->received.size(), 0, {}, c->orderly_eof};
+    PtpConnectionView v{c->key, c->phase, c->resource, c->local, c->remote, c->peer, 0, c->received.size(), 0, {}, c->orderly_eof,
+                        c->termination, c->termination_error};
     if (c->pending) v.pending = c->pending->token;
     for (const auto& w : writes_) if (w && same_handle(w->token.operation.handle, h)) { v.outbound_bytes += w->bytes.size() - w->token.offset; ++v.writes; }
     out = v; return Status::ok;
