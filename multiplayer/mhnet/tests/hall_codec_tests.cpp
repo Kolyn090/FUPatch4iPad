@@ -6,6 +6,7 @@
 #include "test_support.hpp"
 
 #include <algorithm>
+#include <array>
 #include <string>
 
 using namespace mhnet;
@@ -531,8 +532,24 @@ void quest_workflow() {
         std::copy(broadcast.begin(), broadcast.end(), bad.begin() + 10);
         fails(f, f.context(d), bad, Status::malformed_record);
         bad = quest_roster(form); bad[sh] = 4; fails(f, f.context(d), bad, Status::malformed_record);
-        // The unchanged 768-byte cap rejects a four-person roster in BOTH layouts.
-        bad = quest_roster(form, {2, 3, 1, 2}); fails(f, f.context(d), bad, Status::too_large);
+        // Stage 4E.2: three- and four-person rosters translate at their exact original sizes
+        // (6605 = 1 + count x 193 PSP / 227 native: four entries are 773 / 909 bytes).
+        CHECK(f.registry->connect(f.generation, peer(4)) == Status::ok);
+        ok(f, d, quest_roster(form, {2, 3, 1}), quest_roster(!form, {2, 3, 1}));
+        ok(f, d, quest_roster(form, {2, 3, 1, 4}), quest_roster(!form, {2, 3, 1, 4}));
+        ok(f, d, quest_roster(form, {4, 1, 3, 2}), quest_roster(!form, {4, 1, 3, 2}));   // emitted order kept
+        CHECK(quest_roster(form, {2, 3, 1, 4}).size() == (form ? 20U + 773 : 30U + 909));
+        if (!form) { const auto p = datagram(quest_roster(form, {2, 3, 1, 4})); CHECK(native::outbound_lobby_eligible(p.data(), p.size())); }
+        bad = quest_roster(form, {2, 3, 1, 2}); fails(f, f.context(d), bad, Status::malformed_record);   // duplicate
+        // Only the exact four-entry size passes the cap: one extra byte, or a fifth entry, does not.
+        bad = quest_roster(form, {2, 3, 1, 4}); bad.push_back(0); put16(bad, 4, static_cast<std::uint16_t>(bad.size() - sh));
+        fails(f, f.context(d), bad, Status::too_large);
+        bad = quest_roster(form, {2, 3, 1, 4}); bad.pop_back(); put16(bad, 4, static_cast<std::uint16_t>(bad.size() - sh));
+        fails(f, f.context(d), bad, Status::too_large);
+        bad = quest_roster(form, {2, 3, 1, 4, 2}); fails(f, f.context(d), bad, Status::too_large);
+        fails(f, f.context(d, false), quest_roster(form, {2, 3, 1, 4}), Status::too_large);          // capability gate
+        CHECK(f.registry->remove(f.generation, peer(4).mac) == Status::ok);
+        CHECK(f.registry->release_retiring(f.generation, peer(4).mac) == Status::ok);
         for (const auto& packet : {ad, quest_join(form), quest_roster(form)}) {
             for (std::size_t nbytes = 0; nbytes < packet.size(); ++nbytes) {
                 LobbyBytes out = sentinel;
@@ -638,8 +655,42 @@ void departure_workflow() {
         bad(roster(form, 0, {2, 1}, 2), Status::malformed_record);                               // sent to the host itself
         bad(roster(form, 1, {2, 3}), Status::malformed_record);                                  // recipient absent
         bad(roster(form, 1, {2, 1}, 0), Status::malformed_record);                               // broadcast roster
-        bad(roster(form, 2, {2, 3, 1}), Status::unsupported_schema);                             // three hunters
-        bad(roster(form, 3, {2, 3, 4, 1}), Status::too_large);                                   // four exceed the cap
+        // Stage 4E.2: three and four hunters at every local index, host first or not, exact sizes
+        // (6704 = 2 + count x 193 PSP / 227 native; four entries are 774 / 910 bytes).
+        CHECK(f.registry->connect(f.generation, peer(4)) == Status::ok);
+        ok(f, d, roster(form, 2, {2, 3, 1}), roster(!form, 2, {2, 3, 1}));
+        ok(f, d, roster(form, 0, {1, 2, 3}), roster(!form, 0, {1, 2, 3}));
+        ok(f, d, roster(form, 1, {3, 1, 2}), roster(!form, 1, {3, 1, 2}));
+        for (unsigned local = 0; local < 4; ++local) {
+            std::array<unsigned, 4> ids{}; // Local hunter (peer 1) at index `local`, others 2, 3, 4 in order.
+            for (unsigned i = 0, next = 2; i < 4; ++i) ids[i] = i == local ? 1 : next++;
+            const auto in = rec(form, 0x6704, 0x10, 0, 1, [&] {
+                LobbyBytes body{static_cast<std::uint8_t>(local), 4};
+                for (unsigned i = 0; i < 4; ++i) append(body, entry(form, i, ids[i]));
+                return body; }());
+            const auto out = rec(!form, 0x6704, 0x10, 0, 1, [&] {
+                LobbyBytes body{static_cast<std::uint8_t>(local), 4};
+                for (unsigned i = 0; i < 4; ++i) append(body, entry(!form, i, ids[i]));
+                return body; }());
+            CHECK(in.size() == (form ? 20U + 774 : 30U + 910));
+            ok(f, d, in, out);
+            CHECK(indexed_roster_count(f.context(d), view(datagram(in))) == 4);
+            if (!form) { const auto p = datagram(in); CHECK(native::outbound_lobby_eligible(p.data(), p.size())); }
+        }
+        CHECK(indexed_roster_count(f.context(d), view(datagram(roster(form, 2, {2, 3, 1})))) == 3);
+        CHECK(indexed_roster_count(f.context(d), view(datagram(roster(form, 1, {2, 1})))) == 2);
+        CHECK(indexed_roster_count(f.context(d), view(datagram(cases[0].first))) == 0);       // not a 6704
+        CHECK(indexed_roster_count(f.context(d, false), view(datagram(roster(form, 1, {2, 1})))) == 0);
+        bad(roster(form, 3, {2, 3, 4, 2}), Status::malformed_record);                             // duplicate in four
+        bad(roster(form, 2, {2, 3, 4, 1}), Status::malformed_record);                             // recipient not at local
+        bad(roster(form, 3, {4, 3, 2, 1}, 3), Status::malformed_record);                          // recipient 3 sits at 1
+        r = roster(form, 3, {2, 3, 4, 1}); r[sh + 1] = 3; bad(r, Status::malformed_record);      // count mismatch
+        r = roster(form, 3, {2, 3, 4, 1}); r.push_back(0); put16(r, 4, static_cast<std::uint16_t>(r.size() - sh));
+        bad(r, Status::too_large);                                                                // not the exact size
+        bad(roster(form, 3, {2, 3, 4, 1, 2}), Status::too_large);                                 // five entries
+        CHECK(f.registry->remove(f.generation, peer(4).mac) == Status::ok);
+        bad(roster(form, 3, {2, 3, 4, 1}), Status::missing_membership);                           // departed member
+        CHECK(f.registry->release_retiring(f.generation, peer(4).mac) == Status::ok);
         bad(roster(form, 0, {2}), Status::malformed_record);                                     // one-entry roster
         r = roster(form, 1, {2, 1}); r[sh + 2 + 1 + (form ? 10 : 18) + 2 + 18] = 1;              // descriptor not NUL-terminated
         bad(r, Status::malformed_record);
@@ -663,7 +714,7 @@ void departure_workflow() {
     rejected(rec(false, 0x6701, 2, 5, 0, {}));           // broadcast result
     rejected(rec(false, 0x6705, 2, 5, 1, {1}));
     rejected(rec(false, 0x6705, 1, 5, 1, {}));
-    rejected(roster(false, 2, {2, 3, 1}));
+    rejected(roster(false, 3, {2, 3, 4, 1, 2}));          // five entries exceed every original size
 }
 // Stage 4D.3E.1: directed item (6/7/8) and Felyne (17/18) exchange. Payloads are synthetic.
 LobbyBytes item(std::uint16_t id, std::uint16_t qty, bool result = false, std::uint32_t status = 0) {

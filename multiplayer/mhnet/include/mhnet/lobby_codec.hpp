@@ -18,6 +18,9 @@ inline constexpr std::size_t kMaxLobbyBodyBytes = 768;
 // senders: PSP X 0x2FC (body 786), native relay form X 20 + 752 (body 794). Every other record
 // keeps the 768-byte cap.
 inline constexpr std::size_t kMaxGuildCardBodyBytes = 794;
+// Stage 4E.2 (section 35): four-entry quest rosters only, at their exact original sizes: 6605
+// PSP 773 / native 909 and 6704 PSP 774 / native 910 (the largest). Every other record keeps 768.
+inline constexpr std::size_t kMaxQuestRosterBodyBytes = 910;
 inline constexpr std::size_t kMaxLobbyDatagramBytes = 8192;
 inline constexpr std::size_t kMaxLobbyStreams = 2 * kMaxPeers;
 
@@ -73,6 +76,11 @@ LobbyResult inspect_lobby_route(const LobbyContext& context, LobbyInput input, L
 // and health checks remain each caller's own admission rules.
 Status preflight_outbound_lobby_route(const LobbyContext& context, const MacAddress& outer_destination,
                                       LobbyInput input, LobbyRoute& route) noexcept;
+
+// Stage 4E.2: participant count (2..4) of the indexed quest roster 0x6704 carried by a datagram
+// that the header parser accepts under context (allowlist and experimental gate included); 0
+// when it carries none or the layout is rejected. Read-only; grants no translation or delivery.
+std::uint8_t indexed_roster_count(const LobbyContext& context, LobbyInput datagram) noexcept;
 
 // Stage 4D.1 transmission shape gate for one complete native quest record. Uses the
 // same bounded schema table as translation. Identity/body semantics still require the codec.

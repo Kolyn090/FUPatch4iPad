@@ -4,6 +4,7 @@
 #include "mhnet/ptp_socket.hpp"
 #include "pdp_bridge_fixture.hpp"
 
+#include <algorithm>
 #include <deque>
 #include <map>
 #include <cerrno>
@@ -255,6 +256,118 @@ void gameplay_datagrams() {
     CHECK(w.s->pdp_receive_gameplay(g, d).status == Status::would_block);
 }
 
+// Stage 4E.2: four hunters. The participant count comes from the translated 0x6704 roster (inbound
+// from a PSP host, outbound from a native host), then governs PTP streams and PDP 20001 for every
+// participant index. Local hunter = peer 1 at index 1; host peer 2 at index 0; peers 3, 4 at 2, 3.
+void four_hunter_session() {
+    const PeerConfig p3 = peer(3, {10, 0, 0, 3}), p4 = peer(4, {10, 0, 0, 4});
+    FakeTcp tcp; FakeUdp udp; PdpSocketIo pdp{udp}; PtpSocketIo ptp{tcp}; DataSocketIo io{pdp, ptp};
+    auto c = configuration(kLocal, true); c.questnet_gameplay = true; c.ptp.ephemeral_connector_ports = true;
+    std::unique_ptr<Session> s; CHECK(Session::create(c, io, s) == Status::ok);
+    const auto control = join(*s, {kRemote, p3, p4});
+    PtpBridge bridge(*s, ptp);
+    TransportHandle g, lobby;
+    CHECK(s->pdp_acquire(20001, g) == Status::ok && s->pdp_acquire(10000, lobby) == Status::ok);
+    std::vector<TransportOperation> ops;
+    // Before any roster: Stage 4D two-hunter scope, index 2 is outside it.
+    CHECK(s->quest_participants() == 0);
+    const auto from2 = frame(3, 2, {movement(false, 3)});
+    CHECK(s->pdp_send_gameplay(g, kRemote.mac, {from2.data(), from2.size()}, ops) == Status::malformed_record);
+    // A PSP host's three-hunter roster, then its four-hunter roster, received and translated.
+    const auto three = indexed_roster(true, 1, {kRemote.mac, kLocal.mac, p3.mac}, kLocal.mac);
+    CHECK(s->pdp_incoming(lobby, {kRemote.ipv4, 10000}, 10000, {three.data(), three.size()}) == Status::ok);
+    PdpDatagram d; CHECK(s->receive_lobby(lobby, d).status == Status::ok && d.bytes.size() == 4 + 30 + 2 + 3 * 227);
+    CHECK(s->quest_participants() == 3);
+    const auto from3 = frame(3, 3, {movement(false, 4)});
+    CHECK(s->pdp_send_gameplay(g, kRemote.mac, {from3.data(), from3.size()}, ops) == Status::malformed_record);
+    const auto four = indexed_roster(true, 1, {kRemote.mac, kLocal.mac, p3.mac, p4.mac}, kLocal.mac);
+    CHECK(four.size() == 4 + 20 + 774);
+    CHECK(s->pdp_incoming(lobby, {kRemote.ipv4, 10000}, 10000, {four.data(), four.size()}) == Status::ok);
+    CHECK(s->receive_lobby(lobby, d).status == Status::ok && d.bytes == indexed_roster(false, 1, {kRemote.mac, kLocal.mac, p3.mac, p4.mac}, kLocal.mac));
+    CHECK(d.bytes.size() == 4 + 30 + 910 && s->quest_participants() == 4);
+    // PDP 20001: every index both ways, unicast to each remote and broadcast to all three.
+    for (unsigned sender = 0; sender < 4; ++sender) {
+        const auto native = frame(3, sender, {movement(false, sender + 1), record(sender + 1, 1, 0x2C)});
+        const auto wire = frame(3, sender, {movement(true, sender + 1), record(sender + 1, 1, 0x2C)});
+        for (const auto* to : {&kRemote, &p3, &p4}) {
+            CHECK(s->pdp_send_gameplay(g, to->mac, {native.data(), native.size()}, ops) == Status::ok && ops.size() == 1);
+            PdpPendingSend send; CHECK(s->pdp_pending(ops[0], send) == Status::ok);
+            CHECK(send.bytes == wire && send.remote.ipv4 == to->ipv4 && send.remote.port == 20001);
+            CHECK(s->pdp_report(ops[0], {TransportWriteDisposition::progress, send.bytes.size(), 0}) == Status::ok);
+        }
+        CHECK(s->pdp_send_gameplay(g, kBroadcastMac, {native.data(), native.size()}, ops) == Status::ok && ops.size() == 3);
+        std::vector<Ipv4Address> reached;
+        for (const auto op : ops) {
+            PdpPendingSend send; CHECK(s->pdp_pending(op, send) == Status::ok && send.bytes == wire); reached.push_back(send.remote.ipv4);
+            CHECK(s->pdp_report(op, {TransportWriteDisposition::progress, send.bytes.size(), 0}) == Status::ok);
+        }
+        for (const auto* to : {&kRemote, &p3, &p4}) CHECK(std::count(reached.begin(), reached.end(), to->ipv4) == 1);
+        const PeerConfig* from = sender == 0 ? &kRemote : sender == 2 ? &p3 : &p4;
+        if (sender == 1) continue;                                         // Index 1 is the local hunter.
+        CHECK(s->pdp_incoming(g, {from->ipv4, 20001}, 20001, {wire.data(), wire.size()}) == Status::ok);
+        PdpDatagram in; CHECK(s->pdp_receive_gameplay(g, in).status == Status::ok && in.bytes == native && in.source == from->mac);
+    }
+    // Full PTP topology for local index 1 (port = 20000 + higher index, section 16): connect to the
+    // host on 20001, listen for indices 2 and 3 on 20002 and 20003.
+    TransportHandle host, l2, l3; TransportOperation op;
+    CHECK(s->ptp_open(0, kRemote.mac, 1, host) == Status::ok && s->ptp_connect(host, op) == Status::pending);
+    CHECK(tcp.connected_to[100].port == 20001 && tcp.connected_to[100].ipv4 == kRemote.ipv4);
+    tcp.connect_results = {1}; CHECK(bridge.pump() == Status::ok);
+    CHECK(s->ptp_listen(2, std::nullopt, 0, l2) == Status::ok && s->ptp_listen(3, std::nullopt, 0, l3) == Status::ok);
+    CHECK(tcp.bound[101].port == 20002 && tcp.bound[102].port == 20003);
+    CHECK(s->ptp_accept(l2, op) == Status::pending && s->ptp_accept(l3, op) == Status::pending);
+    tcp.pending_accepts.push_back({201, {p3.ipv4, 50002}});
+    tcp.pending_accepts.push_back({202, {p4.ipv4, 50003}});
+    for (int i = 0; i < 4; ++i) CHECK(bridge.pump() == Status::ok);
+    SessionSnapshot snap; CHECK(s->snapshot(snap) == Status::ok);
+    std::map<int, TransportHandle> by_fd;   // 100 host, 201 index 2, 202 index 3
+    for (const auto& v : snap.connections) if (v.phase == PtpPhase::connected && v.peer) {
+        if (*v.peer == kRemote.mac) by_fd[100] = v.handle;
+        if (*v.peer == p3.mac) by_fd[201] = v.handle;
+        if (*v.peer == p4.mac) by_fd[202] = v.handle;
+    }
+    CHECK(by_fd.size() == 3);
+    // Each stream carries every participant's records (the original relays nothing; each peer sends
+    // its own frames, but the filter accepts any roster index on any stream).
+    const std::map<int, unsigned> peer_index{{100, 0}, {201, 2}, {202, 3}};
+    for (const auto& [fd, h] : by_fd) {
+        const auto own = frame(2, 1, {movement(false, 2), record(2, 3, 0x14)});            // Local index 1.
+        CHECK(s->ptp_send_gameplay(h, {own.data(), own.size()}) == Status::ok);
+        const unsigned idx = peer_index.at(fd);
+        // record() fills the monster slot byte with 0x34 (>= 20 slots), so that record is removed.
+        const auto in = frame(2, idx, {movement(true, idx + 1), record(idx + 1, 3, 0x14), record(8, 4, 0x3C)});
+        tcp.inbox[fd].push_back(in);
+    }
+    for (int i = 0; i < 8; ++i) CHECK(bridge.pump() == Status::ok);
+    for (const auto& [fd, h] : by_fd) {
+        CHECK(tcp.sent[fd] == frame(2, 1, {movement(true, 2), record(2, 3, 0x14)}));
+        const unsigned idx = peer_index.at(fd);
+        Bytes got; CHECK(s->ptp_receive_gameplay(h, 4096, got) == Status::ok);
+        CHECK(got == frame(2, idx, {movement(false, idx + 1), record(idx + 1, 3, 0x14)}));
+        CHECK(!tcp.is_closed(fd));
+    }
+    CHECK(s->quest_participants() == 4);
+    // Departure: index 3 leaves the PRO group mid-quest. Indices are never renumbered, so the count
+    // stays 4 and the remaining hunters (indices 0 and 2) keep exchanging records.
+    const ProBytes leave{3, 10, 0, 0, 4};
+    CHECK(s->receive_control(control, {leave.data(), leave.size()}) == Status::ok); collect(*s);
+    for (int i = 0; i < 4; ++i) CHECK(bridge.pump() == Status::ok);
+    CHECK(s->quest_participants() == 4);
+    const auto later = frame(2, 2, {record(3, 7, 4)});
+    tcp.inbox[201].push_back(later);
+    for (int i = 0; i < 4; ++i) CHECK(bridge.pump() == Status::ok);
+    Bytes got; CHECK(s->ptp_receive_gameplay(by_fd[201], 4096, got) == Status::ok && got == later);
+    const auto pdp_later = frame(3, 2, {movement(true, 3)});
+    CHECK(s->pdp_incoming(g, {p3.ipv4, 20001}, 20001, {pdp_later.data(), pdp_later.size()}) == Status::ok);
+    CHECK(s->pdp_receive_gameplay(g, d).status == Status::ok && d.bytes == frame(3, 2, {movement(false, 3)}));
+    CHECK(s->pdp_send_gameplay(g, p4.mac, {from3.data(), from3.size()}, ops) != Status::ok);        // Departed peer.
+    // Outbound: a native host's roster (local = host at index 0) also sets the count.
+    const auto native3 = indexed_roster(false, 2, {kLocal.mac, kRemote.mac, p3.mac}, p3.mac);
+    CHECK(s->send_lobby(lobby, p3.mac, {native3.data(), native3.size()}, ops) == Status::ok && s->quest_participants() == 3);
+    CHECK(s->pdp_send_gameplay(g, p3.mac, {from3.data(), from3.size()}, ops) == Status::malformed_record);
+    CHECK(s->pdp_send_gameplay(g, p3.mac, {from2.data(), from2.size()}, ops) == Status::ok && ops.size() == 1);
+}
+
 void native_slot_contract() {
     using namespace mhnet::native;
     NativeStreamSlots slots;
@@ -331,6 +444,7 @@ void native_slot_contract() {
 }
 
 void suite() {
+    four_hunter_session();
     configuration_gates();
     connector_stream();
     eof_and_failure_cleanup();

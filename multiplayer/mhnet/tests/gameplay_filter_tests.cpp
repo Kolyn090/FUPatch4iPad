@@ -102,8 +102,8 @@ void monster_family8() {
                 CHECK(pass(d, f) == f);                                             // Exact bytes, header, vector.
             }
         }
-        // Handover index must name a game participant (0..participants-1; Stage 4D scope is 2 hunters).
-        for (const std::uint8_t p : {std::uint8_t{2}}) for (std::uint8_t idx = 0; idx < 6; ++idx) {
+        // Handover index must name a game participant (0..participants-1; 2-4 hunters, Stage 4E.2).
+        for (const std::uint8_t p : {std::uint8_t{2}, std::uint8_t{3}, std::uint8_t{4}}) for (std::uint8_t idx = 0; idx < 6; ++idx) {
             const auto f = frame(2, 0, {enemy(4, 3, idx)});
             Bytes o; GameplayFilterStats st;
             CHECK(run_n(d, p, f, o, st) == Status::ok);
@@ -329,8 +329,10 @@ void invalid_and_unresolved() {
         // A frame whose records were all removed is dropped; a vector-only frame keeps its vector.
         CHECK(run(d, frame(2, 1, {record(2, 1, 0x2C)}, true), out, s) == Status::ok && !out.empty());
         CHECK(run(d, frame(2, 1, {record(8, 1, 4)}, true), out, s) == Status::ok && out == frame(2, 1, {}, true));
-        GameplayFilterContext bad; bad.direction = d; bad.participants = 4;
-        CHECK(filter_gameplay_frame(bad, {f.data(), f.size()}, out, s) == Status::invalid_argument);
+        for (const std::uint8_t n : {std::uint8_t{0}, std::uint8_t{1}, std::uint8_t{5}, std::uint8_t{0xFF}}) {
+            GameplayFilterContext bad; bad.direction = d; bad.participants = n;
+            CHECK(filter_gameplay_frame(bad, {f.data(), f.size()}, out, s) == Status::invalid_argument);
+        }
     }
 }
 
@@ -368,6 +370,77 @@ void stream_reassembly() {
     CHECK(u.feed({a.data() + 10, a.size() - 10}, out) == Status::ok && out == expected_a);
 }
 
+// Stage 4E.2 (section 35): 2-4 participants from the 6704 roster. Sender index, family = index + 1,
+// translations, supply box requester and monster controller all follow the count.
+void four_hunters() {
+    for (const auto d : {P2N, N2P}) {
+        const bool to_native = d == P2N;
+        for (std::uint8_t p = 2; p <= 4; ++p) for (unsigned sender = 0; sender < 4; ++sender) {
+            const unsigned family = sender + 1;
+            const auto f = frame(2, sender, {loaded(family, 150, 100), record(family, 3, 0x14), record(family, 7, 4)}, true);
+            Bytes out{0xEE}; GameplayFilterStats st;
+            const auto s = run_n(d, p, f, out, st);
+            if (sender < p) CHECK(s == Status::ok && out == f && st.records_forwarded == 3);
+            else CHECK(s == Status::malformed_record && st.frames_malformed == 1);   // index outside the roster
+            if (sender >= p) continue;
+            // Movement, area (subtype 2) and health (subtype 14) translate for every index.
+            const Fields area{0x10000, 0x5, 3, 0xC, 9, 0x0102};
+            const Vitals hp{7, 2, 1, 0x1234, 61, 100};
+            const auto psp = frame(3, sender, {movement(true, family), status(true, family, area), vitals(true, family, hp)});
+            const auto native = frame(3, sender, {movement(false, family), status(false, family, area), vitals(false, family, hp)});
+            out.clear(); st = {};
+            CHECK(run_n(d, p, to_native ? psp : native, out, st) == Status::ok && out == (to_native ? native : psp));
+            CHECK(st.records_translated == 3);
+            // A record claiming another hunter's family is removed (only the sender's own records).
+            const unsigned other = (sender + 1) % p + 1;
+            out.clear(); st = {};
+            CHECK(run_n(d, p, frame(2, sender, {record(other, 3, 0x14)}), out, st) == Status::ok && out.empty() && st.records_dropped == 1);
+            // Supply box: request from this hunter, host reply naming it, any sender may carry them.
+            const auto request = supply(1, static_cast<std::uint8_t>(sender), 17, 0, 0);
+            const auto reply = supply(2, static_cast<std::uint8_t>(sender), 17, 1U << sender, 0);
+            const auto sf = frame(2, sender, {request, reply});
+            out.clear(); CHECK(run_n(d, p, sf, out, st) == Status::ok && out == sf);
+        }
+        // Requester outside the roster is removed; the frame survives.
+        for (std::uint8_t p = 2; p <= 4; ++p) for (std::uint8_t req = p; req < 6; ++req) {
+            Bytes out; GameplayFilterStats st;
+            CHECK(run_n(d, p, frame(2, 0, {supply(2, req, 17, 0, 0), record(1, 7, 4)}), out, st) == Status::ok);
+            CHECK(out == frame(2, 0, {record(1, 7, 4)}) && st.records_dropped == 1);
+        }
+        // Monster authority handover across all four hunters: each controller index, from each sender.
+        for (std::uint8_t sender = 0; sender < 4; ++sender) for (std::uint8_t idx = 0; idx < 4; ++idx) {
+            const auto f = frame(2, sender, {enemy(4, 5, idx), enemy(1, 5), enemy(5, 5)});
+            Bytes out; GameplayFilterStats st;
+            CHECK(run_n(d, 4, f, out, st) == Status::ok && out == f);
+        }
+        // QuestNet control commands (readiness 1, termination progression 3/4, extra byte 2) from
+        // every index: quest start and completion run through these unchanged.
+        for (std::uint8_t sender = 0; sender < 4; ++sender) {
+            const auto f = frame(1, sender, {Bytes{4, 0, 1, 0xFF}, Bytes{5, 0, 2, 0xFF, 7}, Bytes{4, 0, 3, 0xFF}, Bytes{4, 0, 4, 0xFF}});
+            Bytes out; GameplayFilterStats st;
+            CHECK(run_n(d, 4, f, out, st) == Status::ok && out == f);
+        }
+        // Default (no roster seen) keeps the Stage 4D two-hunter scope.
+        Bytes out; GameplayFilterStats st;
+        CHECK(run(d, frame(2, 2, {record(3, 3, 0x14)}), out, st) == Status::malformed_record);
+        // Reliable stream with four participants: frames from every index in arbitrary chunks.
+        GameplayFilterContext ctx; ctx.direction = d; ctx.participants = 4;
+        GameplayStreamFilter stream(ctx);
+        Bytes in, expected;
+        for (unsigned sender = 0; sender < 4; ++sender) {
+            const auto a = frame(2, sender, {movement(to_native, sender + 1), record(sender + 1, 1, 0x2C)});
+            const auto b = frame(2, sender, {movement(!to_native, sender + 1), record(sender + 1, 1, 0x2C)});
+            in.insert(in.end(), a.begin(), a.end()); expected.insert(expected.end(), b.begin(), b.end());
+        }
+        for (std::size_t at = 0; at < in.size(); at += 5) CHECK(stream.feed({in.data() + at, std::min<std::size_t>(5, in.size() - at)}, out) == Status::ok);
+        CHECK(out == expected && !stream.failed() && stream.buffered() == 0);
+        GameplayFilterContext three; three.direction = d; three.participants = 3;
+        GameplayStreamFilter closed(three); Bytes o;
+        const auto from3 = frame(2, 3, {record(4, 3, 0x14)});
+        CHECK(closed.feed({from3.data(), from3.size()}, o) == Status::malformed_record && closed.failed());
+    }
+}
+
 void suite() {
     supply_box_family7();
     monster_family8();
@@ -377,6 +450,7 @@ void suite() {
     vitals_translation();
     invalid_and_unresolved();
     stream_reassembly();
+    four_hunters();
 }
 } // namespace
 int main() { return test::run("mhnet.gameplay_filter", suite); }

@@ -11,7 +11,11 @@
 
 namespace mhnet {
 inline constexpr std::size_t kGameplayFrameMax = 255;
-inline constexpr std::uint8_t kGameplayHunters = 2;   // Stage 4D.2C scope.
+// Stage 4E.2 (section 35): QuestNet runs for 2..4 participants on both platforms (indices 0..3).
+// The count comes from the indexed quest roster 0x6704; before one is seen the Stage 4D.2C
+// two-hunter scope applies.
+inline constexpr std::uint8_t kGameplayHunters = 4;
+inline constexpr std::uint8_t kGameplayDefaultHunters = 2;
 
 struct GameplayFilterStats {
     std::uint64_t frames{}, frames_forwarded{}, frames_emptied{}, frames_malformed{};
@@ -20,7 +24,7 @@ struct GameplayFilterStats {
 };
 struct GameplayFilterContext {
     LobbyDirection direction{LobbyDirection::psp_to_native};
-    std::uint8_t participants{kGameplayHunters};       // Game participant count from the 6704 roster.
+    std::uint8_t participants{kGameplayDefaultHunters};       // Game participant count from the 6704 roster.
 };
 
 // One complete frame. ok with empty `out` means "drop the whole frame" (nothing forwardable).

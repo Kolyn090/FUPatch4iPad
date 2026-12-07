@@ -145,6 +145,7 @@ struct OwnerStats {
     // Stage 4D.2C QuestNet gameplay (owner side).
     std::uint64_t gameplay_tx_dequeued{}, gameplay_tx_stale{}, gameplay_tx_expired{}, gameplay_tx_sent{}, gameplay_tx_filtered{}, gameplay_tx_failed{}, gameplay_tx_flushed{};
     std::uint64_t gameplay_rx_enqueued{}, gameplay_rx_no_peer{}, gameplay_rx_closed{}, gameplay_rx_rejected{};
+    std::uint64_t quest_participants{};      // Stage 4E.2: Session indexed-roster count (0 = none this generation).
     std::uint64_t stream_opens{}, stream_listens{}, stream_connected{}, stream_accepted{}, stream_broken{}, stream_closed{}, stream_errors{}, stream_remote_closed{};
     std::uint64_t local_auto_selected{};   // Sessions whose local address was chosen automatically.
     std::uint64_t stream_out_bytes{}, stream_in_bytes{};

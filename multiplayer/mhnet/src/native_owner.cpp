@@ -713,6 +713,7 @@ void BackendOwner::close_streams() noexcept {
 // mirror the lobby path (generation, peer ticket, outbound stamp, receive-ready context).
 void BackendOwner::process_gameplay() noexcept {
     if (!gameplay_outbound_) return;
+    if (Session* session = socket_ ? socket_->data_plane_session() : nullptr) stats_.quest_participants = session->quest_participants();
     if (!lobby_bridge_ || active_->leave_requested || !adapter_.receive_ready(receive_context_)) {
         stats_.gameplay_tx_flushed += gameplay_outbound_->flush(); return;
     }

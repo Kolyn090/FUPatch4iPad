@@ -3411,3 +3411,202 @@ earlier acceptances that were not retested on the latest runtime.
 | Event Quest crossplay, matching Apollo-injected PSP DLC | operator report (before `4D-disconnect-fix-2`) | PASS for shared quest entry | No | Quest completion and rewards |
 | False SELF Felyne offer (§33) | `4D-disconnect-fix-1`, `4D-disconnect-fix-2` | PASS | Yes | — |
 | Unexpected server loss and hall exit (§34) | `4D-disconnect-fix-2` | PASS | Yes | Loss during a quest; backgrounding after a loss |
+
+
+## 35. Stage 4E.1 — MHNet restrictions and protocol compatibility audit (investigation)
+
+Baseline `0345afd`. Read-only: no production change, build, IPA or commit. Sources are the
+current MHNet sources, earlier sections (§16–§24, §29–§31), the cached native decompile and PSP
+overlay assembly used for §31, and the cached native disassembly. FreedomUniteRecomp and ModKit
+contain no netcode material. Labels: **V** verified from instructions, **I** inferred, **U**
+unresolved. Online Group Training and Challenge Quests are deferred.
+
+### Part 1. Restrictions inventory
+
+Classes: **O** original game behaviour, **S** necessary memory-safety or crash-avoidance check,
+**A** artificial MHNet limitation.
+
+| # | Restriction (source, condition) | Reason introduced | Original PSP / native | Player impact | Class | Still needed | Minimum correction |
+|---|---|---|---|---|---|---|---|
+| R1 | `gameplay_filter.hpp:14` `kGameplayHunters = 2`; `gameplay_filter.cpp:95` rejects participants ≠ 2; `:99` sender `f[2] < participants`; contexts fixed at 2 in `session.cpp:629–630, 696, 710` | Stage 4D.2C scope (two-hunter acceptance only) | Both run QuestNet for 2–4 participants (indices 0–3, §16) | Any frame from index 2 or 3 is malformed. On PTP that fails the stream (`session.cpp` `transport_failed`); on PDP it is dropped | A | No | Upper bound 4, and pass the actual quest participant count (R2) to every filter context |
+| R2 | `lobby_codec.cpp:76, 278, 568` `kIndexedRosterHunters = 2`; 6704 with 3 or 4 entries returns `unsupported_schema` | Stage 4D.2B scope; "rejected, never truncated" | 6704 carries 2–4 entries on both (native 100010F0C) | Three- and four-hunter departures never deliver the indexed roster; consistent with the observed three-hunter "communication error" (§29, failure point was unverified) (I) | A | No | Accept 2–4 entries; the translator already loops over `count` with a 4-entry member table |
+| R3 | `lobby_codec.hpp:16` `kMaxLobbyBodyBytes = 768`, applied at `lobby_codec.cpp:283, 293, 319, 748, 781` | Stage 4A.2 resource bound | No equivalent cap; 4-entry 6605 is 773 (PSP) / 909 (native) bytes and 4-entry 6704 is 774 / 910 | Rooms and departures with four hunters are rejected; three fit (6605 682, 6704 683 native) (§4) | S as a bound, A at 768 | Bound yes, value no | Exact-size exemption for 4-entry 6605/6704, the pattern already used for Guild Card bodies (`kMaxGuildCardBodyBytes`) |
+| R4 | `gameplay_filter.cpp` family 7 keeps subtypes 1–2 only | Stage 4D.3A scope: only the supply box was traced | Both forward subtypes 3–8 (record 12, no bitfields, §23) | Non-host requests in the 6-slot shared ownership table never get a grant; the requester waits for the player +0x710 timeout (I) | A | No | Forward subtypes 3–8 unchanged at record size 12, selector ≤ 1, `r[4]` < participants |
+| R5 | Family 7 subtype 0 and > 8; family 10 subtypes 7 and 10; families 0, 9 and > 10 dropped | Native `__assert_rtn` on these (§19, §20, §23) | PSP ignores them; native crashes | None (PSP ignores, native never sends) | S | Yes | — |
+| R6 | Families 5 and 6 dropped | Both platforms ignore them (§19) | Ignored on both | None | O | Harmless | — |
+| R7 | Exact per-subtype sizes, selector checks, family = sender + 1, enemy slot `r[4]` < 20, subtype 4 controller `r[0x3B]` < participants | Prevent out-of-range indices into player and enemy tables | Same sizes from both senders (§19, §24) | None for valid traffic | S | Yes; the controller bound follows R1 automatically | — |
+| R8 | Frame 6..255 bytes, byte 0 = length, flags 0 or 0x10, category 1–3, at most 64 kept records; movement records dropped from the end if PSP growth would exceed 255 | u8 length field; subtype 10 grows 4 bytes native → PSP | The u8 length is original; neither game builds a larger frame | The 64-record cap cannot trigger ((255 − 6) / 4 = 62). A dropped movement record is superseded by the next one | S | Yes | — |
+| R9 | Player subtypes 2 and 14 dropped when unrepresentable after translation | Different bitfield packing (§21, §31) | — | Only out-of-range values (area > 15, etc.) are lost | S | Yes | — |
+| R10 | Hall X allowlist (`lobby_codec.cpp:665–670`): 6402 types 9/10 (16), 14 (1), card 2/16; 6404 types 14, 15, 6/7/8, 17/18, card 0/1/3 | Each type enabled only after its layout was proven | X 4/5, 9, 11/12/13 and native 19–23 exist (§6) | Unknown effects are not reproduced; no reported symptom | A (pending evidence) | Until each layout is mapped | None now (Part 2) |
+| R11 | Minidata unknown bytes must be zero: native 0x7C..0x81 and 0x92 (`lobby_codec.cpp:452`); status ≤ 5 (`:458`) | Fail closed on unmapped fields | Unknown writers (U) | If the game ever writes these bytes, the hunter's 0x6101/participant record is rejected. exchange_r1 failed exactly this way (§29) | S (fail closed) | Yes, until mapped | None now; check existing logs for minidata `malformed_record` before changing |
+| R12 | 6705 unsupported (`lobby_codec.cpp:60`) | No complete producer recovered (§7, §10) | Exists on both | No reported symptom | A (pending evidence) | Until mapped | — |
+| R13 | Identity and routing: sources must be current registry members, nested room and offer references must map to a current unicast member, 6704 indices dense and unpermuted, recipient listed at the local index, no duplicates | Prevent spoofed or stale identities (§4, §17, §29) | The games trust their transports | None for valid traffic | S | Yes | — |
+| R14 | Single configured hall: `setMatchProc:1` with another group is refused; proc 18 (restart) refused (`native_adapter.cpp:201–204`) | Stage 4C.2 scope | Native restarts matchmaking after the background force path; many hall numbers | Players must use the configured hall; no automatic re-matchmaking after backgrounding | A | Design decision | Deferred |
+| R15 | LAN policy (`lan_policy.hpp`): peers and the PRO server must be private or link-local; public addresses, including CGNAT 100.64/10, are refused; at most 8 explicit peers | Stage 4C.2.0 safety scope | PSP reaches a PRO server anywhere; native used Game Center over the Internet | No Internet play and no CGNAT-range VPNs (for example Tailscale) | A | Policy decision | Deferred; an explicit opt-in would be needed |
+| R16 | Queues: PTP 8 resources, 0x2000 outbound / 8192 receive bytes and 16 writes per connection; PDP 32768 bytes / 16 records per endpoint; 4 native stream slots; 64 KiB rings; ledger 4 slots | Bounded memory (§20) | Native has exactly 4 Tcp slots; accept reuses the listening slot | Four hunters need 3 slots and up to 6 PTP resources (index 0: 3 listeners plus 3 accepted); within the limits | S | Yes | — |
+| R17 | Diagnostics: probe token bucket 8/s, burst 32 per channel (`native/probe/probe_log.h:27–28`), with a `gap` marker | Avoid log floods on game threads | — | None on gameplay. Throttles emission only; stored files are never capped, rotated or deleted | S | Yes | — |
+| R18 | Matchmaking deadline 15 s; presence timeout 601 ticks, credit age 1000 ms | Original deadline (15,000,000 µs); presence compatibility (§27) | Original deadline on native | — | O / S | Yes | — |
+
+### Part 2. Field-level compatibility of forwarded records
+
+Equal sizes are not proof. Subtype 2 (§21) and subtype 14 (§31) were equal-size records whose
+bitfields are packed differently. All three player bitfield differences were found only by
+comparing bit positions.
+
+- **Player senders, all 15 subtypes (V, new here).** Native `Player::netSend` 1002B328C (cached
+  decompile) was compared against PSP 09A70A30 (cases at 0x9A70AD0..0x9A71900, jump table
+  0x09C0C390), bit by bit. Payload offset is 0x84 − stack offset on native and sp offset − 0x24
+  on PSP. Subtypes 1, 3–5, 6, 7, 8, 9/15, 11, 12 and 13 are identical. Examples: subtype 1 u64
+  words at +0x1C and +0x24 and u16 at +0x18; subtype 12 status bits 0–18 of +0x14 and bits 4–13
+  of +0x16; subtype 13 bits 7–15 of +0x16. Only subtypes 2, 10 and 14 differ, and all three are
+  already translated. Receivers were compared at offset level in §19; the sender match covers
+  the bit layout.
+- **Family 7 subtypes 1–2** (§23), **family 8 subtypes 1–5** including the subtype 1 tail and
+  12-bit part packing (§24), and **family 10** receiver against receiver (§20): verified.
+- **Family 7 subtypes 3–8 (V layout, I purpose).** Payload 8 (record 12) with no bitfields
+  (§23). Native receiver 1002C1400: the host (GameSys+0x28 == +0x420) arbitrates a 6-slot
+  ownership table (Quest helpers 0x1002C030C / 0x1002C02FC / 0x1002C0320) in pairs 3/4, 5/6
+  and 7/8. On a grant (4) the requester calls 0x100256CA8(player, 0, 0x7F), then sends 5 or calls
+  0x1002B2E70(player, slot). Likely purpose: ownership of carried or delivered objects. The
+  game identifier is not established. This is not in-quest item exchange, which works today
+  through forwarded paths (§29).
+- **Combat, damage, status effects and monster interaction.** Every player subtype and every
+  family 8 subtype is forwarded, and no other family 8 subtype exists (§24). The only gameplay
+  records still removed are R4 (family 7 3–8) and the R5/R6 records that the receiving platform
+  ignores or crashes on. Damage, death, carving and reward synchronization are therefore either
+  carried by forwarded records or computed locally; which one is U and needs a physical full
+  hunt.
+- **Residual risks (U).** PSP part values ≥ 0xFA1 reaching native: native's sender asserts the
+  range and the receiver was not checked (§24). Family 10 subtype 2 reads past its declared size
+  on both platforms (an original quirk, §20).
+- **Unresolved lobby records.** 6705, hall X 4/5 (indexed fixed-block request and reply), 9,
+  11/12/13 and native 19–23 stay rejected (R10, R12). Each needs both senders mapped before it can
+  be forwarded. None is linked to a reported symptom.
+
+### Part 3. Three- and four-hunter readiness
+
+| Path | State | Blocker |
+|---|---|---|
+| Hall roster and presence | Three-hunter hall physically PASS (§27); registry, adapter roster and PDP fanout support 4 (`kMaxPeers = 4`) | — |
+| Room roster 6605 | Accepts 1–4 | R3 at 4 entries |
+| Readiness 6701 / 6706 | Ready count ≤ `kMaxPeers` | — |
+| Indexed roster 6704 | Translator loops over `count`; dense indices, recipient check | R2; R3 at 4 entries |
+| PTP connections | Lower index listens on 20000 + the higher index (§16). `reliable_port` accepts index < 4; 4 native slots | — |
+| PDP 20001 | Per-destination send; fanout supports 3 remotes | — |
+| Participant indexing | Frame byte 2, family = index + 1, 4-byte peer vector, preserved unchanged | R1 |
+| Gameplay ownership | Host index GameSys+0x420 (supply box, family 7 table); monster controller through family 8 subtype 4 | R1 (the controller bound follows it); R4 |
+
+### Prioritized corrections (not implemented)
+
+1. **Three-hunter quests (R1 + R2, one change).** Accept 2–4 entries in 6704. Record the
+   accepted 6704 count for the current generation and pass it to every gameplay filter context
+   (`session.cpp` 629–630, 696, 710) instead of the fixed 2. Reject gameplay until a count is
+   known. The bound must be the actual count, not 4: a record from a missing index would reach
+   a player slot the game never created. Update the `mhnet_native.mm:547` log text. Tests
+   should cover 3- and 4-entry 6704 in both directions, plus frames from indices 2 and 3.
+2. **Four-hunter rooms and departure (R3).** Add an exact-size exemption for 4-entry 6605/6704
+   bodies (773/774 PSP, 909/910 native), mirroring the Guild Card exemption.
+3. **Shared ownership records (R4).** Forward family 7 subtypes 3–8 unchanged at record 12,
+   selector ≤ 1, `r[4]` < participants. Benefits two-hunter quests too. The purpose is
+   inferred, so physical observation is needed.
+4. **Evidence first, no code yet:** minidata unknown bytes (R11) via existing log counters, and
+   the native receiver range for part values ≥ 0xFA1.
+5. **Deferred decisions:** LAN-only policy (R15), single hall and restart (R14), and the
+   unmapped lobby records (R10, R12).
+
+Expected physical check after 1–3: three, then four hunters (mixed PSP and native) depart, pass
+the area barrier, see each other move, share supply box and monster state, and stay connected.
+Not verified: full hunt damage, death, carving and rewards.
+
+### Stage 4E.2 implementation: three- and four-hunter quests (`4E.2-four-hunters-1`)
+
+Corrections 1 and 2 from the list above, implemented together. Correction 3 (family 7
+subtypes 3–8), the LAN-only policy, hall selection and the unmapped lobby records are
+unchanged.
+
+- **Indexed roster (R2).** `lobby_codec.cpp` accepts 0x6704 with 2–4 entries in both directions.
+  The two-entry constant is removed. The translator already loops over `count`, and its checks
+  are unchanged: dense, unpermuted indices; the recipient at the local index; the sender present;
+  no duplicates; current members only. Emitted order and the local index are preserved.
+- **Size cap (R3).** New `kMaxQuestRosterBodyBytes = 910`. A body above 768 is admitted only when it
+  is a four-entry 6605 (kind 2) or 6704 (kind 0x10) at its exact size. The size is derived from
+  the layout: stride = 1 + identity (PSP 10 / native 18) + 20 + 2 + minidata (0xA0 / 0xBA),
+  which is 193 / 227. 6605 = 1 + 4 × stride (773 / 909) and 6704 = 2 + 4 × stride (774 / 910),
+  checked with `static_assert`. This exemption sits next to the Guild Card one in
+  `inspect_header`, the translated-size check, `translate_lobby_record` and the outbound shape
+  gate. Any other size above 768, including a fifth entry, stays `too_large`. Three-entry rosters
+  were already under 768.
+- **Downstream audit.** Every other path already fits:
+  - Lobby datagram: 8192.
+  - PDP datagram: 8192.
+  - Native receive/fidelity: 8192 per record.
+  - Lobby stream slots: 2 × `kMaxPeers`.
+  - Native Tcp slots: 4, and accept reuses the listening slot.
+  - Owner stream ports: 20000–20003.
+  - PTP resources: 8, and index 0 needs at most 6.
+  - PDP fanout: 3 remotes.
+  - Send fidelity: roster count ≤ `kMaxPeers`.
+  No other change was needed.
+- **Participant count (R1).**
+  - `Session` records the count of each 0x6704 it translates successfully, outbound or inbound
+    (`indexed_roster_count`, read-only, header-validated), for the current membership generation.
+  - Every gameplay filter context (PTP stream pair, PDP send and receive) uses that count.
+    `kGameplayHunters` is now the upper bound 4.
+  - Before a roster is seen, the count stays at the previous two-hunter default
+    (`kGameplayDefaultHunters`), so behaviour before 6704 is unchanged. §35 originally suggested
+    rejecting gameplay instead; that was not done.
+  - A mid-quest departure keeps the count, because indices are never renumbered. A later roster,
+    for example a two-hunter quest after a four-hunter one, replaces it.
+- **Sender validation and ownership.** The rules are unchanged: frame byte 2 < count, family =
+  index + 1, and the monster handover `r[0x3B]` < count. The supply box request and reply now
+  also require the requester `r[4]` < count, because both receivers index the player table with
+  it. Valid traffic always satisfies this (§23).
+- **Diagnostics.** A new `questnet.roster` probe line logs the participant count when it changes
+  (0 = no roster in this generation). The QuestNet enable line now says 2–4 hunters.
+
+**Tests (offline PASS):**
+- `mhnet.hall_codec` (6729 checks): 3- and 4-entry 6605 and 6704 in both directions, every
+  local index, host first or not, emitted order preserved, exact sizes, ±1 byte and fifth
+  entry rejected, capability gate, duplicate / recipient / count-mismatch / departed-member
+  rejections, `indexed_roster_count`, and native outbound eligibility.
+- `mhnet.gameplay_filter` (2856 checks), for 2, 3 and 4 participants and every sender index:
+  - frames outside the roster are malformed;
+  - movement, area (subtype 2) and health (subtype 14) are translated;
+  - another hunter's family is removed;
+  - supply box request and reply work, and a requester outside the roster is removed;
+  - monster handover works for every controller from every sender;
+  - control commands 1–4 (start and completion) pass;
+  - a 4-participant stream reassembles, and a 3-participant stream fails closed on index 3.
+- `mhnet.questnet_transport` (507 checks), a Session with four hunters:
+  - default two-hunter scope before any roster;
+  - a PSP host's 3- and 4-entry rosters received and translated, and the count updated;
+  - PDP 20001 unicast to each remote, broadcast to all three, and receive from every remote index;
+  - full PTP topology for local index 1: connect on 20001, listen on 20002 and 20003, two
+    accepts, and send and receive on all three streams;
+  - mid-quest departure of index 3: the count is kept and indices 0 and 2 keep working;
+  - a native host's outbound 3-entry roster sets the count.
+- Regression:
+  - Core suite 32/32 in normal and ASan/UBSan (`pdp_bridge_loopback` is the existing
+    sandbox skip).
+  - `native_host_test` 2101 checks, normal, ASan and TSan.
+  - `hunter_runtime` 24 checks, normal and ASan.
+  - Existing two-hunter tests unchanged except the expectations that asserted the old
+    rejections.
+
+**Packaging.** Both IPAs carry the same dylib:
+- dylib SHA-256 `14cb058f47534f35b040508ef915ca896a28f54b4bf7a1c9186e6520169b9782`.
+- `multiplayer/local/four_hunters_r1/MHFU_mhnet_ipad_four_hunters_r1.ipa`, SHA-256
+  `db64954d78e6dee2870a506a792a76f70e96067e07db565acf1133b836009b74`.
+- `multiplayer/local/four_hunters_r1/MHFU_mhnet_iphone12_13_14_four_hunters_r1.ipa`, SHA-256
+  `6b9cd64b4e56f7e0ca74df7a03efbb8daf437edbd12457fabddbe1c03720c5a0`.
+- Only `libmhnet_native.dylib` changed compared with the accepted sources.
+
+**Not verified (physical pending):**
+- three- and four-hunter departure on devices;
+- mixed PSP and native rooms with three or four hunters;
+- mid-quest departure, quest completion and return to the Gathering Hall with more than two
+  hunters;
+- the earlier three-hunter "communication error" (expected to be resolved by R2, unconfirmed).
+
+Still deferred: family 7 subtypes 3–8, damage / death / carving / reward synchronization, LAN-only
+networking, hall selection and the unmapped lobby records.

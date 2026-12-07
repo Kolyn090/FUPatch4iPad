@@ -527,6 +527,7 @@ Status Session::send_lobby(TransportHandle h, const MacAddress& outer, LobbyInpu
     LobbyBytes converted; s = translate_lobby_datagram(*registry_, lobby_context(config_.local.mac, LobbyDirection::native_to_psp), input, converted).status;
     trace(SessionLayer::codec, s, 0, 0, h.incarnation, 10000, input.size, true, key(input, true));
     if (s != Status::ok) return s;
+    note_indexed_roster(lobby_context(config_.local.mac, LobbyDirection::native_to_psp), input);
     s = pdp_.send(h, outer, 10000, {converted.data(), converted.size()}, out);
     if (s == Status::ok) for (const auto op : out) track(SessionLayer::pdp, op);
     trace(SessionLayer::pdp, s, 0, 0, h.incarnation, 10000, converted.size(), true); return s;
@@ -555,7 +556,7 @@ Status Session::translate_outbound_lobby(const MacAddress& outer, LobbyInput inp
     if (!broadcast(outer)) { PeerEntry peer; s = registry_->lookup_active(membership_, outer, peer); if (s != Status::ok) { trace(SessionLayer::membership, s); return s; } }
     LobbyBytes converted; s = translate_lobby_datagram(*registry_, context, input, converted).status;
     trace(SessionLayer::codec, s, 0, 0, 0, 10000, input.size, true, key(input, true));
-    if (s == Status::ok) out = std::move(converted);
+    if (s == Status::ok) { note_indexed_roster(context, input); out = std::move(converted); }
     return s;
 }
 SessionLobbyReceiveResult Session::receive_lobby(TransportHandle h, PdpDatagram& out, LobbyReceiveEvidence* evidence) noexcept {
@@ -589,7 +590,18 @@ SessionLobbyReceiveResult Session::receive_lobby(TransportHandle h, PdpDatagram&
         std::copy(received.bytes.begin(), received.bytes.end(), evidence->original.begin());
         std::copy(converted.begin(), converted.end(), evidence->translated.begin()); evidence->valid = true;
     }
+    note_indexed_roster(lobby_context(received.source, LobbyDirection::psp_to_native), input);
     received.bytes = std::move(converted); out = std::move(received); return {Status::ok, true};
+}
+// Stage 4E.2: the game's own indexed roster fixes the QuestNet participant count (native 100010F0C
+// stores it at 10074C9C0+0x22; frame byte 2 and families 1-4 index into it). Only a datagram that
+// was just translated successfully is read, so the count matches its validated size.
+void Session::note_indexed_roster(const LobbyContext& context, LobbyInput input) noexcept {
+    const auto count = indexed_roster_count(context, input);
+    if (count >= 2 && count <= kGameplayHunters) { quest_generation_ = membership_; quest_participants_ = count; }
+}
+std::uint8_t Session::gameplay_participants() const noexcept {
+    return quest_participants_ && quest_generation_ == membership_ ? quest_participants_ : kGameplayDefaultHunters;
 }
 Status Session::synthetic_lobby_feed(const MacAddress& source, LobbyDirection direction, LobbyInput input, LobbyBytes& out) noexcept {
     const auto s = before(true, true); if (s != Status::ok) return s;
@@ -626,8 +638,9 @@ Session::GameplayStreams* Session::gameplay_streams(TransportHandle h) noexcept 
     for (auto& g : gameplay_) if (g && same_handle(g->handle, h)) return &*g;
     for (auto& g : gameplay_) if (!g) {
         g.emplace(); g->handle = h;
-        g->out.reset({LobbyDirection::native_to_psp, kGameplayHunters});
-        g->in.reset({LobbyDirection::psp_to_native, kGameplayHunters});
+        const auto participants = gameplay_participants();
+        g->out.reset({LobbyDirection::native_to_psp, participants});
+        g->in.reset({LobbyDirection::psp_to_native, participants});
         return &*g;
     }
     return nullptr;
@@ -693,7 +706,7 @@ Status Session::pdp_send_gameplay(TransportHandle h, const MacAddress& mac, Tran
     bool gameplay = false; for (const auto& o : pdp_owners_) if (o && same_handle(o->handle, h) && o->port == 20001) gameplay = true;
     if (!gameplay) return Status::invalid_endpoint;
     TransportBytes wire; GameplayFilterStats f;
-    s = filter_gameplay_frame({LobbyDirection::native_to_psp, kGameplayHunters}, input, wire, f);
+    s = filter_gameplay_frame({LobbyDirection::native_to_psp, gameplay_participants()}, input, wire, f);
     add(gameplay_stats_, f);
     if (s != Status::ok) return s;
     if (wire.empty()) { out.clear(); return Status::ok; }
@@ -707,7 +720,7 @@ PdpReceiveResult Session::pdp_receive_gameplay(TransportHandle h, PdpDatagram& o
     PdpDatagram d; const auto r = pdp_.receive(h, 8192, d, false);
     if (r.status != Status::ok) return r;
     GameplayFilterStats f; TransportBytes native;
-    const auto filtered = filter_gameplay_frame({LobbyDirection::psp_to_native, kGameplayHunters}, {d.bytes.data(), d.bytes.size()}, native, f);
+    const auto filtered = filter_gameplay_frame({LobbyDirection::psp_to_native, gameplay_participants()}, {d.bytes.data(), d.bytes.size()}, native, f);
     add(gameplay_stats_, f);
     // Consumed either way; a malformed or fully filtered datagram is returned empty.
     d.bytes = filtered == Status::ok ? std::move(native) : TransportBytes{};

@@ -71,12 +71,31 @@ constexpr std::array<QuestSchema, 11> quest_schemas{{
     {0x6706, 0x10, 0, QuestBody::ready_count, true},   // u8 ready count
     {0x6707, 0x10, 2, QuestBody::token, false},        // exclusion: BE16 room token
 }};
-// 6704 is accepted only for exactly two hunters. Three or four are original sizes that this
-// stage does not support; they are rejected, never truncated.
-constexpr std::size_t kIndexedRosterHunters = 2;
 constexpr std::size_t kDescriptorBytes = 18;
 constexpr std::size_t kPspMinidata = 0xA0;
 constexpr std::size_t kNativeMinidata = 0xBA;
+// Stage 4E.2 (section 35): 6605 and 6704 carry 1..4 / 2..4 entries of
+// [u8 index or flag, identity (PSP MAC 10 / native peer 18), participant (20 + 2 + minidata)].
+// 6605 = 1 + count x stride, 6704 = 2 + count x stride. Only the four-entry bodies exceed the
+// generic 768-byte cap (PSP 773/774, native 909/910); they are admitted at their exact size.
+constexpr std::size_t roster_stride(bool psp) noexcept {
+    return 1 + (psp ? 10U : 18U) + 20 + 2 + (psp ? kPspMinidata : kNativeMinidata);
+}
+constexpr std::size_t roster_body(std::uint16_t key, bool psp, std::size_t count) noexcept {
+    return (key == 0x6704 ? 2U : 1U) + count * roster_stride(psp);
+}
+static_assert(roster_stride(true) == 193 && roster_stride(false) == 227);
+static_assert(roster_body(0x6605, true, 4) == 773 && roster_body(0x6704, true, 4) == 774);
+static_assert(roster_body(0x6605, false, 4) == 909 && roster_body(0x6704, false, 4) == kMaxQuestRosterBodyBytes);
+static_assert(roster_body(0x6605, false, 3) <= kMaxLobbyBodyBytes && roster_body(0x6704, false, 3) <= kMaxLobbyBodyBytes);
+// Header-only: a four-entry 6605 (kind 2) or 6704 (kind 0x10) body at its exact size.
+bool four_entry_roster(const std::uint8_t* header, std::size_t body, bool psp) noexcept {
+    const auto key = static_cast<std::uint16_t>(static_cast<unsigned>(header[2]) * 256U + header[3]);
+    if (header[0] != 1) return false;
+    if (key == 0x6605 && header[1] == 2) return body == roster_body(key, psp, 4);
+    if (key == 0x6704 && header[1] == 0x10) return body == roster_body(key, psp, 4);
+    return false;
+}
 constexpr std::size_t kMinidataGame = 0x79;       // Builder-written game fields 0x00..0x78.
 constexpr std::size_t kMinidataCallerEnd = 0x7C;  // 0x79..0x7B: unwritten caller bytes, zero-filled.
 constexpr std::size_t kPspSeat = 0x8C;            // PSP hall-seat claim; no native field.
@@ -275,12 +294,13 @@ LobbyResult inspect_quest_header(const LobbyContext& context, LobbyInput input, 
             if (body < 2 || (body - 2) % stride != 0) return error(Status::malformed_record, 4);
             const auto count = (body - 2) / stride;
             if (count < 2 || count > 4) return error(Status::malformed_record, 4);
-            if (count != kIndexedRosterHunters) return error(Status::unsupported_schema, 4);
             target = 2 + count * (1 + other_identity + other_participant); break;
         }
         }
     }
-    if (target > kMaxLobbyBodyBytes) return error(Status::too_large, 4);
+    const bool four = (schema.body == QuestBody::roster || schema.body == QuestBody::indexed_roster) &&
+                      target == roster_body(schema.key, !psp, 4);
+    if (target > kMaxLobbyBodyBytes && !four) return error(Status::too_large, 4);
     info = {nullptr, header + body, target, nullptr, 0, &schema};
     return {};
 }
@@ -290,7 +310,8 @@ LobbyResult inspect_header(const LobbyContext& context, LobbyInput input, Record
     const auto header = source_header(context);
     if (input.size < header) return error(Status::truncated);
     const auto body = be16(input.data + 4);
-    if (body > kMaxLobbyBodyBytes && !(context.experimental_hall && card_body(input.data, body, from_psp(context))))
+    if (body > kMaxLobbyBodyBytes && !(context.experimental_hall && (card_body(input.data, body, from_psp(context)) ||
+                                                                     four_entry_roster(input.data, body, from_psp(context)))))
         return error(Status::too_large, 4);
     const auto key = be16(input.data + 2);
     const auto quest = std::find_if(quest_schemas.begin(), quest_schemas.end(), [&](const QuestSchema& q) {
@@ -565,7 +586,7 @@ LobbyResult convert_quest_record(const PeerRegistry& registry, const LobbyContex
     case QuestBody::indexed_roster: {
         const auto stride = (psp ? 10U : 18U) + 20 + 2 + (psp ? kPspMinidata : kNativeMinidata) + 1;
         const std::size_t local = in[0], count = in[1];
-        if (count != kIndexedRosterHunters || local >= count || info.source_size - sh != 2 + count * stride) {
+        if (count < 2 || count > 4 || local >= count || info.source_size - sh != 2 + count * stride) {
             return error(Status::malformed_record, sh);
         }
         // The recipient is the unicast destination; its own record carries the local index.
@@ -745,7 +766,7 @@ LobbyResult convert_record(const PeerRegistry& registry, const LobbyContext& con
 } // namespace
 
 bool quest_lobby_record_eligible(LobbyInput input) noexcept {
-    if (!input.data || input.size < 30 || input.size > 30 + kMaxLobbyBodyBytes) return false;
+    if (!input.data || input.size < 30 || input.size > 30 + kMaxQuestRosterBodyBytes) return false;
     LobbyContext context; context.direction = LobbyDirection::native_to_psp; context.experimental_hall = true;
     RecordInfo info{};
     if (inspect_header(context, input, info).status != Status::ok || info.source_size != input.size) return false;
@@ -778,7 +799,9 @@ LobbyResult translate_lobby_record(const PeerRegistry& registry, const LobbyCont
         const auto header = source_header(context);
         const bool card = context.experimental_hall && input.data && input.size >= header &&
                           card_body(input.data, be16(input.data + 4), from_psp(context));
-        status = input_status(input, header + (card ? kMaxGuildCardBodyBytes : kMaxLobbyBodyBytes));
+        const bool roster = context.experimental_hall && input.data && input.size >= header &&
+                            four_entry_roster(input.data, be16(input.data + 4), from_psp(context));
+        status = input_status(input, header + (card ? kMaxGuildCardBodyBytes : roster ? kMaxQuestRosterBodyBytes : kMaxLobbyBodyBytes));
         if (status != Status::ok) return error(status);
         RecordInfo info{};
         auto result = inspect_header(context, input, info);
@@ -828,6 +851,24 @@ LobbyResult inspect_lobby_route(const LobbyContext& context, LobbyInput input, L
     }
     out = route;
     return {Status::ok, input.size, route.records};
+}
+
+std::uint8_t indexed_roster_count(const LobbyContext& context, LobbyInput input) noexcept {
+    if (!valid_direction(context.direction) || input_status(input, kMaxLobbyDatagramBytes) != Status::ok ||
+        input.size < 4 + source_header(context)) return 0;
+    const auto header = source_header(context);
+    std::uint8_t count = 0;
+    std::size_t cursor = 4;
+    while (cursor < input.size) {
+        RecordInfo info{};
+        if (inspect_header(context, {input.data + cursor, input.size - cursor}, info).status != Status::ok ||
+            info.source_size > input.size - cursor) return 0;
+        // Header-validated 6704 with a body: u8 local index, u8 count (2..4, checked by the header).
+        if (info.quest && info.quest->body == QuestBody::indexed_roster && info.source_size > header + 1)
+            count = input.data[cursor + header + 1];
+        cursor += info.source_size;
+    }
+    return count;
 }
 
 Status preflight_outbound_lobby_route(const LobbyContext& context, const MacAddress& outer_destination,

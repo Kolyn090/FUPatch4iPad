@@ -158,6 +158,8 @@ public:
                              std::vector<TransportOperation>& out) noexcept;
     PdpReceiveResult pdp_receive_gameplay(TransportHandle owner, PdpDatagram& native_out) noexcept;
     GameplayFilterStats gameplay_stats() const noexcept { return gameplay_stats_; }
+    // Stage 4E.2 diagnostics: the indexed-roster count in force for this generation (0 = none seen).
+    std::uint8_t quest_participants() const noexcept { return quest_generation_ == membership_ ? quest_participants_ : 0; }
     Status diagnose_gameplay(TransportHandle handle, TransportInput input, std::vector<TransportBytes>& out) noexcept;
     Status finish_gameplay_diagnostic(TransportHandle handle) noexcept;
 private:
@@ -189,6 +191,11 @@ private:
     struct GameplayStreams { TransportHandle handle{}; GameplayStreamFilter out{}, in{}; };
     std::array<std::optional<GameplayStreams>, 16> gameplay_{};
     GameplayFilterStats gameplay_stats_{};
+    // Stage 4E.2: participant count of the last indexed quest roster (0x6704) translated in either
+    // direction for this membership generation. Without one, the Stage 4D two-hunter scope applies.
+    MembershipGeneration quest_generation_{}; std::uint8_t quest_participants_{};
+    void note_indexed_roster(const LobbyContext& context, LobbyInput datagram) noexcept;
+    std::uint8_t gameplay_participants() const noexcept;
     GameplayStreams* gameplay_streams(TransportHandle handle) noexcept;
     void forget_gameplay(TransportHandle handle) noexcept;
     std::vector<ProControlEvent> control_batch_{}; std::size_t control_cursor_{};

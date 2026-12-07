@@ -99,4 +99,20 @@ inline TransportBytes quest_join_request(bool psp, const MacAddress& owner) {
     const auto md = minidata_body(psp, 2); body.insert(body.end(), md.begin(), md.end());
     auto out = datagram(psp, 1, 0x6603, owner, 5, body); out[5] = 1; return out;
 }
+// Stage 4E.2: indexed quest roster 0x6704: u8 local index, u8 count, count x [u8 index, identity
+// (BE16 8 + MAC + 2 / BE16 16 + peer16), descriptor (BE16 18 + 18), minidata]. dest is the recipient.
+inline TransportBytes indexed_roster(bool psp, std::uint8_t local, const std::vector<MacAddress>& members, const MacAddress& dest) {
+    TransportBytes body{local, static_cast<std::uint8_t>(members.size())};
+    for (std::size_t i = 0; i < members.size(); ++i) {
+        body.push_back(static_cast<std::uint8_t>(i));
+        TransportBytes id(2, 0); put16(id, 0, psp ? 8 : 16);
+        const auto alias = identity(psp, members[i]); id.insert(id.end(), alias.begin(), alias.end());
+        if (psp) id.insert(id.end(), {0, 0});
+        body.insert(body.end(), id.begin(), id.end());
+        TransportBytes name(20, 0); put16(name, 0, 18); name[2] = 'A'; name[4] = 'B';
+        body.insert(body.end(), name.begin(), name.end());
+        const auto md = minidata_body(psp, 5); body.insert(body.end(), md.begin(), md.end());
+    }
+    return datagram(psp, 1, 0x6704, dest, 0, body);
+}
 } // namespace bridge_test

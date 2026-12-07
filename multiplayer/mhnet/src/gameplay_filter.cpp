@@ -123,7 +123,8 @@ Status filter_gameplay_frame(const GameplayFilterContext& c, TransportInput fram
             } else if (family == 7 && (subtype == 1 || subtype == 2)) {
                 // Stage 4D.3A supply box (section 23): take request / host reply with the taken mask.
                 // Identical layout on both platforms; forwarded unchanged at the verified size only.
-                forward = n == 4U + kSupplyPayload;
+                // r[4] is the requester's player index (both receivers index the player table with it).
+                forward = n == 4U + kSupplyPayload && r[4] < c.participants;
             } else if (family == 8 && subtype >= 1 && subtype <= 5) {
                 // Stage 4D.3B monster sync: original state and authority handover records, unchanged.
                 // r[4] is the enemy slot; subtype 4 carries the new controller's player index at +0x3B.
