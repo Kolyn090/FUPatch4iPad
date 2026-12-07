@@ -141,6 +141,39 @@ bool outbound_lobby_eligible(const std::uint8_t* data, std::size_t size) noexcep
 
 std::uint16_t native_lobby_key(const std::uint8_t* data, std::size_t size) noexcept;
 
+// Stage 4E.3 (ORIGINAL_MULTIPLAYER_LOGIC section 36): request correlation for outbound 0x6005.
+// The PSP sends an identification reply (0x6005) only in answer to a 0x6004. The native game also
+// announces itself with an unsolicited 0x6005 to every newly listed match player (GameKit glue
+// 0x1002183F8), before its own 0x6201. A PSP adds the joiner from that announcement, and its
+// original hall-full test (0x088AFBC0) then counts the joiner itself and answers the 0x6201 with
+// 0x8072 when three hunters are present. MHNet cannot tell PSP from native recipients on the
+// PSP-form wire, so the gate covers exactly the window in which an announcement can precede the
+// sender's 0x6201: until the local 0x6201 of the session generation has been transmitted, a
+// 0x6005 is transmitted only against an owed 0x6004 from its addressee (one reply per request,
+// same peer incarnation). After the local 0x6201, 0x6005 transmission is unchanged; owed replies
+// are still consumed. Departed or re-admitted peers and a new generation drop owed replies.
+struct IdentifyGateStats { std::uint64_t requests{}, answered{}, suppressed{}; };
+class IdentifyReplyGate {
+public:
+    // An admitted, translated (native-form) datagram from `source`: each 0x6004 owes one reply.
+    void inbound(const PeerTicket& source, const std::uint8_t* data, std::size_t size) noexcept;
+    // Transmission decision for a native-form datagram. `peers` are the current remote tickets.
+    // Returns false when it carries a 0x6005 that may not be transmitted; nothing is consumed then.
+    bool outbound(std::uint64_t generation, const PeerTicket* peers, std::size_t count,
+                  const std::uint8_t* data, std::size_t size) noexcept;
+    // A datagram was handed to the transport: records the local 0x6201 of this generation.
+    void transmitted(std::uint64_t generation, const std::uint8_t* data, std::size_t size) noexcept;
+    bool joined() const noexcept { return joined_; }
+    IdentifyGateStats stats() const noexcept { return stats_; }
+private:
+    struct Owed { PeerTicket ticket{}; std::uint32_t count{}; };
+    void scope(std::uint64_t generation) noexcept;
+    std::array<Owed, kMaxPeers> owed_{};
+    std::uint64_t generation_{};
+    bool joined_{};
+    IdentifyGateStats stats_{};
+};
+
 // Stage 4C.3C (review refinement: critical-packet protection): scans an already-translated
 // native lobby datagram (BE32 prefix + records of 30-byte header + body) and reports whether
 // any record carries a participant-family or departure key (0x6201, 0x6202, 0x6005, 0x6205).

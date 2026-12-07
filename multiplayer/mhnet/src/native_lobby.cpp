@@ -169,6 +169,89 @@ std::uint16_t native_lobby_key(const std::uint8_t* data, std::size_t size) noexc
     return static_cast<std::uint16_t>((static_cast<unsigned>(data[6]) << 8U) | data[7]);
 }
 
+// ---------------------------------------------------------------- Stage 4E.3 identification gate
+namespace {
+// Walks native-form records (BE32 prefix, 30-byte header + BE16 body). Header-only 0x6004 and
+// D+B 0x6005/0x6201 are matched with the exact family/kind the outbound policy admits.
+template <class F> bool walk_native_records(const std::uint8_t* data, std::size_t size, F&& f) noexcept {
+    if (!data || size < 4) return false;
+    for (std::size_t off = 4; off < size;) {
+        if (size - off < 30) return false;
+        const auto* r = data + off;
+        const std::size_t body = (static_cast<unsigned>(r[4]) << 8U) | r[5];
+        if (body > size - off - 30) return false;
+        f(r, body);
+        off += 30 + body;
+    }
+    return true;
+}
+unsigned record_key(const std::uint8_t* r) noexcept { return (static_cast<unsigned>(r[2]) << 8U) | r[3]; }
+bool participant_record(const std::uint8_t* r) noexcept { return r[0] == 2 && r[1] == 0x10; }
+} // namespace
+
+void IdentifyReplyGate::scope(std::uint64_t generation) noexcept {
+    if (generation == generation_) return;
+    generation_ = generation; joined_ = false; owed_ = {};
+}
+
+void IdentifyReplyGate::inbound(const PeerTicket& source, const std::uint8_t* data, std::size_t size) noexcept {
+    if (source.broadcast || source.incarnation == 0) return;
+    std::uint32_t requests = 0;
+    walk_native_records(data, size, [&](const std::uint8_t* r, std::size_t body) {
+        if (participant_record(r) && record_key(r) == 0x6004 && body == 0) ++requests;
+    });
+    if (!requests) return;
+    scope(source.generation);
+    Owed* slot = nullptr;
+    for (auto& o : owed_) if (o.count && o.ticket.mac == source.mac) { slot = &o; break; }
+    if (slot && slot->ticket.incarnation != source.incarnation) *slot = {};   // Re-admitted peer.
+    if (!slot) for (auto& o : owed_) if (!o.count) { slot = &o; break; }
+    if (!slot) return;                                                      // Bounded: kMaxPeers.
+    slot->ticket = source;
+    slot->count = std::min<std::uint32_t>(slot->count + requests, 0xFFFFU);
+    stats_.requests += requests;
+}
+
+bool IdentifyReplyGate::outbound(std::uint64_t generation, const PeerTicket* peers, std::size_t count,
+                                 const std::uint8_t* data, std::size_t size) noexcept {
+    scope(generation);
+    // Owed replies of peers that are no longer current (departed or re-admitted) are dropped.
+    for (auto& o : owed_) {
+        if (!o.count) continue;
+        bool current = false;
+        for (std::size_t i = 0; peers && i < count; ++i)
+            current = current || (!peers[i].broadcast && peers[i].mac == o.ticket.mac &&
+                                  peers[i].incarnation == o.ticket.incarnation && peers[i].generation == o.ticket.generation);
+        if (!current) o = {};
+    }
+    std::array<std::uint32_t, kMaxPeers> use{};
+    bool unsolicited = false, any = false;
+    const bool walked = walk_native_records(data, size, [&](const std::uint8_t* r, std::size_t) {
+        if (!participant_record(r) || record_key(r) != 0x6005) return;
+        any = true;
+        MacAddress mac{};
+        std::size_t slot = owed_.size();
+        if (decode_unicast(r + 10, std::tuple_size<NativePeerAlias>::value, mac) == Status::ok)
+            for (std::size_t i = 0; i < owed_.size(); ++i)
+                if (owed_[i].count > use[i] && owed_[i].ticket.mac == mac) slot = i;
+        if (slot == owed_.size()) unsolicited = true; else ++use[slot];
+    });
+    if (!walked || !any) return true;          // Malformed walks are left to the codec and policy.
+    if (unsolicited && !joined_) { ++stats_.suppressed; return false; }
+    for (std::size_t i = 0; i < owed_.size(); ++i) {
+        owed_[i].count -= use[i]; stats_.answered += use[i];
+        if (!owed_[i].count) owed_[i] = {};
+    }
+    return true;
+}
+
+void IdentifyReplyGate::transmitted(std::uint64_t generation, const std::uint8_t* data, std::size_t size) noexcept {
+    scope(generation);
+    walk_native_records(data, size, [&](const std::uint8_t* r, std::size_t) {
+        if (participant_record(r) && record_key(r) == 0x6201) joined_ = true;
+    });
+}
+
 bool native_lobby_critical(const std::uint8_t* data, std::size_t size) noexcept {
     if (!data || size < 4) return false;
     std::size_t off = 4;                                   // Skip the BE32 datagram prefix.

@@ -244,6 +244,10 @@ void BackendOwner::pump_receive(std::uint64_t t) noexcept {
             ++stats_.lobby_rx_udp_closed; continue;
         }
         ++stats_.lobby_rx_enqueued;
+        // Stage 4E.3: a 0x6004 the game will answer owes its sender one 0x6005.
+        if (lobby_mode_ == LobbyUdpMode::bidirectional && d.source_port == kLobbyPort) {
+            identify_gate_.inbound(*ticket, d.bytes.data(), d.bytes.size()); sync_identify_stats();
+        }
     }
     if (questnet_) receive_gameplay(context, core_generation);
 }
@@ -326,9 +330,21 @@ void BackendOwner::submit_lobby(const OutboundLobbyEntry& entry, bool transmit) 
     if (s != Status::ok) return;
     if (!transmit) { ++stats_.lobby_mode_suppressed; return; }
     if (!outbound_lobby_eligible(entry.bytes.data(), entry.size)) { ++stats_.lobby_eligibility_suppressed; return; }
+    // Stage 4E.3 (section 36): before the local 0x6201, a 0x6005 goes out only as a reply to its
+    // addressee's 0x6004; the game's unsolicited announcement would make a PSP count the joiner twice.
+    const bool permitted = identify_gate_.outbound(entry.destination.generation, receive_context_.peers.data(),
+                                                   receive_context_.count, entry.bytes.data(), entry.size);
+    sync_identify_stats();
+    if (!permitted) return;
     PdpBridgeSubmit submitted;
     if (!lobby_bridge_ || lobby_bridge_->submit_native_lobby(entry, submitted) != Status::ok) ++stats_.lobby_routing_refused;
-    else ++stats_.lobby_submitted;
+    else { ++stats_.lobby_submitted; identify_gate_.transmitted(entry.destination.generation, entry.bytes.data(), entry.size); }
+}
+
+void BackendOwner::sync_identify_stats() noexcept {
+    const auto g = identify_gate_.stats();
+    stats_.lobby_identify_requests = g.requests; stats_.lobby_identify_answered = g.answered;
+    stats_.lobby_identify_suppressed = g.suppressed;
 }
 
 // Relay outputs: to_remote along the stored route, revalidated like a queued entry; to_local into

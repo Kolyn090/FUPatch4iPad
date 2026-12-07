@@ -484,6 +484,126 @@ void coherent_receive_ledger() {
     CHECK(residual_stats.snapshot().ref_zero_discard == 2);
 }
 
+
+// ---------------------------------------------------------------- Stage 4E.3 identification gate
+// Native-form datagram: BE32 prefix + records (30-byte header + body). 0x6004 header-only,
+// 0x6005/0x6201 with the 208-byte D+B body. Destination alias at header +10.
+std::vector<std::uint8_t> id_record(unsigned key, const MacAddress* to, std::size_t body) {
+    std::vector<std::uint8_t> r(30 + body, 0);
+    r[0] = 2; r[1] = 0x10; r[2] = static_cast<std::uint8_t>(key >> 8); r[3] = static_cast<std::uint8_t>(key);
+    r[4] = static_cast<std::uint8_t>(body >> 8); r[5] = static_cast<std::uint8_t>(body); r[28] = r[29] = 255;
+    NativePeerAlias a{};
+    if (to) CHECK(encode_unicast(*to, a) == Status::ok); else CHECK(encode_broadcast(kBroadcastMac, a) == Status::ok);
+    std::copy(a.begin(), a.end(), r.begin() + 10);
+    return r;
+}
+std::vector<std::uint8_t> id_datagram(std::initializer_list<std::vector<std::uint8_t>> records) {
+    std::vector<std::uint8_t> d{0, 0, 0, 1};
+    for (const auto& r : records) d.insert(d.end(), r.begin(), r.end());
+    return d;
+}
+std::vector<std::uint8_t> identify(const MacAddress& to) { return id_datagram({id_record(0x6005, &to, 208)}); }
+std::vector<std::uint8_t> request(const MacAddress* to) { return id_datagram({id_record(0x6004, to, 0)}); }
+std::vector<std::uint8_t> join() { return id_datagram({id_record(0x6201, nullptr, 208)}); }
+
+struct GateHall {
+    IdentifyReplyGate gate;
+    std::uint64_t generation{7};
+    std::vector<PeerTicket> peers;
+    PeerTicket add(std::uint8_t last, std::uint32_t incarnation) {
+        PeerTicket t; t.generation = generation; t.incarnation = incarnation; t.mac = {0x02,0x4d,0x48,0,0,last};
+        peers.push_back(t); return t;
+    }
+    void drop(const MacAddress& mac) {
+        peers.erase(std::remove_if(peers.begin(), peers.end(), [&](const PeerTicket& p) { return p.mac == mac; }), peers.end());
+    }
+    bool send(const std::vector<std::uint8_t>& d) {
+        const bool ok = gate.outbound(generation, peers.data(), peers.size(), d.data(), d.size());
+        if (ok) gate.transmitted(generation, d.data(), d.size());
+        return ok;
+    }
+    void receive(const PeerTicket& from, const std::vector<std::uint8_t>& d) { gate.inbound(from, d.data(), d.size()); }
+    // The native joiner's entry round (logs 4E.2): one 0x6005 per listed player, then 0x6201.
+    std::size_t entry_round() {
+        std::size_t sent = 0;
+        for (const auto& p : peers) sent += send(identify(p.mac));
+        CHECK(send(join()));
+        return sent;
+    }
+};
+
+void identify_gate_entry_by_hall_size() {
+    for (std::uint8_t members = 1; members <= 3; ++members) {      // Two-, three- and four-hunter halls.
+        GateHall h;
+        for (std::uint8_t i = 0; i < members; ++i) h.add(static_cast<std::uint8_t>(0x10 + i), 1);
+        CHECK(!h.gate.joined());
+        CHECK(h.entry_round() == 0);                                  // Unsolicited announcements withheld.
+        CHECK(h.gate.joined() && h.gate.stats().suppressed == members && h.gate.stats().answered == 0);
+        CHECK(h.entry_round() == members);                            // Native resend after 0x6201: unchanged.
+    }
+}
+
+void identify_gate_solicited_replies() {
+    GateHall h; const auto a = h.add(0x10, 1), b = h.add(0x11, 1), c = h.add(0x12, 1);
+    // Unicast and broadcast 0x6004 (a PSP answers the 6003 sender; a native joiner broadcasts).
+    const auto local = MacAddress{0x02,0x4d,0x48,0,0,1};
+    h.receive(a, request(&local)); h.receive(b, request(nullptr));
+    CHECK(h.gate.stats().requests == 2);
+    CHECK(h.send(identify(a.mac)) && h.send(identify(b.mac)));       // Legitimate replies pass before 0x6201.
+    CHECK(!h.send(identify(a.mac)));                                  // One reply per request.
+    CHECK(!h.send(identify(c.mac)));                                  // Never asked.
+    CHECK(h.gate.stats().answered == 2 && h.gate.stats().suppressed == 2);
+    // Two requests owe two replies; a datagram is decided as a whole and consumes nothing when refused.
+    h.receive(a, id_datagram({id_record(0x6004, nullptr, 0), id_record(0x6004, nullptr, 0)}));
+    CHECK(!h.send(id_datagram({id_record(0x6005, &a.mac, 208), id_record(0x6005, &c.mac, 208)})));
+    CHECK(h.send(id_datagram({id_record(0x6005, &a.mac, 208), id_record(0x6005, &a.mac, 208)})));
+    CHECK(!h.send(identify(a.mac)));
+    // Records that are not identification replies are never held.
+    CHECK(h.send(id_datagram({id_record(0x6003, nullptr, 0)})));
+    CHECK(h.send(id_datagram({id_record(0x6101, nullptr, 188)})));
+    // Only exact 0x6004 records owe a reply; a 0x6004 from a broadcast ticket is not a request.
+    h.receive(a, id_datagram({id_record(0x6004, nullptr, 4)}));
+    PeerTicket bcast; bcast.broadcast = true; bcast.generation = h.generation; h.receive(bcast, request(nullptr));
+    CHECK(!h.send(identify(a.mac)));
+    // After the local 0x6201, replies still consume their requests and announcements pass.
+    h.receive(c, request(nullptr));
+    CHECK(h.send(join()) && h.gate.joined());
+    const auto answered = h.gate.stats().answered;
+    CHECK(h.send(identify(c.mac)) && h.gate.stats().answered == answered + 1);
+    CHECK(h.send(identify(a.mac)) && h.gate.stats().answered == answered + 1);
+}
+
+void identify_gate_departure_rejoin_generation() {
+    GateHall h; const auto a = h.add(0x10, 1); h.add(0x11, 1);
+    h.receive(a, request(nullptr));
+    h.drop(a.mac);                                                    // Departure drops the owed reply.
+    const auto a2 = h.add(0x10, 2);                                   // Same MAC re-admitted.
+    CHECK(!h.send(identify(a2.mac)));
+    h.receive(a, request(nullptr));                                   // A late request from the old incarnation...
+    CHECK(!h.send(identify(a2.mac)));                                 // ...owes nothing to the new one.
+    h.receive(a2, request(nullptr));
+    h.receive(a, request(nullptr));                                   // A stale incarnation displaces, never adds.
+    h.receive(a2, request(nullptr));
+    CHECK(h.send(identify(a2.mac)) && !h.send(identify(a2.mac)));
+    // A new session generation forgets requests and the local 0x6201.
+    CHECK(h.send(join()) && h.gate.joined());
+    h.receive(a2, request(nullptr));
+    h.generation = 8; for (auto& p : h.peers) p.generation = 8;
+    CHECK(!h.send(identify(a2.mac)) && !h.gate.joined());
+    // Joining orders: the native hunter enters last (announces to everyone), first (nobody is
+    // listed yet; later arrivals are announced after its 0x6201), or between.
+    GateHall last; for (std::uint8_t i = 0; i < 3; ++i) last.add(static_cast<std::uint8_t>(0x20 + i), 1);
+    CHECK(last.entry_round() == 0);
+    GateHall first; CHECK(first.entry_round() == 0);
+    for (std::uint8_t i = 0; i < 3; ++i) { const auto p = first.add(static_cast<std::uint8_t>(0x30 + i), 1); CHECK(first.send(identify(p.mac))); }
+    GateHall middle; middle.add(0x40, 1);
+    CHECK(middle.entry_round() == 0);
+    for (std::uint8_t i = 1; i < 3; ++i) { const auto p = middle.add(static_cast<std::uint8_t>(0x40 + i), 1); CHECK(middle.send(identify(p.mac))); }
+    // Malformed walks are left to the codec and outbound policy.
+    std::vector<std::uint8_t> bad{0, 0, 0, 1, 2, 0x10, 0x60, 0x05};
+    CHECK(last.gate.outbound(last.generation, last.peers.data(), last.peers.size(), bad.data(), bad.size()));
+}
+
 void suite() {
     controlled_counter_transaction();
     coherent_receive_ledger();
@@ -497,6 +617,9 @@ void suite() {
     receive_close_transactions();
     receive_stats_concurrency();
     concurrent_producers_consumer_and_close();
+    identify_gate_entry_by_hall_size();
+    identify_gate_solicited_replies();
+    identify_gate_departure_rejoin_generation();
 }
 } // namespace
 

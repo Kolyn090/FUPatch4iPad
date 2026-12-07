@@ -133,6 +133,8 @@ struct OwnerStats {
     std::uint64_t lobby_dequeued{}, lobby_translated{}, lobby_rejected{}, lobby_stale_generation{};
     std::uint64_t lobby_stale_peer{}, lobby_not_joined{}, lobby_flushed{};
     std::uint64_t lobby_mode_suppressed{}, lobby_eligibility_suppressed{}, lobby_routing_refused{}, lobby_submitted{}, lobby_expired{};
+    // Stage 4E.3: request-correlated 0x6005 (section 36).
+    std::uint64_t lobby_identify_requests{}, lobby_identify_answered{}, lobby_identify_suppressed{};
     // Stage 4C.3C receive-only (owner side). Identity: lobby_rx_bridge == lobby_rx_enqueued +
     // lobby_rx_no_peer + lobby_rx_udp_closed + lobby_rx_queue_full + lobby_rx_rejected +
     // lobby_rx_card, where lobby_rx_bridge counts every receive_lobby call that returned a
@@ -234,7 +236,9 @@ private:
     void process_lobby() noexcept;
     void submit_lobby(const OutboundLobbyEntry& entry, bool transmit) noexcept;
     void dispatch_card(const ReceiveContext& context) noexcept;
+    void sync_identify_stats() noexcept;
     GuildCardRelay card_relay_;
+    IdentifyReplyGate identify_gate_;
     std::vector<GuildCardAction> card_actions_;
     void service_sends() noexcept;
     void process_gameplay() noexcept;

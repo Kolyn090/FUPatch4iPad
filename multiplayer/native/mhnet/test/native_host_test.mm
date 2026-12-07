@@ -1329,6 +1329,47 @@ static void test_lobby_bidirectional(GameCenterSupport* g) {
     CHECK(calls_total()==0); mhnet_native_shutdown();
 }
 
+// Stage 4E.3 (section 36): through the real hooks, a pre-join 0x6005 leaves only as the reply to
+// its addressee's 0x6004; after the local 0x6201 the game's announcements pass unchanged.
+static void test_lobby_identify_gate(GameCenterSupport* g) {
+    FakePro pro; pro.members={remote()}; FakeUdp udp;
+    reset_lobby(pro,write_config("identify-gate.json",config_with("\"lobby_udp\": \"bidirectional\", \"questnet\": false").c_str()),
+                {},nullptr,LobbyUdpMode::bidirectional,&udp);
+    [g authenticatePlayer]; enter(g); CHECK(poll_first(g,kFlagSuccess)==kFlagSuccess);
+    auto* owner=mhnet_native_test_owner(); auto* adapter=mhnet_native_test_adapter();
+    CHECK([g UdpOpen]==1);
+    CHECK(wait_for([&] { ReceiveContext c; return adapter->receive_request(c) && adapter->receive_ready(c); }));
+    auto sent=[&] { std::lock_guard<std::mutex> lock(udp.m); return udp.sent.size(); };
+    // Hall participant record (status 0, repeat 2): BE16(18) hunter-name descriptor + BE16(0xBA) zeroed minidata.
+    auto participant=[](std::uint16_t key, const char* alias16) {
+        auto d=lobby_record(key,2,alias16); d[9]=208; d[12]=d[13]=0; d[30]=2;
+        std::vector<std::uint8_t> body(208,0); body[1]=18; body[2]='A'; body[21]=0xBA;
+        d.insert(d.end(),body.begin(),body.end()); return d;
+    };
+    const auto identify=participant(0x6005,"024d48000002\0\0\0\0");
+    CHECK([g sendUDPALL:envelope(identify)]==0);                       // Unsolicited announcement.
+    CHECK(wait_for([&] { return owner->stats().lobby_identify_suppressed==1; }) && sent()==0);
+    udp.inject(10000,remote().ipv4,10000,psp_lobby_record(0x6004));    // The peer asks.
+    CHECK(wait_for([&] { return owner->stats().lobby_identify_requests==1; }));
+    char data[64],sender[16]; unsigned short port{};
+    CHECK([g receiveUDP:data maxLength:64 sender:sender recvPort:&port]==34);
+    CHECK([g sendUDPALL:envelope(identify)]==0);                       // The reply leaves once.
+    CHECK(wait_for([&] { return sent()==1; }) && owner->stats().lobby_identify_answered==1);
+    CHECK([g sendUDPALL:envelope(identify)]==0);
+    CHECK(wait_for([&] { return owner->stats().lobby_identify_suppressed==2; }) && sent()==1);
+    CHECK([g sendUDPALL:envelope(participant(0x6201,broadcast_alias().c_str()))]==0);
+    CHECK(wait_for([&] { return sent()==2; }));
+    CHECK([g sendUDPALL:envelope(identify)]==0);                       // Joined: native behaviour.
+    CHECK(wait_for([&] { return sent()==3; }) && owner->stats().lobby_identify_suppressed==2);
+    // Stage 4E.4: all ten lobby.tx.policy fields reach the log (the probe used to keep eight).
+    CHECK(wait_for([&] { (void)[g update]; mhnet_probe::flush();
+        const auto log = read_file(mhnet_probe::log_path());
+        return log.find("identify_answered=1 identify_suppressed=2") != std::string::npos; }));
+    CHECK(mhnet_probe::stats().truncated_fields == 0 && mhnet_probe::stats().truncated_lines == 0);
+    cancel_wrapper(g,false); CHECK(wait_for([&] { return adapter->outstanding()==0 && pro.live()==0; }));
+    CHECK(calls_total()==0); mhnet_native_shutdown();
+}
+
 // Stage 4D.1: independent synthetic layouts exercise the installed hook/owner/permit path.
 static std::vector<std::uint8_t> quest_test_wire(bool psp, unsigned key, unsigned kind,
         const MacAddress& destination, const std::vector<std::uint8_t>& body) {
@@ -2156,6 +2197,7 @@ int main(int argc, char** argv) {
         test_barrier_close_diagnostic(g);
         test_lobby_modes(g);
         test_lobby_bidirectional(g);
+        test_lobby_identify_gate(g);
         test_quest_workflow(g);
         test_questnet_transport(g);
         test_questnet_eof_drain(g);

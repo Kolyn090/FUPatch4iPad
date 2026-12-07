@@ -3610,3 +3610,209 @@ unchanged.
 
 Still deferred: family 7 subtypes 3–8, damage / death / carving / reward synchronization, LAN-only
 networking, hall selection and the unmapped lobby records.
+
+## 36. Stage 4E.3 — fourth hunter cannot enter the Gathering Hall
+
+Investigated on runtime `4E.2-four-hunters-1` (read-only); the approved correction is runtime
+`4E.3-hall-entry-1` (uncommitted, physically untested). Labels: **V** verified from instructions or logs, **I** inferred, **U** unresolved.
+
+### Physical result (operator)
+
+| Hall | Result |
+|---|---|
+| Mac PPSSPP + Windows PPSSPP | PASS, after setting the Windows port offset to 0 and restarting PPSSPP |
+| Mac + Windows + iPhone (iPhone third) | PASS |
+| Mac + Windows + iPad, iPhone joins fourth | FAIL, communication error |
+| Mac + Windows + iPhone, iPad joins fourth | FAIL, communication error |
+
+### Evidence used
+
+- Mac PPSSPP log `~/Desktop/ppsspp-windows-test.txt` (PRO host; times are minute:second of the
+  local hour). The two native logs named by the operator (`mhnet-native-20261206T222647Z-33147.log`,
+  `mhnet-native-20261206T223222Z-39366.log`) were not on this Mac during the investigation, so
+  their claims are not independently verified here (see "Confirmation still owed").
+- Native disassembly and decompile of the `4E.2-four-hunters-1` iPad executable (focused Ghidra
+  project, `objdump`), the PSP combined RAM project (`stage4b46`), and the native log
+  `mhnet-native-20261205T224738Z-38694.log` for the joiner's outbound order.
+
+**PRO and PDP timeline (V, Mac PPSSPP log).**
+
+| Time | Event |
+|---|---|
+| 22:33 | Windows (MAC e4:8d:…, after restart) joins `MHP2Q000` |
+| 26:24 | iPad joins (third hunter) and stays until 30:37 |
+| 27:29.720 | iPhone joins as the fourth hunter |
+| 27:31.314–.412 | Mac receives four 206-byte datagrams from the iPhone, one per frame |
+| 27:31.445 | Mac sends one 206-byte reply (0x6202), then the iPhone's second round follows |
+| 27:32.163 | iPhone leaves the group, 0.85 s after its first join datagram (retry at 27:41 fails the same way) |
+| 31:20, 32:16 | iPhone joins as the third hunter: three 206-byte datagrams per round, Guild Card exchange starts about 3 s later (PASS) |
+| 32:52.422 | iPad joins as the fourth hunter |
+| 32:53.900–54:003 | Mac receives four 206-byte datagrams from the iPad, one per frame |
+| 32:54.036 | Mac sends one 206-byte reply |
+| 32:54.899 | iPad leaves the group, 1.0 s after its first join datagram |
+
+The joiner sends **one 206-byte record per remote hunter plus one** in each round: three with two
+remotes, four with three. Mac answers each round with exactly one 206-byte reply.
+
+### Native and PSP hall entry (V)
+
+| Step | Native | PSP |
+|---|---|---|
+| Join start: clear table, add self, broadcast 0x6201, 0x5A-frame window | `0x10000F94C` → `0x10000FBC4` | `0x088B0FF8` → `0x088B1204` |
+| Join result on 6201 send failure | status 0x8003 → completion sets LobbyNet `+0x2108` | status 0x8003 |
+| 0x6201 receiver: hall-full test, add or update sender, always reply 0x6202 | `0x10000DCEC` | `0x088AF500` |
+| Hall-full predicate | `0x10000DE40`: 1 + table entries **equal to the sender** ≥ 4 (practically never) | `0x088AFBC0`: **all valid entries, including the sender if already present** ≥ 4 |
+| 0x6202 receiver: non-zero status → send 0x6205, fail the join (status 0x8072) | `0x10000FD00` | `0x088B13B8` |
+| 0x6005 receiver: add sender; if new and state ≠ 2 raise event 5 (roster add) | `0x10000DBA4` | `0x088AF454` |
+| Join completion: copy low-level table into the game roster | `0x10022BB74` → `0x10000F884` | `0x0889A3D8` → `0x088B0E2C` |
+| Record fetch: drop own records; first record's destination must be self or broadcast | `0x10000E3AC` | `0x088AFC34` |
+| **Unsolicited 0x6005 to every newly listed match player** | `0x1002183F8`, called each lobby frame from `0x10000EBE4` (`getMatchPlayers` copy) via `0x10000D450` | **none** (`0x088B0604` only fills the adhocctl peer list) |
+
+`0x1002183F8` is native-only GameKit glue. It keeps a three-slot list of announced remotes
+(`0x100745ED8`) and sends a directed 0x6005 (`0x10000DB0C`) to each player that appears in the
+match list. The joiner therefore announces itself to all three members, and each existing native
+announces itself to the joiner. The native log of an earlier joiner shows the order: 0x6005
+(`key=24581`) then 0x6201 (`key=25089`), 11 ms apart, repeated 266 ms later (V,
+`mhnet-native-20261205T224738Z-38694.log`).
+
+All four-participant capacities are sufficient: low-level table 4 × 0x130 (native) / 4 × 200
+(PSP), game roster LobbyNet `+0x740` 4 × 0x130, platform peer list 4 × 16, announcer list 3 remotes,
+slot synchronization 4 visual slots, MHNet adapter roster 4 (§35, 4E.2 tests). Identity mapping is
+per peer and unaffected.
+
+### Root cause (V; the 0x8072 value itself is I, see "Log confirmation")
+
+1. The native joiner's announcer sends a directed 0x6005 to each PSP member before its 0x6201.
+   MHNet forwards it (outbound 0x6005 is eligible; a broadcast-route record with one unicast
+   destination is sent to every peer and receivers filter).
+2. The addressed PSP accepts it in `0x088AF454`: the joiner becomes a new low-level entry and the
+   PSP game adds its hunter.
+3. The joiner's 0x6201 then reaches `0x088AF500`. With three hunters already present, the PSP's
+   table holds four valid entries (itself, the other PSP, the existing native, the joiner), so
+   `0x088AFBC0` returns 4 and the PSP replies 0x6202 with **status 0x8072 (hall full)**, even though
+   the "fourth" entry is the joiner itself.
+4. The joiner's `0x10000FD00` receives the non-zero status, sends 0x6205 (blocked by MHNet's
+   eligibility policy: the rejection the operator saw) and fails the join with 0x8072. The game
+   shows the communication error, closes LobbyNet and calls `matchEnd`; MHNet closes the PRO
+   session gracefully (`lost=0`).
+
+With three hunters the same early 0x6005 leaves the PSP at three entries, so 0x6201 is accepted
+(update) and the join succeeds, which is why the defect appears only for the fourth hunter. Between
+natives it never appears, because the native hall-full predicate does not count the announced
+joiner. A PSP joining fourth is unaffected: PSPs send no unsolicited 0x6005.
+
+**What does not contribute.**
+- The 0x6205 suppression: the joiner's 0x6205 is a consequence of the hall-full reply. The PSP
+  removes the departed joiner through its platform peer-loss path, as the successful iPhone entry
+  at 31:20 after the iPad left at 30:37 shows.
+- The 0x6202 suppression on the existing native: it only means the joiner learns that native
+  through the announcer or the 0x6003 → 0x6004 → 0x6005 fallback (already the three-hunter path,
+  §27). It cannot produce a non-zero status.
+- 4E.2 roster and gameplay limits: hall entry happens before any 0x6704 or QuestNet traffic.
+- Stale entries: Windows' first instance (wrong port offset) never reached the Mac PSP, so it
+  created no Mac table entry.
+
+### Smallest correction (proposal, approved)
+
+Restore the PSP meaning of 0x6005 toward PSP peers: **an identification reply is sent to a PSP only
+in answer to that PSP's 0x6004.**
+- On each inbound PSP 0x6004 from a current peer, record one owed reply for that peer (per session
+  generation and incarnation).
+- An outbound native 0x6005 whose header destination is a **PSP** peer is transmitted only if a
+  reply is owed to that peer, and consumes it. Otherwise it is dropped and counted (new diagnostic
+  counter, e.g. `lobby.tx.policy unsolicited_identify`).
+- 0x6005 addressed to native peers is unchanged, so native-to-native announcements keep their
+  original behaviour.
+- No new packets, no translation change, no change to 0x6201/0x6202/0x6205 policy or to the PSP's
+  own predicate.
+
+Effect: the PSP adds the joiner from its 0x6201 (event 5 as today), counts three entries and
+replies status 0. Existing natives are still learned through the 0x6003 → 0x6004 → 0x6005 fallback
+after the join window, as in the passing three-hunter case; a PSP joining a hall with natives
+learns them the same way (at most one 2 s poll later than with the announcement).
+
+Tests to add: PSP-mixed four-hunter hall entry where the native joiner announces to three members
+(announcement to a PSP dropped, to a native kept, 0x6201 accepted with status 0); solicited 0x6005
+after an inbound 0x6004 still sent once; stale owed replies cleared on peer removal and generation
+change; existing two- and three-hunter hall tests unchanged.
+
+### Log confirmation (V)
+
+Both native logs were read after they were copied (`~/Downloads`). Times are the logs' millisecond
+clock. `33147` is the run where the iPhone joined fourth, `39366` the run where the iPad did.
+
+| Check | `33147` | `39366` |
+|---|---|---|
+| First join round: three `key=24581` (0x6005) then `key=25089` (0x6201), same 20 ms burst | lines 72–75 | lines 72–75 |
+| Joiner's `key=25093` (0x6205) | 200 ms after the 0x6201 (line 101) | 233 ms after the 0x6201 (line 111) |
+| `lobby.tx.policy eligibility` 0 → 1 (the 0x6205 is refused) | line 106 | line 117 |
+| Second round repeats 3 × 0x6005 + 0x6201 | lines 114–117 | lines 121–124 |
+| `hall.state` T list | joiner + existing native, no PSP | joiner + existing native, no PSP |
+| `matchEnd`, then graceful close, `lost=0`, `platform_count=3` | lines 228, 241 | lines 130, 142 |
+
+The joiner's 0x6205 comes only from `0x10000FD00` after a non-zero 0x6202 status, so a PSP rejected
+the join (V). The logs record sizes, not bodies, so the status value 0x8072 is inferred from the
+PSP predicate (I). Nothing in the logs contradicts the root cause.
+
+### Implementation (`4E.3-hall-entry-1`)
+
+`IdentifyReplyGate` (`native_lobby.hpp/.cpp`), owned by `BackendOwner`, bidirectional lobby only:
+- **Inbound.** Each translated lobby datagram from a current peer is walked; every exact 0x6004
+  record (family 2, empty body), unicast or broadcast, owes its sender one 0x6005. Owed replies are
+  keyed by the peer ticket (MAC + incarnation): a new incarnation replaces the old count.
+- **Outbound.** Before the local 0x6201 of the session generation, a datagram holding a 0x6005 is
+  sent only if every 0x6005 record answers an owed reply of the peer it is addressed to (the
+  record's destination alias); the reply is consumed. Otherwise the whole datagram is dropped and
+  counted. Any other datagram is untouched; malformed walks are left to the existing policy.
+- **Join.** The first transmitted datagram holding a 0x6201 ends the gate for the generation. After
+  that every 0x6005 passes as before, and solicited replies are still counted.
+- **Cleanup.** Owed replies of peers that leave the roster are purged on the next send; a
+  generation change resets everything.
+- **Diagnostics.** `lobby.tx.policy` gains `identify_requests`, `identify_answered`,
+  `identify_suppressed`. Retention is unchanged (no limits).
+
+**Deviation from the approved wording ("for PSP recipients").** On the wire every MHNet peer uses
+PSP form, so the owner cannot tell a PSP from a native recipient. The gate is therefore scoped by
+time instead of platform: only the joiner's pre-0x6201 window is gated, and only unsolicited
+0x6005. This window is exactly where the PSP double count happens. Effects on natives:
+- Existing natives' later announcements (after their own join) are unchanged.
+- A native joiner's announcement to an existing native is also held back until it is asked. The
+  native 6201 receiver adds the joiner by itself (§27), and the existing native learns the joiner's
+  identity through the 0x6003 → 0x6004 → 0x6005 fallback (§27). Whether this changes anything
+  visible between natives is physically untested.
+
+No packets are created, translated differently or acknowledged; 0x6201/0x6202/0x6205 policy and
+both games' predicates are unchanged.
+
+**Tests.**
+- `native_lobby` (core): two-, three- and four-hunter entry (pre-join announcements suppressed, the
+  0x6201 and later 0x6005 pass), solicited unicast and broadcast 0x6004 (one reply per request,
+  whole-datagram decision, non-0x6005 records unaffected, wrong-shape 0x6004 and broadcast tickets
+  ignored), joining last, first and in the middle, departure, rejoin with a new incarnation, stale
+  incarnation, generation reset, malformed walks.
+- `native_host_test` `test_lobby_identify_gate`: the same sequence through the real hooks, owner,
+  translator and scripted UDP (suppressed, asked, answered once, re-suppressed, 0x6201, then
+  unrestricted).
+- Regression: core ctest 32/32 in normal, ASan/UBSan and TSan builds (`pdp_bridge_loopback` skipped
+  as before); `native_host_test` 2121 checks normal/ASan/TSan; `hunter_runtime` 24 checks
+  normal/ASan; iOS dylib builds with `-Werror`. The test-build warnings in `gameplay_filter_tests`,
+  `hall_codec_tests` and `lan_policy_tests` predate 4E.3.
+
+**Physical IPAs** (`multiplayer/local/hall_entry_r1/`, accepted sources with only the dylib
+replaced; `preparation-report.json` holds the hashes): `MHFU_mhnet_ipad_hall_entry_r1.ipa`,
+`MHFU_mhnet_iphone12_13_14_hall_entry_r1.ipa`.
+
+**Physical acceptance owed (not verified).**
+- Mac + Windows PPSSPP + iPad + iPhone, each native joining fourth (both orders).
+- Native-first orders (natives join before PSPs), and a hall of two natives plus one PSP.
+- Departure and rejoin of a native while three remain.
+- Expected native evidence: `identify_suppressed` > 0 and no `eligibility` increase on the
+  joiner; on PSPs, a SCENET log with no 0x6202 non-zero status.
+
+### PPSSPP configuration requirement (V, operator)
+
+Every PPSSPP instance must use **port offset 0** (direct P2P). After changing the port offset,
+**restart PPSSPP**; the operator's run passed only after the restart. With a non-zero offset the
+instance still joins the PRO group but exchanges no lobby records: the first Windows instance in
+this run received the Mac's datagrams on 10000, and the Mac received nothing from it (V). The port
+mismatch is the inferred mechanism (I).
