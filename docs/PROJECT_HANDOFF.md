@@ -6,6 +6,13 @@
 > Do not reintroduce retention restrictions without the user's explicit authorization. See
 > [AGENTS.md](../AGENTS.md).
 
+> Physical acceptance of `phase2-pro-membership-1` (2026-12-08, operator report): **PASS for the
+> observed scenario.** The iPad no longer lost the iPhone hunter after returning from a quest, which
+> was the 4E.4 failure. No device logs have been analysed yet. Not physically verified: other
+> return orders (PSP-first, iPad-first), genuine disconnect and rejoin, repeated quests, 0x6205
+> departure, the documented residuals, and the deferred pre-0x6704 two-participant default. Those
+> remain verified offline only (harness) or open.
+
 > **MHNet Phase 2 — committed `282f763` (local, not pushed); IPAs prepared; physical acceptance
 > PENDING (2026-12-08).** PRO membership is the only writer of the iPad hall roster. The game's
 > `deletePlayer:` is advisory for a PRO member; the one exception is a peer whose own 0x6205

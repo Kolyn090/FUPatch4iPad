@@ -1,5 +1,12 @@
 # Research roadmap
 
+> Physical acceptance of `phase2-pro-membership-1` (2026-12-08, operator report): **PASS for the
+> observed scenario.** The iPad no longer lost the iPhone hunter after returning from a quest, which
+> was the 4E.4 failure. No device logs have been analysed yet. Not physically verified: other
+> return orders (PSP-first, iPad-first), genuine disconnect and rejoin, repeated quests, 0x6205
+> departure, the documented residuals, and the deferred pre-0x6704 two-participant default. Those
+> remain verified offline only (harness) or open.
+
 > **Current checkpoint:** Stage4E.2/4E.3 implementation and saved offline verification are
 > preserved. Later four-hunter quest evidence establishes exercised connection/entry only,
 > not every role, exit order or return lifecycle. Stage4E.4 physical acceptance **FAILED**;

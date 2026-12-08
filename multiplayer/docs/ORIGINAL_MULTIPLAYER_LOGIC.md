@@ -4084,3 +4084,11 @@ Updated expectations: `test_questnet_eof_drain` scenarios 6/7 now expect 0 while
 member. Details: ARCHITECTURE_REVIEW.md §15; harness results:
 `native/mhnet/test/original/HARNESS.md`.
 
+### Phase 2 physical acceptance (§37 closure for the observed case)
+
+Physical acceptance of `phase2-pro-membership-1` (2026-12-08, operator report): **PASS for the
+observed scenario.** The iPad no longer lost the iPhone hunter after returning from a quest, which
+was the 4E.4 failure. No device logs have been analysed yet. Not physically verified: other
+return orders (PSP-first, iPad-first), genuine disconnect and rejoin, repeated quests, 0x6205
+departure, the documented residuals, and the deferred pre-0x6704 two-participant default. Those
+remain verified offline only (harness) or open.
