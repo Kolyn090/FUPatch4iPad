@@ -209,12 +209,19 @@ void native_roster_contract() {
     enter(*a, 24000); drain(*a);
     CHECK(a->deliver(result(ResultKind::joined, a->generation(), {kPeerA, kPeerB, kPeerC})) == Status::ok);
     const std::string b = alias_of(kPeerB);
-    a->delete_player(b.data());
-    r = roster(*a); CHECK(r.count == 3 && entry(r, 1) == alias_of(kPeerA) && entry(r, 2) == alias_of(kPeerC) && entry(r, 3) == kZero16);
-    a->delete_player(b.data()); CHECK(roster(*a).count == 3);
+    // Phase 2 contract change: the game's deletePlayer: is advisory for a PRO-listed member, for
+    // every caller. The original erase/compaction is reached only after the peer announced its
+    // departure (native_presence_tests survivor_presence covers it with four hunters).
+    for (auto caller : {DeleteCaller::unknown, DeleteCaller::quest_status, DeleteCaller::hall_timeout, DeleteCaller::quest_loop}) {
+        const auto d = a->delete_player(b.data(), caller);
+        CHECK(d.outcome == DeleteOutcome::kept_member && d.caller == caller && d.decoded && d.mac == kPeerB && d.roster_count == 4 && d.slot == 2);
+        r = roster(*a); CHECK(r.count == 4 && entry(r, 1) == alias_of(kPeerA) && entry(r, 2) == b && entry(r, 3) == alias_of(kPeerC));
+        CHECK(a->stats().deletes_kept[static_cast<std::size_t>(caller)] == 1);
+    }
     const std::string local = alias_of(cfg.value.mac);
-    a->delete_player(local.data()); CHECK(roster(*a).count == 3 && entry(roster(*a), 0) == local);
-    a->delete_player(nullptr); CHECK(roster(*a).count == 3);
+    CHECK(a->delete_player(local.data()).outcome == DeleteOutcome::not_listed); CHECK(roster(*a).count == 4 && entry(roster(*a), 0) == local);
+    CHECK(a->delete_player(nullptr).outcome == DeleteOutcome::invalid); CHECK(roster(*a).count == 4);
+    CHECK(a->stats().deletes_not_listed == 1 && a->stats().deletes_honored == 0);
     a->delete_all_player_person(); r = roster(*a); CHECK(r.count == 1 && entry(r, 1) == alias_of(kPeerA));
     a->get_match_players(nullptr);
     unsigned char buffer[80]; std::memset(buffer, 0xCC, sizeof(buffer));
@@ -642,7 +649,7 @@ void disconnect_identity() {
       kept_only(*a); CHECK(a->stats().identity_preserved == 1);
       CHECK(a->deliver(result(ResultKind::roster, c[0].generation, {kPeerA})) == Status::stale_generation);
       kept_only(*a);
-      a->delete_player(alias_of(kPeerA).c_str(), false); kept_only(*a);           // No remote to delete.
+      CHECK(a->delete_player(alias_of(kPeerA).c_str(), DeleteCaller::quest_status).outcome == DeleteOutcome::not_listed); kept_only(*a);           // No remote to delete.
       a->delete_all_player_person(); kept_only(*a); }
     // Unexpected loss during a quest (the session is the same; the game stays IN_QUEST).
     { auto a = mhnet_adapter(cfg, clock); matched(*a, {kPeerA});

@@ -1609,7 +1609,10 @@ static void test_questnet_eof_drain(GameCenterSupport* g) {
         for (int i = 0; i < 8; ++i) { const int n = [g TcpRecv:slot recvdata:data recvlen:256]; CHECK(n >= 0); if (n > 0) got.insert(got.end(), data, data + n); }
         CHECK(got == expected);                                                                  // Exactly once, in order.
         CHECK([g TcpRecv:slot recvdata:data recvlen:256] == 0);                                  // Drained: would block.
-        const bool remote_close = scenario <= 5;                                                 // Peer-side end, peer still in PRO.
+        // Phase 2 liveness contract (documented change from 4E.4): any end while the peer is still a PRO
+        // member is a remote close, including the path failures of scenarios 6 and 7; only PRO loss (8)
+        // reports failure. The termination class stays a diagnostic.
+        const bool remote_close = scenario <= 7;
         const auto before = [&] { std::lock_guard<std::mutex> l(tcp.m); return tcp.sent[400].size(); }();
         for (int i = 0; i < 3; ++i) CHECK([g TcpSend:slot senddata:keep.data() sendlen:static_cast<int>(keep.size())] == (remote_close ? 0 : 1));
         CHECK(wait_for([&] { return owner->stats().stream_remote_closed == (remote_close ? 1u : 0u); }));
@@ -1621,6 +1624,7 @@ static void test_questnet_eof_drain(GameCenterSupport* g) {
         if (scenario == 8) CHECK(owner->stats().stream_end_removed == 1 && std::accumulate(t.begin(), t.end(), std::uint64_t{}) == 0);
         else CHECK(t[reason] == 1 && std::accumulate(t.begin(), t.end(), std::uint64_t{}) == 1 && owner->stats().stream_last_termination == reason);
         CHECK(owner->stats().stream_peer_reset_closed == (scenario == 4 || scenario == 5 ? 1u : 0u));
+        CHECK(owner->stats().stream_member_closed == (scenario == 6 || scenario == 7 ? 1u : 0u));
         CHECK(roster() == (scenario == 8 ? 1u : 2u));                                            // Membership kept unless PRO left.
         if (scenario == 4) CHECK(wait_for([&] { (void)[g update]; mhnet_probe::flush();       // Reason is in the log.
             const auto log = read_file(mhnet_probe::log_path());
@@ -1642,8 +1646,12 @@ static void test_questnet_eof_drain(GameCenterSupport* g) {
             { std::lock_guard<std::mutex> l(tcp.m); tcp.fail_send.erase(400); }
             CHECK([g TcpSend:next senddata:keep.data() sendlen:static_cast<int>(keep.size())] == 0);
             CHECK(wait_for([&] { std::lock_guard<std::mutex> l(tcp.m); return tcp.sent[401] == keep; }));
-            { std::lock_guard<std::mutex> l(tcp.m); tcp.fail_receive[401] = ETIMEDOUT; }        // A path failure here is still 1.
+            { std::lock_guard<std::mutex> l(tcp.m); tcp.fail_receive[401] = ETIMEDOUT; }        // A path failure on a member: still 0.
+            CHECK(wait_for([&] { return owner->stats().stream_remote_closed == 2 && owner->stats().stream_member_closed == 1; }));
+            CHECK([g TcpSend:next senddata:keep.data() sendlen:static_cast<int>(keep.size())] == 0);
+            pro_leave();                                                                         // PRO loss ends the tolerance.
             CHECK(wait_for([&] { return [g TcpSend:next senddata:keep.data() sendlen:static_cast<int>(keep.size())] == 1; }));
+            CHECK(wait_for([&] { return roster() == 1; }));
             [g TcpClose:next];
         }
         cancel_wrapper(g,false); CHECK(wait_for([&] { return adapter->outstanding()==0 && pro.live()==0; }));

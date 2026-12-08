@@ -729,7 +729,12 @@ void BackendOwner::close_streams() noexcept {
 // mirror the lobby path (generation, peer ticket, outbound stamp, receive-ready context).
 void BackendOwner::process_gameplay() noexcept {
     if (!gameplay_outbound_) return;
-    if (Session* session = socket_ ? socket_->data_plane_session() : nullptr) stats_.quest_participants = session->quest_participants();
+    if (Session* session = socket_ ? socket_->data_plane_session() : nullptr) {
+        stats_.quest_participants = session->quest_participants();
+        const auto g = session->gameplay_stats();
+        stats_.vectors_to_native = g.vectors_to_native; stats_.vector_departed_to_native = g.vector_departed_to_native;
+        stats_.vector_failed_to_native = g.vector_failed_to_native;
+    }
     if (!lobby_bridge_ || active_->leave_requested || !adapter_.receive_ready(receive_context_)) {
         stats_.gameplay_tx_flushed += gameplay_outbound_->flush(); return;
     }
@@ -777,6 +782,24 @@ void BackendOwner::note_stream_end(const PtpConnectionView& view) noexcept {
     const auto index = static_cast<std::size_t>(view.termination);
     if (index < stats_.stream_terminations.size()) ++stats_.stream_terminations[index];
     stats_.stream_last_termination = index; stats_.stream_last_error = static_cast<std::uint64_t>(static_cast<std::uint32_t>(view.termination_error));
+}
+// Phase 2 stream liveness contract (ARCHITECTURE_REVIEW step 4). A connected stream that ends
+// while its peer is a current PRO member is reported to the game as remote-closed: TcpSend
+// returns 0 and discards, TcpRecv drains what arrived first. The original native never saw a
+// send failure for a member (GameKit reported loss only by disconnecting the player). Failure
+// (TcpSend 1) is reported only for a local fault (stream filter or MHNet resource failure), after
+// PRO loss (mark_peer_lost in service_streams) or at session end (slots reset). The termination
+// class is a diagnostic only.
+void BackendOwner::end_stream(const SessionSnapshot& snap, const StreamSlotView& v, const PtpConnectionView* cv, bool local_fault) noexcept {
+    const auto reason = cv ? cv->termination : PtpTermination::none;
+    if (reason == PtpTermination::stream_fault || reason == PtpTermination::local_close || reason == PtpTermination::membership_ended) local_fault = true;
+    ++stats_.stream_broken;
+    if (!local_fault && stream_peer_member(snap, v.peer)) {
+        streams_->mark_remote_closed(v.slot, v.incarnation); ++stats_.stream_remote_closed;
+        if (reason == PtpTermination::peer_reset_receive || reason == PtpTermination::peer_reset_send) ++stats_.stream_peer_reset_closed;
+        else if (reason != PtpTermination::orderly_eof) ++stats_.stream_member_closed;
+    } else streams_->mark_broken(v.slot, v.incarnation);
+    if (cv && reason != PtpTermination::none) note_stream_end(*cv);
 }
 void BackendOwner::service_streams() noexcept {
     if (!streams_ || !ptp_bridge_ || !socket_) return;
@@ -854,7 +877,7 @@ void BackendOwner::service_streams() noexcept {
         // PSP sends its final frame and closes in the same instant. Broken only once drained.
         const bool draining = cv && cv->phase == PtpPhase::draining_eof;
         if (!cv || (draining && !link->connected)) {
-            if (link->connected) { streams_->mark_broken(v.slot, v.incarnation); ++stats_.stream_broken; if (!cv) ++stats_.stream_end_removed; }
+            if (link->connected) { end_stream(snap, v, nullptr, false); if (!cv) ++stats_.stream_end_removed; }
             else if (cv) (void)session->ptp_close(link->handle);
             link->failed = true; continue;
         }
@@ -871,7 +894,7 @@ void BackendOwner::service_streams() noexcept {
         if (n) {   // No new writes while draining.
             const auto s = session->ptp_send_gameplay(link->handle, {out.data(), n});
             if (s == Status::ok) { streams_->drop_outbound(v.slot, v.incarnation, n); stats_.stream_out_bytes += n; }
-            else if (s != Status::capacity_reached) { streams_->mark_broken(v.slot, v.incarnation); ++stats_.stream_broken; link->failed = true; continue; }
+            else if (s != Status::capacity_reached) { end_stream(snap, v, cv, s != Status::disconnected); link->failed = true; continue; }
         }
         // PSP -> native: filtered output never exceeds the bytes read, so it always fits.
         if (v.inbound_space >= 512) {
@@ -881,17 +904,9 @@ void BackendOwner::service_streams() noexcept {
                 if (!native.empty() && streams_->put_inbound(v.slot, v.incarnation, native.data(), native.size())) stats_.stream_in_bytes += native.size();
             } else if (s == Status::disconnected && !draining) {
                 // EOF arrived after this pass's snapshot: classify it on the next pass.
-            } else if (s == Status::disconnected && ptp_peer_terminated(cv->termination) && stream_peer_member(snap, v.peer)) {
-                // Drained end caused by the peer (orderly EOF, or its reset seen by receive/send) while it
-                // is still a PRO member: original remote-close semantics (4D.2F, extended by 4E.4). The
-                // original native never sees a failure when a peer tears down first; mark_peer_lost above
-                // restores failure as soon as PRO removes the peer or membership ends.
-                streams_->mark_remote_closed(v.slot, v.incarnation); ++stats_.stream_broken; ++stats_.stream_remote_closed; link->failed = true;
-                if (cv->termination != PtpTermination::orderly_eof) ++stats_.stream_peer_reset_closed;
-                note_stream_end(*cv);
             } else if (s != Status::would_block) {
-                streams_->mark_broken(v.slot, v.incarnation); ++stats_.stream_broken; link->failed = true;
-                if (s == Status::disconnected) note_stream_end(*cv);
+                // Drained end (any termination class) or a receive-side local fault: one contract.
+                end_stream(snap, v, s == Status::disconnected ? cv : nullptr, s != Status::disconnected); link->failed = true;
             }
         }
     }

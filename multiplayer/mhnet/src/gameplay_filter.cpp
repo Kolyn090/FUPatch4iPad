@@ -100,6 +100,8 @@ Status filter_gameplay_frame(const GameplayFilterContext& c, TransportInput fram
     const std::size_t head = flags ? 10 : 6;
     if (frame.size < head) return bad();
     const bool to_native = c.direction == LobbyDirection::psp_to_native;
+    std::array<std::uint8_t, 4> vector{}; const bool has_vector = flags != 0 && to_native;
+    if (has_vector) std::copy_n(f + 6, 4, vector.begin());
     // Records: [start, size) pairs of what to emit, plus whether a movement record changes size.
     struct Emit { std::size_t at, size; bool movement, status; };
     std::array<Emit, 64> keep{}; std::size_t kept = 0;
@@ -183,6 +185,13 @@ Status filter_gameplay_frame(const GameplayFilterContext& c, TransportInput fram
             ++stats.records_translated;
         }
         result[0] = static_cast<std::uint8_t>(result.size());
+        if (has_vector) {
+            ++stats.vectors_to_native;
+            for (std::size_t i = 0; i < c.participants && i < vector.size(); ++i) {
+                if (vector[i] == 5) ++stats.vector_departed_to_native;
+                if (vector[i] == 6) ++stats.vector_failed_to_native;
+            }
+        }
         out = std::move(result); ++stats.frames_forwarded;
         return Status::ok;
     } catch (const std::bad_alloc&) { return Status::resource_exhausted; }

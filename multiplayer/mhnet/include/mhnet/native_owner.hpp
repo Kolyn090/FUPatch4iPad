@@ -149,12 +149,18 @@ struct OwnerStats {
     std::uint64_t gameplay_tx_dequeued{}, gameplay_tx_stale{}, gameplay_tx_expired{}, gameplay_tx_sent{}, gameplay_tx_filtered{}, gameplay_tx_failed{}, gameplay_tx_flushed{};
     std::uint64_t gameplay_rx_enqueued{}, gameplay_rx_no_peer{}, gameplay_rx_closed{}, gameplay_rx_rejected{};
     std::uint64_t quest_participants{};      // Stage 4E.2: Session indexed-roster count (0 = none this generation).
+    // Phase 2 decision diagnostics, current PRO session: forwarded peer vectors toward the native game
+    // and their entries 5 (departed) and 6 (failed). Read in the gameplay filter; bytes unchanged.
+    std::uint64_t vectors_to_native{}, vector_departed_to_native{}, vector_failed_to_native{};
     std::uint64_t stream_opens{}, stream_listens{}, stream_connected{}, stream_accepted{}, stream_broken{}, stream_closed{}, stream_errors{}, stream_remote_closed{};
     // Stage 4E.4: how each connected stream ended, indexed by PtpTermination (first cause wins);
     // stream_end_removed counts connections the transport discarded before the owner saw them
     // (PRO departure, membership end). stream_last_* hold the most recent classified end.
     std::array<std::uint64_t, 12> stream_terminations{};
     std::uint64_t stream_end_removed{}, stream_peer_reset_closed{}, stream_last_termination{}, stream_last_error{};
+    // Phase 2 liveness contract: remote-closed ends whose cause was not the peer's own EOF/reset
+    // (path error, write timeout, transport discard) while the peer was still a PRO member.
+    std::uint64_t stream_member_closed{};
     std::uint64_t local_auto_selected{};   // Sessions whose local address was chosen automatically.
     std::uint64_t stream_out_bytes{}, stream_in_bytes{};
     std::uint64_t barrier_attempts{}, barrier_activated{}, barrier_failures{}, barrier_restarts{};
@@ -245,6 +251,7 @@ private:
     void sync_identify_stats() noexcept;
     static bool stream_peer_member(const SessionSnapshot& snap, const NativePeerAlias& peer) noexcept;
     void note_stream_end(const PtpConnectionView& view) noexcept;
+    void end_stream(const SessionSnapshot& snap, const StreamSlotView& slot, const PtpConnectionView* view, bool local_fault) noexcept;
     GuildCardRelay card_relay_;
     IdentifyReplyGate identify_gate_;
     std::vector<GuildCardAction> card_actions_;

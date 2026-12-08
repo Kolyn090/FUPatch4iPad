@@ -654,6 +654,8 @@ void add(GameplayFilterStats& a, const GameplayFilterStats& b) noexcept {
     a.frames_malformed += b.frames_malformed; a.records += b.records; a.records_forwarded += b.records_forwarded;
     a.records_translated += b.records_translated; a.records_dropped += b.records_dropped; a.records_oversize += b.records_oversize;
     a.records_unrepresentable += b.records_unrepresentable;
+    a.vectors_to_native += b.vectors_to_native; a.vector_departed_to_native += b.vector_departed_to_native;
+    a.vector_failed_to_native += b.vector_failed_to_native;
 }
 GameplayFilterStats delta(const GameplayFilterStats& after, const GameplayFilterStats& before) noexcept {
     GameplayFilterStats d;
@@ -663,6 +665,9 @@ GameplayFilterStats delta(const GameplayFilterStats& after, const GameplayFilter
     d.records_translated = after.records_translated - before.records_translated; d.records_dropped = after.records_dropped - before.records_dropped;
     d.records_oversize = after.records_oversize - before.records_oversize;
     d.records_unrepresentable = after.records_unrepresentable - before.records_unrepresentable;
+    d.vectors_to_native = after.vectors_to_native - before.vectors_to_native;
+    d.vector_departed_to_native = after.vector_departed_to_native - before.vector_departed_to_native;
+    d.vector_failed_to_native = after.vector_failed_to_native - before.vector_failed_to_native;
     return d;
 }
 } // namespace

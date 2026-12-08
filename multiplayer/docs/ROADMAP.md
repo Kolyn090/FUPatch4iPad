@@ -6,7 +6,10 @@
 > transport termination handling remains implemented, not a successful membership correction.
 > The original-game harness subsequently reproduces PSP status-vector-driven roster removal
 > offline (57 assertions PASS; deterministic repeats). Its networking/second-native models and
-> unexecuted LobbyNet/loading remain limitations. Phase2 has **not started**. Earlier pending
+> unexecuted LobbyNet/loading remain limitations. Phase 2 (PRO-authoritative roster, advisory
+> `deletePlayer:`, one stream liveness contract, decision diagnostics) is implemented and verified
+> offline, uncommitted (ARCHITECTURE_REVIEW §15; harness 365 PASS, baseline 45 invariant
+> failures); physical acceptance pending. Earlier pending
 > or untested statements below are historical checkpoints; see ARCHITECTURE_REVIEW.md and
 > `native/mhnet/test/original/HARNESS.md` for the current distinction.
 

@@ -491,3 +491,118 @@ and game-record application remain outside the harness. §8's historical absence
 now apply to the earlier fixtures, not this added test. Recommendations in §§10–11 remain
 proposals; no production refactor has been implemented. The physical cause remains inferred
 though this mechanism is now demonstrated offline.
+
+## 15. Phase 2 implementation (2026-12-08, uncommitted)
+
+Implemented in the order of §11 (Option B):
+
+1. Decision diagnostics.
+   - `game.delete` event for every original `deletePlayer:`, with:
+     - its caller, classified by the return address after the facade call: quest_status
+       `0x10000801C`, hall_timeout `0x100228EE4`, quest_loop `0x1002C1E58`, or unknown;
+     - the outcome;
+     - the roster slot. The MAC is never logged.
+   - `quest.vector` counts forwarded PSP peer-status vectors and their 5 and 6 entries.
+   - `lobby.presence` reports deletions kept per caller, deletions honored and deletions not
+     listed.
+2. Membership projection.
+   - `roster_` has a single source again: PRO publications. Session end and
+     `deleteAllPlayerPerson` keep their confirmed semantics.
+   - `Adapter::delete_player(name, caller)` keeps every PRO-listed member for every caller.
+   - It erases a peer only if that peer announced its own hall departure (0x6205) in this
+     incarnation. That is the original response to a real departure, and PRO removes the peer
+     shortly anyway.
+   - Presence retention and the 601-update expiry are removed. 0x6101 credit and silence remain
+     as diagnostics.
+   - Open question §13 is answered as follows. The original native-only session keeps a departed
+     peer listed (§4.4). `getMatchPlayers:` readers (LobbyNet, the hall copy) run during quests.
+     So no quest-scoped hide was added.
+3. Peer-status semantics (objective 4).
+   - The vector is forwarded byte for byte. Rewriting it would invent game state (Option A's
+     drawback).
+   - The incompatibility is resolved at the membership boundary instead: the game may mark a
+     peer 6 for its quest, but that decision no longer changes network membership.
+   - Assumption, not reverse-engineered: whether PSPs adopt each other's 6 entries.
+4. Stream liveness contract.
+   - `BackendOwner::end_stream` replaces the per-termination rules.
+   - A stream that ends while its peer is a PRO member is reported as remote-closed: `TcpSend` 0
+     and discard. This covers EOF, resets, path errors, write timeouts and transport discards.
+   - Failure (1) is reported only after PRO loss (`mark_peer_lost`), at session end, or for a local
+     fault (stream filter or resource fault, `local_close`, `membership_ended`).
+   - New counter `stream_member_closed`; the termination class is a diagnostic only.
+   - Contract change: native host `test_questnet_eof_drain` scenarios 6 and 7 (ETIMEDOUT receive,
+     EHOSTUNREACH send) and the slot-reuse path failure now expect 0 while the peer is a member,
+     then 1 after PRO leave.
+5. Acceptance matrix from the harness: HARNESS.md "Phase 2 verification".
+   - Refactor: 365/365 PASS.
+   - Baseline `8faaa60` with the same harness: 45 invariant failures.
+
+Contract changes in unit tests, documented in place:
+- `native_presence_tests`: retention/expiry assertions now assert the diagnostic `fresh` state
+  plus survival of the member. `outstanding_expiry` was replaced by `silence_never_removes`.
+  Departure compaction is covered with four hunters.
+- `native_adapter_tests` `native_roster_contract`: deletion is advisory for every caller.
+- `gameplay_filter_tests` `peer_status_vector`: the vector is unchanged, and the counters are checked.
+
+Suites run:
+- core CTest: 32/32;
+- native host (normal, ASan/UBSan, TSan): 2,327 checks each;
+- harness: 8 scenarios.
+
+Not done:
+- F8: the participants default is still 2 before a 6704 is seen.
+- No physical run, IPA or commit.
+
+Risk as stated in §11: a dead device stays listed until PRO drops it.
+
+### 15.1 Final pre-commit review (2026-12-08)
+
+The review passed with no code defect. It reused existing tests and evidence.
+
+**0x6205 hall-departure exception.**
+- 0x6205 is the voluntary hall leave (`10000FE0C`/`088B14C0`). The joiner also sends it after a
+  hall-full 0x6202 reply.
+- Quest entry and quest exit produce none: the physical 4E.4 counters show no native 0x6205
+  after the quest (V). So quest-only departures never reach the exception, and the harness
+  confirms that.
+- The tombstone records the decision but erases nothing itself. The erase happens only when the
+  game then calls `deletePlayer:` for that peer, which is the original consequence of a 0x6205.
+- The tombstone belongs to one peer incarnation. A UDP-lifetime reopen with the same incarnation
+  does not undo it. Rejoining through PRO creates a new incarnation with no tombstone, and the
+  next PRO publication lists the peer again.
+- Residual asymmetry (accepted, documented): a peer that sent 0x6205 but stays in PRO is absent
+  from `getMatchPlayers:` until the next PRO publication restores it. In the known flows (hall
+  leave, rejected join) PRO leave follows.
+- In the non-bidirectional lobby modes no tombstone is recorded, so the peer stays listed until
+  PRO removes it, which is the safe direction.
+- Tests: `ordinary_departure`, `identities_reconnection`, `survivor_presence` (four-hunter
+  compaction), `admission_and_freshness` (departure from a full queue).
+
+**Stream termination while the peer is in PRO.**
+- Every transport end goes through `draining_eof` with its first cause recorded, or removes the
+  connection. That covers orderly EOF, resets, `transport_failure`, `write_timeout`, cancel and
+  membership end.
+- After the drain, receive returns `disconnected`, so `end_stream` applies the membership test
+  whatever the cause. Covered by `test_questnet_eof_drain` scenarios 0–8: ETIMEDOUT receive (6),
+  EHOSTUNREACH send (7), PRO leave first (8), plus the reuse path.
+- These are treated as local faults (failure, `TcpSend` 1):
+  - filter failure (`malformed_record`, which also records `stream_fault`);
+  - resource exhaustion;
+  - `ready()` refusals (stale generation, missing membership, connection already gone).
+- Residual edge (not changed; no observed or tested occurrence): if PRO re-announced a member's
+  MAC with a new IPv4 address without a leave, `synchronize()` drops the connection. A pass that
+  then sees `invalid_endpoint` reports failure although the peer is still a member.
+
+**Remaining roster writers.**
+- `publish_locked` (PRO results).
+- `clear_roster_locked`: session end, failure, lost connection, `init_match_making`,
+  `set_player_group`.
+- The honored-departure erase.
+- `deleteAllPlayerPerson`. Its only game caller is LobbyNet's `update` handler for result 10002
+  (`100228B90`, single `bl` in the image). MHNet's `update` never returns 10002 (only 0, −1,
+  −10000, 10000), so this path is unreachable under MHNet.
+- Presence, the gameplay filter and the stream owner do not write the roster.
+
+**Deferred:** F8. Before the first 0x6704, the gameplay filter assumes two participants. Frames
+from indices 2–3 that arrive before the roster are rejected as malformed.
+

@@ -27,7 +27,7 @@ export MHNET_ORIGINAL_PSP_ELF="${MHNET_ORIGINAL_PSP_ELF:-$local_dir/psp/EBOOT.EL
 export MHNET_ORIGINAL_ARTIFACTS="${MHNET_ORIGINAL_ARTIFACTS:-$local_dir/harness}"
 if [[ "${1:-}" == "all" ]]; then
   shift
-  for scenario in two native three four control; do "$out/original_harness" "$scenario" "$@"; done
+  for scenario in two native three four psp_first ipad_first disconnect control; do "$out/original_harness" "$scenario" "$@"; done
 else
   "$out/original_harness" "$@"
 fi

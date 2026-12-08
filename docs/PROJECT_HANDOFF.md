@@ -6,6 +6,23 @@
 > Do not reintroduce retention restrictions without the user's explicit authorization. See
 > [AGENTS.md](../AGENTS.md).
 
+> **MHNet Phase 2 refactor — implemented and verified offline (uncommitted, on top of `8faaa60`).
+> Recovery checkpoint 2 (2026-12-08).** PRO membership is the only writer of the iPad hall roster:
+> the game's `deletePlayer:` is advisory for a PRO member, except after the peer's own 0x6205
+> departure; presence expiry is removed; the PSP status vector is forwarded unchanged. One stream
+> liveness contract: an ended stream to a PRO member is remote-closed (`TcpSend` 0); failure only
+> after PRO loss, session end or a local fault. New decision diagnostics: `game.delete` (caller,
+> outcome, slot), `quest.vector`, `lobby.presence` kept/honored/not_listed, `member_closed`.
+> Verification: core CTest 32/32; native host normal/ASan/TSan 2,327 checks each; probe host OK; original-game
+> harness 8 scenarios (2/3/4 hunters, return orders, genuine disconnect+rejoin, repeated quests,
+> hall resync) **365 PASS**, while the same harness on `8faaa60` fails the membership invariant 45
+> times. Contract changes in tests are documented in place and in ARCHITECTURE_REVIEW §15; details
+> in HARNESS.md "Phase 2 verification"; evidence in `local/harness/phase2-verification-20261208/`.
+> Not done: F8 participants default, physical acceptance, IPA, commit. Next: Kolyn's review, then
+> an authorized commit and a physical run of the 4E.4 case plus a PSP-first return.
+> Resume: `cmake --build multiplayer/local/phase2-build -j8 && (cd multiplayer/local/phase2-build && ctest -j1)`;
+> `multiplayer/native/mhnet/run_host_tests.sh normal`; `multiplayer/native/mhnet/test/original/run_original_harness.sh all`.
+
 > **MHNet Phase1 original-game harness — immediate objectives PASS (test-only, uncommitted):
 > [HARNESS.md](../multiplayer/native/mhnet/test/original/HARNESS.md).** Reused Unicorn2.1.4,
 > original ARM64/MIPS QuestNet and real iPad MHNet runtime. The connection blocker was omitted

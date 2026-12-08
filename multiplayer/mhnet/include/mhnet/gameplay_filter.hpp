@@ -21,6 +21,9 @@ struct GameplayFilterStats {
     std::uint64_t frames{}, frames_forwarded{}, frames_emptied{}, frames_malformed{};
     std::uint64_t records{}, records_forwarded{}, records_translated{}, records_dropped{}, records_oversize{};
     std::uint64_t records_unrepresentable{};   // Subtype 2/14 values the target layout cannot hold (dropped).
+    // Phase 2 decision diagnostics (never change a byte): peer vectors in well-formed frames toward a
+    // native, and their entries for game indices < participants equal to 5 (departed) or 6 (failed).
+    std::uint64_t vectors_to_native{}, vector_departed_to_native{}, vector_failed_to_native{};
 };
 struct GameplayFilterContext {
     LobbyDirection direction{LobbyDirection::psp_to_native};

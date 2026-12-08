@@ -1,11 +1,16 @@
-# Original-game behavioural harness (Phase 1, checkpoint 2026-12-07)
+# Original-game behavioural harness (Phase 1 2026-12-07; Phase 2 verification 2026-12-08)
+
+> **Phase 2 (uncommitted):** the harness now checks the PRO membership invariant, and adds
+> return-order, genuine-disconnect/rejoin, repeated-quest and hall-resynchronization scenarios.
+> With the Phase 2 refactor: 8 scenarios, **365 assertions PASS**. Against the `8faaa60` MHNet
+> sources with the same harness: **45 FAIL**, all of them the invariant. See "Phase 2 verification" below.
 
 Status: **Phase1 immediate objectives PASS; resumable, test-only, uncommitted.** The original
 QuestNet routines reproduce the asymmetric removal offline. No production code was edited in
 this increment; pre-existing production working-tree changes are preserved. This does not
 prove a production correction or replace physical acceptance.
 
-Run: `multiplayer/native/mhnet/test/original/run_original_harness.sh [all|two|native|three|four|control] [--verbose]`.
+Run: `multiplayer/native/mhnet/test/original/run_original_harness.sh [all|two|native|three|four|psp_first|ipad_first|disconnect|control] [--verbose]`.
 It needs Unicorn 2.1.4 (Homebrew, verified with `brew list --versions unicorn`) and the local images
 in the gitignored `multiplayer/local`:
 - `ios/MH Unite` (decrypted Mach-O);
@@ -163,7 +168,55 @@ Repeated three/four/control runs of the identical binary produce **byte-identica
 beside it. Executable: `local/harness/build-cwFQ0a/original_harness`.
 Original failed attempts/artifacts remain retained (missing observer ABI, missing peer UDP seam).
 
-## Why the earlier regressions missed it
+## Phase 2 verification (2026-12-08)
+
+The property is "PRO membership is authoritative": after every step, the iPad's
+`getMatchPlayers:` lists exactly the PRO members other than the iPad, and every iOS peer edge
+lists every PRO member. The original-behaviour assertions of the 4E.4 case are kept unchanged in
+substance: the native vector apply still sets the departed iPhone to 6, each PSP still marks it
+failed, and the iPad game still issues exactly one `deletePlayer:`. Only the old assertion that
+the deletion *removes* the iPhone ("4E.4 reproduced") is replaced by the invariant, because that
+removal is the defect.
+
+Every scenario runs two quests with the same hall group (repeated quests) and checks the hall
+rosters against PRO once every hunter is back in the hall (hall resynchronization):
+
+| Scenario | Hunters | Quest 1 return order | Extra | Refactor | Baseline `8faaa60` |
+|---|---|---|---|---|---|
+| two | iPad, PSP | PSP, iPad | | 32 PASS | 32 PASS |
+| native | iPad, iPhone | iPad, iPhone | | 32 PASS | 32 PASS |
+| three | iPad, iPhone, PSP | iPhone (4E.4), PSP, iPad | | 47 PASS | 9 FAIL |
+| four | 2 iOS, 2 PSP | iPhone (4E.4), iPad, PSPs | | 60 PASS | 11 FAIL |
+| psp_first | 2 iOS, 2 PSP | PSP1, iPhone, PSP2, iPad | | 56 PASS | 11 FAIL |
+| ipad_first | 2 iOS, 2 PSP | iPad, PSP2, iPhone, PSP1 | | 56 PASS | 5 FAIL (quest 2) |
+| disconnect | 2 iOS, 2 PSP | PSP2 disconnects mid-quest and rejoins; then iPhone, PSP1, iPad | iPhone disconnects/rejoins in quest 2 | 64 PASS | 9 FAIL |
+| control | 2 iOS, 2 PSP | iPhone, PSP ticks withheld | | 18 PASS | 18 PASS |
+
+Quest 2 always returns in reverse member order. A genuine disconnect is the hunter's original
+QuestNet teardown (its sockets close) plus a PRO leave. The checks: MHNet removes that hunter from
+the iPad hall roster, the iPad stream to it ends, the iPad's original quest stops counting it
+(status 6 in the Phase 2 run), the other quests continue, and after the PRO rejoin it is listed
+again.
+
+New observation (baseline): the removal is not iPhone-specific. In `psp_first`, PSP1's own quest
+exit makes the iPad set PSP1 to 6 and the baseline adapter erases PSP1 while PRO still lists it.
+In quest 2 of `ipad_first`, PSP2's exit does the same. The Phase 2 run keeps them listed.
+
+How the baseline was run: `git archive 8faaa60 multiplayer/mhnet multiplayer/native` into a
+scratch directory, with this harness's `harness_main.mm` and `run_original_harness.sh` copied
+over, so only MHNet differs. The harness uses no Phase 2 API. Logs, the working-tree diff and
+the suite results are kept in `multiplayer/local/harness/phase2-verification-20261208/`.
+
+Model changes that follow the contract (not test relaxations), documented in the code:
+- The iOS peer edge models MHNet's game-facing contract, so it follows Phase 2. The roster is
+  PRO, the game's `deletePlayer:` is advisory, and an ended stream accepts sends only while the
+  peer is a PRO member. The adapter's 0x6205 departure exception is not modelled, because the
+  edge has no hall path. In the baseline run the edge still uses this Phase 2 model, so the
+  baseline failures come only from the real iPad MHNet.
+- `SubjectBackend` calls the hook from host code, so the iPad's `game.delete` events report the
+  caller as `unknown`. Caller classification is unit-tested instead (`native_presence_tests`
+  callsites).
+
 
 4D.2F, 4E.4 eof_drain,4D.3C and core questnet_transport fixtures script one peer's transport
 stimuli. They prove that peer FIN/reset can be drained without failing native TcpSend, but never
@@ -178,12 +231,12 @@ that missing chain and exposes the roster side effect without forcing `deletePla
 - LobbyNet/hall watchdog, rendered hunter lists, player-record callbacks and quest loading/area
   entry do not execute. Asymmetry means actual iPad adapter roster versus PRO and the peer edge,
   not two fully running physical GameKit adapters.
-- Only listed platform mixes, one iPhone exit order and one quest generation are verified.
-  Repeated quests, genuine PRO loss, remaining exit orders, GameKit callers relying on roster
-  erasure, and full PPSSPP blocking/buffer timing remain outside these checks.
-- No production correction is implemented. Phase2 may now assess PRO-owned membership and
-  quest-scoped deletion/liveness against this reproduction; do not suppress game state6 or
-  change original timers merely to make this harness pass.
+- Phase 2 covers the return orders in the table, two quest generations, and genuine PRO loss
+  with FIN for one PSP and the iPhone. Not covered: a peer that dies silently (SimNet has no
+  path timeouts), mixes with a second MHNet iPad, LobbyNet/hall-watchdog callers, and full
+  PPSSPP blocking/buffer timing.
+- Phase 2 does not suppress game status 6 or change original timers. The game still decides
+  quest state; only MHNet's membership projection and stream contract changed.
 
 Resume with the same `run_original_harness.sh all` command (build once, five processes), or select
 one scenario. To reuse the retained binary without rebuilding, set the four `MHNET_ORIGINAL_*`

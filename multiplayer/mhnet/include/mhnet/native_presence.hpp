@@ -27,6 +27,11 @@ struct HallState {
 HallState native_hall_state(HunterMemory& memory,std::uintptr_t slide) noexcept;
 bool same_hall_state(const HallState& a,const HallState& b) noexcept;
 enum class PresenceCall { update, timeout };
+enum class DeleteCaller : std::uint8_t;
 bool native_presence_callsite(const std::array<std::uint8_t,16>& uuid,std::uintptr_t image_base,
                               std::uintptr_t return_address,PresenceCall call) noexcept;
+// Phase 2: which original deletePlayer: caller (return address after its bl to the facade
+// 0x100457120: 0x10000801C, 0x100228EE4, 0x1002C1E58) made this call, for the verified executable.
+bool native_delete_callsite(const std::array<std::uint8_t,16>& uuid,std::uintptr_t image_base,
+                            std::uintptr_t return_address,DeleteCaller caller) noexcept;
 } // namespace mhnet::native

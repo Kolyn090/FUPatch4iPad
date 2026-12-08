@@ -348,12 +348,12 @@ class PeerEdge final : public GameCenterBackend {
 public:
     PeerEdge(World& w, Hunter self) : w_(w), self_(std::move(self)) {}
     std::vector<std::string> deletions;
-    std::set<Mac> deleted;                 // Erased from this hunter's hall roster until PRO changes (MHNet adapter rule).
-    std::uint64_t pro_generation{~0ull};
+    // Phase 2 MHNet contract (modelled): the hall roster is PRO membership. The game's deletePlayer:
+    // is advisory for a PRO member; the adapter's 0x6205-departure exception is not modelled here
+    // because this edge has no hall (lobby) path.
     std::vector<Mac> roster() {
-        if (pro_generation != w_.pro.generation) { deleted.clear(); pro_generation = w_.pro.generation; }
         std::vector<Mac> r{self_.mac};
-        for (const auto& m : w_.pro.members) if (m.mac != self_.mac && !deleted.count(m.mac) && r.size() < 4) r.push_back(m.mac);
+        for (const auto& m : w_.pro.members) if (m.mac != self_.mac && r.size() < 4) r.push_back(m.mac);
         return r;
     }
     bool message(NativeNode& node, const std::string& sel, std::uint64_t& r) override {
@@ -367,8 +367,8 @@ public:
         }
         if (sel == "deletePlayer:") {
             std::uint8_t name[16]{}; if (a2) G.read(a2, name, 16); Mac m{};
-            deletions.push_back(hex(name, 12)); if (mac_of(name, m)) deleted.insert(m);
-            w_.note(self_.name + " game deletePlayer: " + hex(name, 12)); return ret(0);
+            deletions.push_back(hex(name, 12)); (void)mac_of(name, m);
+            w_.note(self_.name + " game deletePlayer: " + hex(name, 12) + " (advisory: PRO decides)"); return ret(0);
         }
         if (sel == "matchingFlg") return ret(1);
         if (sel == "UdpOpen") { const int s = w_.net.udp_open(self_.ip); if (w_.net.udp_bind(s, 20001)) throw GuestError("peer UDP bind failed"); udp_ = s; return ret(2); }
@@ -433,11 +433,14 @@ public:
         if (sel == "TcpSend:senddata:sendlen:") {
             if (!t || (t->state != 3 && t->state != 4)) return ret(-1);
             const int len = static_cast<int>(a4);
-            if (t->state == 4) return ret(t->remote_closed && len > 0 ? 0 : 1);
+            // Phase 2 liveness contract (modelled): an ended stream to a current PRO member accepts
+            // and discards (0); failure (1) only once PRO no longer lists the peer.
+            const bool member = peer_member(*t);
+            if (t->state == 4) return ret(member && len > 0 ? 0 : 1);
             if (len <= 0 || !a3) return ret(1);
             std::vector<std::uint8_t> b(static_cast<std::size_t>(len)); G.read(a3, b.data(), b.size());
             const long k = w_.net.tcp_send(t->sock, b.data(), b.size());
-            if (k == SimNet::kReset || k == SimNet::kPipe) { t->state = 4; t->remote_closed = true; return ret(0); }
+            if (k < 0 && k != SimNet::kAgain) { t->state = 4; t->remote_closed = true; return ret(member ? 0 : 1); }
             return ret(k < 0 ? 1 : 0);
         }
         if (sel == "TcpRecv:recvdata:recvlen:") {
@@ -454,6 +457,7 @@ private:
     struct Slot { int state{}; std::uint16_t port{}; std::array<std::uint8_t, 16> peer{}; bool has_peer{}, accept_reported{}, remote_closed{}; int sock{-1}, listen{-1}; };
     int claim(int state, std::uint16_t port) { for (int i = 0; i < 16; ++i) if (!slots_[i].state) { slots_[i] = Slot{}; slots_[i].state = state; slots_[i].port = port; return i; } return -1; }
     Slot* slot(int s) { return s >= 0 && s < 16 && slots_[s].state ? &slots_[s] : nullptr; }
+    bool peer_member(const Slot& t) const { Mac m{}; return t.has_peer && mac_of(t.peer.data(), m) && w_.pro.by_mac(m); }
     World& w_; Hunter self_; std::array<Slot, 16> slots_{}; int udp_{-1};
 };
 
@@ -610,8 +614,77 @@ private:
     TcpSeam* tcp_{}; UdpSeam* udp_{}; ProSeam* pro_{}; Interfaces* ifs_{};
 };
 
+// Phase 2 property: PRO membership is authoritative for the iPad's hall roster. getMatchPlayers:
+// lists exactly the PRO members other than the iPad, whatever the games decided about a quest.
+bool hall_matches_pro(Run& run) {
+    const auto r = run.subject_roster(); std::set<Mac> hall(r.begin(), r.end()), pro;
+    for (const auto& m : run.world().pro.members) if (m.mac != run.hunter(0).mac) pro.insert(m.mac);
+    return hall == pro && r.size() == pro.size();
+}
+bool edges_match_pro(Run& run) {
+    for (std::size_t i = 1; i < run.size(); ++i) if (auto* e = run.edge(i)) {
+        const auto r = e->roster(); std::set<Mac> seen(r.begin(), r.end()), pro;
+        for (const auto& m : run.world().pro.members) pro.insert(m.mac);
+        if (seen != pro) return false;
+    }
+    return true;
+}
+bool quest_connected(Run& run, std::size_t i) {
+    const auto st = run.node(i).statuses();
+    return run.node(i).controller_state() == 4 && st.size() == run.size() && std::all_of(st.begin(), st.end(), [](auto v) { return v == 3 || v == 4; });
+}
+void connect_quest(Run& run, const std::string& label) {
+    run.start_quest();
+    run.frames(600);
+    run.report((label + ": 10 s after quest start").c_str());
+    for (std::size_t i = 0; i < run.size(); ++i)
+        expect(quest_connected(run, i), label + ": " + run.hunter(i).name + " original quest connected without failed participants");
+    expect(hall_matches_pro(run), label + ": iPad hall roster equals PRO membership");
+}
+// One hunter returns to the hall (original QuestNet exit); its PRO membership stays.
+void return_to_hall(Run& run, std::size_t who, const std::string& label) {
+    run.node(who).leave_quest();
+    run.world().note(run.hunter(who).name + " original QuestNet exit; PRO membership unchanged");
+    run.frames(180);
+    run.report((label + ": 3 s after " + run.hunter(who).name + " quest exit").c_str());
+    expect(run.world().pro.members.size() == run.size(), label + ": all hunters remain PRO members after " + run.hunter(who).name + " quest exit");
+    expect(hall_matches_pro(run), label + ": iPad hall roster equals PRO membership after " + run.hunter(who).name + " quest exit");
+    expect(edges_match_pro(run), label + ": iOS peer edges list every PRO member after " + run.hunter(who).name + " quest exit");
+}
+// Every hunter back in the hall: the hall rosters agree with PRO again (hall resynchronization).
+void hall_resync(Run& run, const std::string& label) {
+    for (std::size_t i = 0; i < run.size(); ++i) expect(!run.node(i).in_quest(), label + ": " + run.hunter(i).name + " back in the hall");
+    run.frames(60);
+    expect(hall_matches_pro(run) && run.subject_roster().size() + 1 == run.world().pro.members.size(), label + ": iPad hall roster resynchronized with PRO");
+    expect(edges_match_pro(run), label + ": iOS peer edges resynchronized with PRO");
+}
+// Genuine disconnection: the hunter's game tears down QuestNet (sockets closed) and it leaves PRO.
+// Then it rejoins PRO. MHNet must remove it, report the stream failure, and list it again.
+void disconnect_and_rejoin(Run& run, std::size_t who, const std::string& label) {
+    auto* owner = mhnet_native_test_owner();
+    const auto broken = owner->stats().stream_broken;
+    const auto& h = run.hunter(who);
+    run.node(who).leave_quest();
+    run.world().pro.leave(h.mac, run.world().now_us);
+    run.world().note(h.name + " genuine disconnect: QuestNet teardown and PRO leave");
+    run.frames(180);
+    run.report((label + ": 3 s after " + h.name + " disconnect").c_str());
+    const auto roster = run.subject_roster();
+    expect(std::find(roster.begin(), roster.end(), h.mac) == roster.end() && hall_matches_pro(run), label + ": " + h.name + " removed from iPad hall roster by PRO");
+    expect(owner->stats().stream_broken > broken, label + ": iPad stream to " + h.name + " ended");
+    const auto st = run.node(0).statuses();
+    expect(st.size() == run.size() && st[who] != 3 && st[who] != 4, label + ": iPad original quest no longer counts " + h.name + " as connected");
+    for (std::size_t i = 0; i < run.size(); ++i) if (i != who && i != 0 && run.node(i).in_quest())
+        expect(run.node(i).controller_state() == 4, label + ": " + run.hunter(i).name + " quest continues");
+    run.world().pro.join({h.name, h.mac, h.ip});
+    run.world().note(h.name + " rejoins PRO");
+    run.frames(60);
+    expect(hall_matches_pro(run) && run.subject_roster().size() + 1 == run.size(), label + ": " + h.name + " listed again after rejoin");
+    expect(edges_match_pro(run), label + ": iOS peer edges list " + h.name + " again");
+}
+
 void scenario(const Images& img, GameCenterSupport* g, bool verbose, const std::string& name) {
-    const bool four = name == "four" || name == "control";
+    const bool four = name == "four" || name == "control" || name == "psp_first" || name == "ipad_first" || name == "disconnect";
     const std::vector<Member> members = name == "native" ? std::vector<Member>{{"iPad", false}, {"iPhone", false}} :
         four ? std::vector<Member>{{"iPad", false}, {"iPhone", false}, {"PSP1", true}, {"PSP2", true}} :
         name == "three" ? std::vector<Member>{{"iPad", false}, {"iPhone", false}, {"PSP1", true}} :
@@ -621,40 +694,56 @@ void scenario(const Images& img, GameCenterSupport* g, bool verbose, const std::
     run.start_mhnet();
     expect(run.enter_hall(), "iPad enters hall and receive-ready barrier through MHNet");
     expect(run.subject_roster().size() == run.size() - 1, "iPad hall roster lists all peers");
-    run.start_quest();
-    run.frames(600);
-    run.report("after 10 s");
-    for (std::size_t i = 0; i < run.size(); ++i) {
-        const auto st = run.node(i).statuses();
-        expect(run.node(i).controller_state() == 4 && st.size() == run.size() &&
-               std::all_of(st.begin(), st.end(), [](auto v) { return v == 3 || v == 4; }),
-               run.hunter(i).name + " original quest connected without failed participants");
+    connect_quest(run, "quest 1");
+    // Return orders (indices into the member list). The first iPhone exit of three/four/control is
+    // the 4E.4 case and keeps its original-behaviour assertions.
+    std::vector<std::size_t> order;
+    if (name == "two") order = {1, 0};                 // PSP first.
+    if (name == "native") order = {0, 1};              // iPad first.
+    if (name == "three") order = {1, 2, 0};            // iPhone, PSP, iPad.
+    if (name == "four") order = {1, 0, 2, 3};          // iPhone, iPad, PSPs.
+    if (name == "psp_first") order = {2, 1, 3, 0};     // PSP, iPhone, PSP, iPad.
+    if (name == "ipad_first") order = {0, 3, 1, 2};    // iPad, PSP, iPhone, PSP.
+    if (name == "three" || name == "four" || name == "control") {
+        const auto at = run.world().now_us;
+        if (name == "control") run.suspend_psp_ticks = true;
+        run.node(1).leave_quest(); // Original iPhone wrapper exit; its PRO/hall membership stays active.
+        run.world().note("iPhone original QuestNet exit; PRO membership unchanged");
+        run.frames(180);
+        run.report("3 s after iPhone quest exit");
+        const auto& events = run.node(0).status_events;
+        bool via_vector = false;
+        for (const auto& e : events) if (e.us >= at && e.index == 1 && e.after == 6 && e.caller == 0x1000099FC) via_vector = true;
+        expect(run.world().pro.members.size() == run.size(), "all hunters remain PRO members after quest-only exit");
+        expect(name == "control" ? !via_vector : via_vector, name == "control" ?
+               "negative control: no propagated status6 when PSP ticks withheld" :
+               "native original vector apply calls status6 for departed iPhone");
+        expect(name == "control" ? run.subject().deletions.empty() : run.subject().deletions.size() == 1,
+               name == "control" ? "negative control: the iPad game issues no deletePlayer:" :
+               "original iPad game issues exactly one deletePlayer: for the iPhone (4E.4 decision)");
+        expect(hall_matches_pro(run), "PRO membership invariant: iPhone stays in the iPad hall roster after quest-only exit");
+        expect(edges_match_pro(run), "iPhone peer edge lists every hall member");
+        for (std::size_t i = 2; i < run.size(); ++i) {
+            bool failed = false;
+            for (const auto& e : run.node(i).status_events) if (e.us >= at && e.index == 1 && e.after == 6) failed = true;
+            expect(name == "control" ? !failed : failed, run.hunter(i).name + (name == "control" ? " withheld (negative control)" : " original game marks iPhone failed after PTP closes"));
+        }
+        if (name == "control") return;
+        order.erase(order.begin());
     }
-    if (name != "three" && !four) return;
-    const auto at = run.world().now_us;
-    if (name == "control") run.suspend_psp_ticks = true;
-    run.node(1).leave_quest(); // Original iPhone wrapper exit; its PRO/hall membership stays active.
-    run.world().note("iPhone original QuestNet exit; PRO membership unchanged");
-    run.frames(180);
-    run.report("3 s after iPhone quest exit");
-    const auto& events = run.node(0).status_events;
-    bool via_vector = false;
-    for (const auto& e : events) if (e.us >= at && e.index == 1 && e.after == 6 && e.caller == 0x1000099FC) via_vector = true;
-    const auto roster = run.subject_roster();
-    const bool absent = std::find(roster.begin(), roster.end(), run.hunter(1).mac) == roster.end();
-    expect(run.world().pro.members.size() == run.size(), "all hunters remain PRO members after quest-only exit");
-    expect(name == "control" ? !via_vector : via_vector, name == "control" ?
-           "negative control: no propagated status6 when PSP ticks withheld" :
-           "native original vector apply calls status6 for departed iPhone");
-    expect(name == "control" ? (!absent && run.subject().deletions.empty()) : (absent && run.subject().deletions.size() == 1),
-           name == "control" ? "negative control: iPhone remains in iPad hall roster" :
-           "4E.4 reproduced: one game deletion removes iPhone only from iPad hall roster");
-    expect(run.edge(1)->roster().size() == run.size(), "iPhone peer edge still lists every hall member (asymmetry)");
-    for (std::size_t i = 2; i < run.size(); ++i) {
-        bool failed = false;
-        for (const auto& e : run.node(i).status_events) if (e.us >= at && e.index == 1 && e.after == 6) failed = true;
-        expect(name == "control" ? !failed : failed, run.hunter(i).name + (name == "control" ? " withheld (negative control)" : " original game marks iPhone failed after PTP closes"));
+    if (name == "disconnect") {
+        disconnect_and_rejoin(run, 3, "quest 1");          // A PSP disconnects mid-quest and rejoins.
+        order = {1, 2, 0};
     }
+    for (auto who : order) return_to_hall(run, who, "quest 1");
+    hall_resync(run, "after quest 1");
+    // Repeated quest with the same hall group.
+    connect_quest(run, "quest 2");
+    if (name == "disconnect") disconnect_and_rejoin(run, 1, "quest 2");   // The iPhone disconnects and rejoins.
+    std::vector<std::size_t> second;
+    for (std::size_t i = run.size(); i-- > 0;) if (run.node(i).in_quest()) second.push_back(i);   // Reverse order.
+    for (auto who : second) return_to_hall(run, who, "quest 2");
+    hall_resync(run, "after quest 2");
 }
 
 } // namespace
@@ -681,7 +770,8 @@ int main(int argc, char** argv) {
             auto dump = std::make_shared<std::vector<std::uint8_t>>(read_file(ram)); img.psp = dump;
             GameCenterSupport* g = [[GameCenterSupport alloc] init];
             if (only.empty()) only = "two";
-            if (only != "two" && only != "native" && only != "three" && only != "four" && only != "control") throw GuestError("unknown scenario: " + only);
+            static const std::set<std::string> known{"two", "native", "three", "four", "psp_first", "ipad_first", "disconnect", "control"};
+            if (!known.count(only)) throw GuestError("unknown scenario: " + only);
             scenario(img, g, verbose, only);
         } catch (const std::exception& e) {
             std::printf("  ERROR %s\n", e.what()); ++g_failures;

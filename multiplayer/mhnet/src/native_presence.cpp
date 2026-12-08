@@ -1,4 +1,5 @@
 #include "mhnet/native_presence.hpp"
+#include "mhnet/native_adapter.hpp"
 #include "mhnet/hunter_diagnostic.hpp"
 #include "mhnet/identity.hpp"
 namespace mhnet::native {
@@ -26,6 +27,14 @@ bool native_presence_callsite(const std::array<std::uint8_t,16>& uuid,std::uintp
                               std::uintptr_t address,PresenceCall call) noexcept {
     constexpr std::array<std::uint8_t,16> expected{0xcc,0xc8,0x30,0x2e,0x3f,0xac,0x5c,0x3f,0xa2,0xbe,0xe2,0x3d,0xd4,0xed,0x32,0x4a};
     const auto offset=call==PresenceCall::update?0x228b20U:0x228ee4U;
+    return uuid==expected&&base!=0&&address>=base&&address-base==offset;
+}
+bool native_delete_callsite(const std::array<std::uint8_t,16>& uuid,std::uintptr_t base,
+                            std::uintptr_t address,DeleteCaller caller) noexcept {
+    constexpr std::array<std::uint8_t,16> expected{0xcc,0xc8,0x30,0x2e,0x3f,0xac,0x5c,0x3f,0xa2,0xbe,0xe2,0x3d,0xd4,0xed,0x32,0x4a};
+    std::uintptr_t offset=0;
+    switch(caller){case DeleteCaller::quest_status:offset=0x801cU;break;case DeleteCaller::hall_timeout:offset=0x228ee4U;break;
+                   case DeleteCaller::quest_loop:offset=0x2c1e58U;break;default:return false;}
     return uuid==expected&&base!=0&&address>=base&&address-base==offset;
 }
 HallState native_hall_state(HunterMemory& memory,std::uintptr_t slide) noexcept {

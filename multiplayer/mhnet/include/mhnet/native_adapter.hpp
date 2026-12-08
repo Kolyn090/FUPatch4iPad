@@ -91,8 +91,27 @@ public:
     virtual std::uint64_t now_ms() noexcept = 0;   // Monotonic.
 };
 
+// Phase 2 membership projection: the original callers of deletePlayer: (the facade 0x100457120 has
+// exactly three, V): QuestNet status 6 (100008018), the hall roster timeout (100228EE0) and the quest
+// loop (1002C1E54). Classified from the facade's return address by the hook.
+enum class DeleteCaller : std::uint8_t { unknown, quest_status, hall_timeout, quest_loop };
+inline constexpr std::size_t kDeleteCallers = 4;
+const char* delete_caller_name(DeleteCaller caller) noexcept;
+// What MHNet did with a game deletion. The GameKit roster is a projection of PRO membership: a
+// listed peer is removed only by PRO (roster result) or after the peer itself announced its hall
+// departure (0x6205) in its current incarnation.
+enum class DeleteOutcome : std::uint8_t { invalid, not_listed, kept_member, honored_departure };
+const char* delete_outcome_name(DeleteOutcome outcome) noexcept;
+struct DeleteDecision {
+    DeleteCaller caller{DeleteCaller::unknown}; DeleteOutcome outcome{DeleteOutcome::invalid};
+    MacAddress mac{}; bool decoded{}; std::uint32_t roster_count{};
+    std::uint32_t slot{};   // Roster index the alias held (1..3); 0 when not listed. Logged instead of the MAC.
+};
+
 struct AdapterStats {
-    std::uint64_t presence_refreshes{}, presence_retained{}, presence_expired{};
+    std::uint64_t presence_refreshes{};
+    std::array<std::uint64_t, kDeleteCallers> deletes_kept{};   // Listed PRO members kept, per caller.
+    std::uint64_t deletes_honored{}, deletes_not_listed{};
     std::uint64_t presence_carried{};   // Stage 4D.3C: membership-only roster changes that kept survivor presence.
     std::uint64_t joins_issued{}, leaves_issued{}, joins_withdrawn{}, retirements{}, ledger_full{};
     std::uint64_t results_accepted{}, results_stale{}, results_rejected{}, config_loads{};
@@ -209,9 +228,8 @@ public:
     void disconnect();                   // Only reached from the original state machine: inert.
     void set_force_disconnect_flg(bool value);
     void get_match_players(MatchingInfo* out);
-    // Only the verified original game-roster timeout caller may request compatibility handling.
-    // All other removal callers retain the original unconditional semantics.
-    void delete_player(const char* name16, bool roster_timeout = false);
+    // A game decision, never a membership change for a listed PRO member (see DeleteOutcome).
+    DeleteDecision delete_player(const char* name16, DeleteCaller caller = DeleteCaller::unknown);
     void observe_presence(HunterRecord&) noexcept; // Diagnostic try-lock; never changes state.
     void presence_tick(const PresenceTick& game); // Once per original LobbyNet update, not per arbitrary selector call.
     void delete_all_player_person();
@@ -307,13 +325,13 @@ private:
     void invalidate_receive_locked();
     void fidelity_activate_locked(const ReceiveContext&, std::uint64_t now);
     void advance_udp_epoch_locked();
-    void erase_player_locked(const char* name16);
+    bool erase_player_locked(const char* name16);
     void presence_receive_locked(const PeerTicket&, const std::uint8_t*, std::size_t, std::uint64_t, bool);
     struct PresencePeer {
         PeerTicket ticket{}; ReceiveToken lifetime{}; std::uint64_t received_ms{};
         std::uint32_t sequence{}; std::uint16_t transaction{}; bool sequence_seen{};
         unsigned silent_ticks{kPresenceTimeoutTicks};
-        bool pending{}, credited{}, watching{}, departed{}, retired{};
+        bool pending{}, credited{}, departed{}, retired{};   // Diagnostics, and the departure tombstone.
     };
     std::array<PresencePeer,kMaxPeers-1> presence_{};
     bool presence_carried_{};   // Stage 4D.3C: survivor credit carried across a membership-only change, until re-acknowledged.

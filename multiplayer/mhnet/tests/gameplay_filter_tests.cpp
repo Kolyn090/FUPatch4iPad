@@ -441,6 +441,25 @@ void four_hunters() {
     }
 }
 
+// Phase 2: the 4-byte QuestNet peer-status vector is forwarded byte for byte (never rewritten);
+// PSP-to-native frames are counted, with the 5 (departed) and 6 (failed) entries of participants.
+void peer_status_vector() {
+    for (std::uint8_t p = 2; p <= 4; ++p) for (const auto d : {P2N, N2P}) {
+        auto f = frame(1, 0, {Bytes{4, 0, 3, 0xFF}}, true);
+        f[6] = 5; f[7] = 6; f[8] = 6; f[9] = 2;
+        Bytes out; GameplayFilterStats st;
+        CHECK(run_n(d, p, f, out, st) == Status::ok && out == f && st.frames_forwarded == 1);
+        if (d == N2P) { CHECK(st.vectors_to_native == 0 && st.vector_departed_to_native == 0 && st.vector_failed_to_native == 0); continue; }
+        CHECK(st.vectors_to_native == 1 && st.vector_departed_to_native == 1 && st.vector_failed_to_native == (p >= 3 ? 2U : 1U));
+        // A frame without a vector, and a malformed frame, count nothing.
+        st = {}; out.clear();
+        CHECK(run_n(d, p, frame(1, 0, {Bytes{4, 0, 3, 0xFF}}), out, st) == Status::ok && st.vectors_to_native == 0);
+        auto bad = f; bad.push_back(9); bad[0] = static_cast<std::uint8_t>(bad.size());
+        st = {}; out.clear();
+        CHECK(run_n(d, p, bad, out, st) == Status::malformed_record && st.vectors_to_native == 0 && st.vector_failed_to_native == 0);
+    }
+}
+
 void suite() {
     supply_box_family7();
     monster_family8();
@@ -451,6 +470,7 @@ void suite() {
     invalid_and_unresolved();
     stream_reassembly();
     four_hunters();
+    peer_status_vector();
 }
 } // namespace
 int main() { return test::run("mhnet.gameplay_filter", suite); }

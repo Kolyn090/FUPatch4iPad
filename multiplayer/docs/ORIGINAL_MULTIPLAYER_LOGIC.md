@@ -4068,3 +4068,19 @@ Full analysis: `ARCHITECTURE_REVIEW.md` §4.5. Summary:
   - whether game code relies on the status-6 erasure from `getMatchPlayers:` during a quest.
 
   No fix is proposed here: incremental fixing is suspended pending the architectural review.
+
+### Phase 2 correction (2026-12-08, offline, uncommitted)
+
+MHNet no longer turns the game's quest decision into a network-membership change:
+- `deletePlayer:` from any original caller (`10000801C`, `100228EE4`, `1002C1E58`) keeps a
+  PRO-listed peer. The only exception is a peer whose own 0x6205 departure was received.
+- Presence expiry is removed.
+- A stream that ends while its peer is in PRO keeps `TcpSend` at 0.
+
+The original game routines, timers, status setters and the forwarded vector are unchanged. The
+iPad game still sets 6 and still calls `deletePlayer:` in the 4E.4 case (harness, V).
+
+Updated expectations: `test_questnet_eof_drain` scenarios 6/7 now expect 0 while the peer is a
+member. Details: ARCHITECTURE_REVIEW.md §15; harness results:
+`native/mhnet/test/original/HARNESS.md`.
+

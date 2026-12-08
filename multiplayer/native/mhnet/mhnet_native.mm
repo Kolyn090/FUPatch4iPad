@@ -64,7 +64,7 @@ using namespace mhnet::native;
 
 namespace {
 
-constexpr const char* kVersion = "4E.4-quest-departure-1";
+constexpr const char* kVersion = "phase2-pro-membership-1";
 constexpr const char* kExpectedBundleId = "local.fupatch.mhfu.mhnet";   // Compared only; never logged.
 
 // Diagnostic channels (rate limiting and call summaries); at most mhnet_probe::kChannels.
@@ -598,7 +598,7 @@ void wake_owner() noexcept {
 
 // Both facades restore their incoming LR and tail-branch to objc_msgSend in the exact
 // target. Inspect only immutable dyld metadata; never walk the stack or infer a caller by name.
-bool presence_caller(const void* address, PresenceCall call) noexcept {
+template <typename Check> bool presence_target_call(const void* address, Check check) noexcept {
     struct Target {std::uintptr_t base{};std::array<std::uint8_t,16> uuid{};};
     static const Target target=[] {
         Target t{};const auto* h=_dyld_get_image_header(0);
@@ -618,7 +618,16 @@ bool presence_caller(const void* address, PresenceCall call) noexcept {
         }
         return t;
     }();
-    return native_presence_callsite(target.uuid,target.base,reinterpret_cast<std::uintptr_t>(address),call);
+    return check(target.uuid,target.base,reinterpret_cast<std::uintptr_t>(address));
+}
+bool presence_caller(const void* address, PresenceCall call) noexcept {
+    return presence_target_call(address,[call](const std::array<std::uint8_t,16>& uuid,std::uintptr_t base,std::uintptr_t a){return native_presence_callsite(uuid,base,a,call);});
+}
+
+DeleteCaller delete_caller(const void* address) noexcept {
+    for (auto c:{DeleteCaller::quest_status,DeleteCaller::hall_timeout,DeleteCaller::quest_loop})
+        if (presence_target_call(address,[c](const std::array<std::uint8_t,16>& uuid,std::uintptr_t base,std::uintptr_t a){return native_delete_callsite(uuid,base,a,c);})) return c;
+    return DeleteCaller::unknown;
 }
 
 PresenceTick game_presence_tick() noexcept {
@@ -722,13 +731,14 @@ struct Monitor {
     unsigned long long start_records = 0;
     long long quest_participants = -1;
     long long graceful = -1, forced = -1, closes = -1, uncertain_closes = -1, terminal = -1, lost = -1, unknown = -1;
-    std::array<long long,3> presence_state{};bool presence_recorded{};
+    std::array<long long,7> presence_state{};bool presence_recorded{};
+    std::array<long long,4> vector_state{};bool vector_recorded{};
     std::array<long long, 9> lobby_send_state{};
     std::array<long long, 8> lobby_owner_state{};
     std::array<long long, 10> lobby_receive_state{};
     bool lobby_send_recorded{}, lobby_owner_recorded{}, lobby_receive_recorded{};
     std::array<long long, 10> tx_policy_state{}; bool tx_policy_recorded{};
-    std::array<long long, 11> stream_state{}; std::array<long long, 12> stream_end_state{};   // Stage 4E.4.
+    std::array<long long, 12> stream_state{}; std::array<long long, 12> stream_end_state{};   // Stage 4E.4.
     bool stream_recorded{}, stream_end_recorded{};
     std::array<long long, 8> tx_io_state{}, tx_bridge_state{}, tx_outcome_state{}, tx_queue_state{};
     bool tx_io_recorded{}, tx_bridge_recorded{}, tx_outcome_recorded{}, tx_queue_recorded{};
@@ -766,9 +776,17 @@ void monitor() noexcept {
         m.attempt = attempt; m.gen = gen; m.roster = roster; m.matching = matching; m.outstanding = outstanding;
     }
     const auto ps=a.stats();
+    // Phase 2: game deletions per original caller that left a PRO member listed, honored hall
+    // departures, and deletions of peers that were not listed (already removed by PRO).
+    const auto& kept=ps.deletes_kept;
     const Field presence[]={{"refreshes",static_cast<long long>(ps.presence_refreshes)},
-        {"retained",static_cast<long long>(ps.presence_retained)}, {"expired",static_cast<long long>(ps.presence_expired)}};
-    if ((r->lobby_mode.load()==static_cast<int>(LobbyUdpMode::bidirectional) || ps.presence_refreshes || ps.presence_retained || ps.presence_expired) &&
+        {"kept_quest_status",static_cast<long long>(kept[static_cast<std::size_t>(DeleteCaller::quest_status)])},
+        {"kept_hall_timeout",static_cast<long long>(kept[static_cast<std::size_t>(DeleteCaller::hall_timeout)])},
+        {"kept_quest_loop",static_cast<long long>(kept[static_cast<std::size_t>(DeleteCaller::quest_loop)])},
+        {"kept_unknown",static_cast<long long>(kept[static_cast<std::size_t>(DeleteCaller::unknown)])},
+        {"honored",static_cast<long long>(ps.deletes_honored)}, {"not_listed",static_cast<long long>(ps.deletes_not_listed)}};
+    const bool deletions=ps.deletes_honored || ps.deletes_not_listed || kept[0] || kept[1] || kept[2] || kept[3];
+    if ((r->lobby_mode.load()==static_cast<int>(LobbyUdpMode::bidirectional) || ps.presence_refreshes || deletions) &&
         lobby_changed(m.presence_state,m.presence_recorded,presence)) mhnet_probe::post("lobby.presence", presence);
     OwnerThread* o = r->owner.load(std::memory_order_acquire);
     if (!o) return;
@@ -820,11 +838,16 @@ void monitor() noexcept {
         const auto last = static_cast<PtpTermination>(s.stream_last_termination);
         const Field sf[] = {{"connected", static_cast<long long>(s.stream_connected + s.stream_accepted)},
             {"remote_closed", static_cast<long long>(s.stream_remote_closed)}, {"peer_reset_closed", static_cast<long long>(s.stream_peer_reset_closed)},
+            {"member_closed", static_cast<long long>(s.stream_member_closed)},
             {"broken", static_cast<long long>(s.stream_broken)}, {"removed", static_cast<long long>(s.stream_end_removed)},
             {"peer_lost", static_cast<long long>(ss.remote_closed_peer_lost)}, {"send_failures", static_cast<long long>(ss.send_failures)},
             {"discarded", static_cast<long long>(ss.remote_closed_discarded_bytes)}, {"closed", static_cast<long long>(s.stream_closed)},
             {"last_reason", static_cast<long long>(s.stream_last_termination)}, {"last_errno", static_cast<long long>(s.stream_last_error)}};
         if (lobby_changed(m.stream_state, m.stream_recorded, sf)) mhnet_probe::post("quest.stream", sf, ptp_termination_name(last));
+        // Phase 2: what the native game is told about peer status (change-only).
+        const Field vf[] = {{"vectors", static_cast<long long>(s.vectors_to_native)}, {"departed", static_cast<long long>(s.vector_departed_to_native)},
+                            {"failed", static_cast<long long>(s.vector_failed_to_native)}, {"participants", static_cast<long long>(s.quest_participants)}};
+        if (lobby_changed(m.vector_state, m.vector_recorded, vf)) mhnet_probe::post("quest.vector", vf);
         const auto& t = s.stream_terminations;
         const Field ef[] = {{"none", static_cast<long long>(t[0])}, {"orderly_eof", static_cast<long long>(t[1])},
             {"reset_rx", static_cast<long long>(t[2])}, {"reset_tx", static_cast<long long>(t[3])}, {"rx_error", static_cast<long long>(t[4])},
@@ -1207,10 +1230,15 @@ void (*o_deletePlayer)(id, SEL, const char*);                           // v24@0
 void h_deletePlayer(id self, SEL cmd, const char* name) {
     COUNT(cDeletePlayer);
     if (Adapter* a = mhnet_mode()) {
-        Runtime* r=runtime();
-        const bool timeout=r && r->lobby_mode.load()==static_cast<int>(LobbyUdpMode::bidirectional) &&
-            presence_caller(__builtin_extract_return_addr(__builtin_return_address(0)),PresenceCall::timeout);
-        a->delete_player(name,timeout);
+        // Phase 2 decision diagnostics: every game deletion with its original caller and what the
+        // PRO-projected roster did with it (never rate-limited away: deletions are rare).
+        const auto d=a->delete_player(name,delete_caller(__builtin_extract_return_addr(__builtin_return_address(0))));
+        // The peer is identified by its roster slot, never by MAC (log privacy rule).
+        char text[64];
+        std::snprintf(text,sizeof text,"%s %s",delete_caller_name(d.caller),delete_outcome_name(d.outcome));
+        const Field f[]={{"caller",static_cast<long long>(d.caller)},{"outcome",static_cast<long long>(d.outcome)},
+                         {"slot",static_cast<long long>(d.slot)},{"decoded",d.decoded?1:0},{"roster",static_cast<long long>(d.roster_count)}};
+        mhnet_probe::post("game.delete",f,text);
     } else o_deletePlayer(self, cmd, name);
 }
 
