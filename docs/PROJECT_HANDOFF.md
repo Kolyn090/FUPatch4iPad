@@ -6,20 +6,47 @@
 > Do not reintroduce retention restrictions without the user's explicit authorization. See
 > [AGENTS.md](../AGENTS.md).
 
-> **MHNet Phase 2 refactor — implemented and verified offline (uncommitted, on top of `8faaa60`).
-> Recovery checkpoint 2 (2026-12-08).** PRO membership is the only writer of the iPad hall roster:
-> the game's `deletePlayer:` is advisory for a PRO member, except after the peer's own 0x6205
-> departure; presence expiry is removed; the PSP status vector is forwarded unchanged. One stream
-> liveness contract: an ended stream to a PRO member is remote-closed (`TcpSend` 0); failure only
-> after PRO loss, session end or a local fault. New decision diagnostics: `game.delete` (caller,
-> outcome, slot), `quest.vector`, `lobby.presence` kept/honored/not_listed, `member_closed`.
-> Verification: core CTest 32/32; native host normal/ASan/TSan 2,327 checks each; probe host OK; original-game
-> harness 8 scenarios (2/3/4 hunters, return orders, genuine disconnect+rejoin, repeated quests,
-> hall resync) **365 PASS**, while the same harness on `8faaa60` fails the membership invariant 45
-> times. Contract changes in tests are documented in place and in ARCHITECTURE_REVIEW §15; details
-> in HARNESS.md "Phase 2 verification"; evidence in `local/harness/phase2-verification-20261208/`.
-> Not done: F8 participants default, physical acceptance, IPA, commit. Next: Kolyn's review, then
-> an authorized commit and a physical run of the 4E.4 case plus a PSP-first return.
+> **MHNet Phase 2 — committed `282f763` (local, not pushed); IPAs prepared; physical acceptance
+> PENDING (2026-12-08).** PRO membership is the only writer of the iPad hall roster. The game's
+> `deletePlayer:` is advisory for a PRO member; the one exception is a peer whose own 0x6205
+> departure was received. Presence expiry is removed, and the PSP status vector is forwarded
+> unchanged. One stream liveness contract: an ended stream to a PRO member is remote-closed
+> (`TcpSend` 0); failure only after PRO loss, session end or a local fault. Decision diagnostics:
+> `game.delete` (caller, outcome, slot), `quest.vector`, per-caller `lobby.presence`,
+> `member_closed`. Runtime version `phase2-pro-membership-1`.
+>
+> **IPAs** (`multiplayer/local/phase2_pro_membership_r1/`). Same accepted sources as 4E.4; only
+> `Frameworks/libmhnet_native.dylib` is replaced, verified member by member. Hashes are in
+> `preparation-report.json`.
+> - iPad `MHFU_mhnet_ipad_phase2_pro_membership_r1.ipa`: SHA-256
+>   `ab6de9cb4512c5a76e99fc48be1a291e8be80910c634cdfd6986a8c893c5aeda` (source `stage4d3b`).
+> - iPhone 12/13/14 `MHFU_mhnet_iphone12_13_14_phase2_pro_membership_r1.ipa`: SHA-256
+>   `ca155c104275d12b0df79717837c3c7b8ee5f67f2317b796c5394ec338c3ed0b` (source `iphone12_13_14_gate`).
+> - dylib (arm64): `b1bbd3c8345ce149dd9f84cc616fb273ac84159d66cb660251e253c1d3985700`.
+>
+> **Verification** at `282f763`:
+> - core CTest 32/32;
+> - native host normal/ASan/TSan 2,327 checks each;
+> - hunter runtime 24;
+> - probe host OK;
+> - original-game harness, 8 scenarios: **365 PASS**, while `8faaa60` fails the membership
+>   invariant 45 times with the same harness.
+>
+> The final pre-commit review passed (ARCHITECTURE_REVIEW §15.1). The harness details are in
+> HARNESS.md; the evidence is in `local/harness/phase2-verification-20261208/`.
+>
+> **Outstanding limitations:**
+> - Physical acceptance has not been run. Suggested first run: the 4E.4 case (iPhone leaves the
+>   quest first, with PSPs) plus a PSP-first return; check `game.delete ... kept_member` and
+>   the full hall.
+> - Deferred F8: before the first 0x6704 the gameplay filter assumes two participants.
+> - Residuals (documented in §15.1):
+>   - a peer that sent 0x6205 but stays in PRO is hidden until the next PRO publication;
+>   - a member re-announced with a new IPv4 without a leave can see `TcpSend` 1;
+>   - a dead device stays listed until PRO drops it.
+> - The harness models (second iOS edge, PPSSPP HLE) and unexecuted LobbyNet are still
+>   limitations.
+>
 > Resume: `cmake --build multiplayer/local/phase2-build -j8 && (cd multiplayer/local/phase2-build && ctest -j1)`;
 > `multiplayer/native/mhnet/run_host_tests.sh normal`; `multiplayer/native/mhnet/test/original/run_original_harness.sh all`.
 
