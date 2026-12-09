@@ -34,12 +34,18 @@ public:
     virtual Status bind(SimResource resource, TransportEndpoint local) noexcept = 0;
     virtual Status listen(SimResource resource) noexcept = 0;
     virtual Status request_connect(SimResource resource, TransportEndpoint remote) noexcept = 0;
+    // I4: the connect with the peer's MAC identity, which a relay backend addresses (the IPv4 field
+    // is then PRO's opaque token, never a transport address). Direct backends use only `remote`.
+    virtual Status request_connect_peer(SimResource resource, TransportEndpoint remote, const MacAddress&) noexcept {
+        return request_connect(resource, remote);
+    }
     virtual Status request_accept(SimResource listener) noexcept = 0;
     virtual Status accept(SimResource listener, SimResource& out) noexcept = 0;
     virtual void close(SimResource resource) noexcept = 0;
 };
 bool same_handle(TransportHandle a, TransportHandle b) noexcept;
 bool same_operation(TransportOperation a, TransportOperation b) noexcept;
+// Direct IPv4 with offset 0 (LAN), or (I4) the TCP relay: relay only, the same offset on both sides.
 Status validate_transport_profile(const TransportProfile& profile) noexcept;
 Status transport_snapshot(const PeerRegistry& registry, MembershipGeneration generation, PeerSnapshot& out) noexcept;
 // Pure resolver also rejects ambiguous snapshots, even though registry admission forbids them.

@@ -188,8 +188,9 @@ Status PtpBridge::pump(std::size_t reads) noexcept {
     ++stats_.pumps;
     SessionSnapshot snapshot;
     auto status = session_.snapshot(snapshot); if (status != Status::ok) return status;
+    io_.members(snapshot.roster);
     for (const auto& c : snapshot.connections) {
-        if (!c.resource || !PtpSocketIo::owns(c.resource)) continue;
+        if (!c.resource || !io_.owns_stream(c.resource)) continue;
         if (c.pending && c.phase == PtpPhase::connecting) {
             int error = 0; const auto s = io_.poll_connect(c.resource, error);
             if (s == Status::ok) { ++stats_.connects_completed; (void)session_.ptp_complete_connect(*c.pending, Status::ok); }
@@ -197,16 +198,18 @@ Status PtpBridge::pump(std::size_t reads) noexcept {
             continue;
         }
         if (c.pending && c.phase == PtpPhase::listening) {
-            int error = 0; TransportEndpoint remote{};
-            const auto s = io_.poll_accept(c.resource, remote, error);
+            int error = 0; TransportEndpoint remote{}; std::optional<MacAddress> peer;
+            const auto s = io_.poll_accept(c.resource, remote, peer, error);
             if (s == Status::ok) {
                 PtpAccepted accepted;
                 // A rejected peer closes only the staged connection; the listener stays usable.
-                const auto done = session_.ptp_complete_accept(*c.pending, Status::ok, remote, accepted);
+                const auto done = peer ? session_.ptp_complete_accept_from(*c.pending, Status::ok, *peer, remote.port, accepted)
+                                       : session_.ptp_complete_accept(*c.pending, Status::ok, remote, accepted);
                 if (done == Status::ok && accepted.handle.incarnation != 0) ++stats_.accepts_completed; else ++stats_.accepts_failed;
             } else if (s != Status::would_block) {
                 ++stats_.accepts_failed; PtpAccepted ignored;
-                (void)session_.ptp_complete_accept(*c.pending, Status::transport_failure, {}, ignored, error);
+                if (snapshot.configuration.relay) (void)session_.ptp_complete_accept_from(*c.pending, Status::transport_failure, {}, 0, ignored, error);
+                else (void)session_.ptp_complete_accept(*c.pending, Status::transport_failure, {}, ignored, error);
             }
             continue;
         }

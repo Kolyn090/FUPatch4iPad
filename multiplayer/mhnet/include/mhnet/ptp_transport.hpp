@@ -60,6 +60,10 @@ public:
     // Rejected peer/port closes it; failure retains listener and leaves out unchanged.
     Status complete_accept(TransportOperation operation, Status result, TransportEndpoint remote,
                            PtpAccepted& out, std::int32_t error = 0) noexcept;
+    // I4 relay profile: the accept record names the connector's MAC and (PSP) port; the peer is
+    // resolved by MAC among current members. Each entry point refuses the other profile.
+    Status complete_accept_from(TransportOperation operation, Status result, const MacAddress& peer,
+                                std::uint16_t remote_port, PtpAccepted& out, std::int32_t error = 0) noexcept;
     Status send(TransportHandle handle, TransportInput input, TransportOperation& out) noexcept;
     Status pending_write(TransportHandle handle, PtpPendingWrite& out) noexcept;
     Status report_write(TransportWriteToken token, TransportWriteResult result) noexcept;
@@ -90,6 +94,8 @@ private:
     Status make(MembershipGeneration generation, std::uint32_t local_index, std::optional<MacAddress> peer,
                 std::uint32_t remote_index, bool listener, TransportHandle& out) noexcept;
     Status begin(Connection& connection, PtpOperationKind kind, TransportOperation& out) noexcept;
+    Status finish_accept(TransportOperation operation, Status result, std::optional<MacAddress> by_mac, TransportEndpoint remote,
+                         PtpAccepted& out, std::int32_t error) noexcept;
     void complete(Connection& connection, Status status, std::int32_t error = 0,
                   std::optional<PtpAccepted> accepted = {}) noexcept;
     void finish_write(std::size_t index, Status status, std::int32_t error = 0) noexcept;

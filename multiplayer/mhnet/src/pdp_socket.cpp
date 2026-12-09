@@ -196,7 +196,7 @@ bool PdpSocketIo::bound(std::uint16_t port) const noexcept {
 }
 PdpSocketStats PdpSocketIo::stats() const noexcept { return stats_; }
 
-PdpBridge::PdpBridge(Session& session, PdpSocketIo& io, PdpBridgeOptions options) noexcept
+PdpBridge::PdpBridge(Session& session, PdpDatagramIo& io, PdpBridgeOptions options) noexcept
     : session_(session), io_(io), options_(options) {}
 PdpBridge::~PdpBridge() { close(); }
 std::size_t PdpBridge::pending_count() const noexcept {
@@ -451,7 +451,7 @@ void PdpBridge::flush_sends() noexcept {
             finalize(i, reason); continue;
         }
         TransportWriteResult w;
-        if (io_.send(send.resource, send.remote, send.bytes, w) != Status::ok) w = {TransportWriteDisposition::failure, 0, EINVAL};
+        if (io_.send(send.resource, send.destination, send.remote, send.bytes, w) != Status::ok) w = {TransportWriteDisposition::failure, 0, EINVAL};
         if (w.disposition == TransportWriteDisposition::would_block) continue; // Retried until the deadline.
         // The local send result is kept even if Session bookkeeping fails afterwards.
         const auto bookkeeping = session_.pdp_report(p.operation, w);
@@ -474,7 +474,9 @@ Status PdpBridge::read_endpoint(TransportHandle handle, std::uint16_t port, bool
         if (!r.source_valid) { ++stats_.rejected_source; continue; }
         if (r.source.port != port) { ++stats_.rejected_endpoint; continue; } // Logical source must match (offset 0).
         if (r.truncated || size > kMaxPdpDatagram) { ++stats_.rejected_truncated; continue; }
-        const auto s = session_.pdp_incoming(handle, r.source, port, {buffer_.data(), size}, false);
+        if (r.source_mac) ++stats_.received_by_mac;
+        const auto s = r.source_mac ? session_.pdp_incoming_from(handle, *r.source_mac, r.source.port, port, {buffer_.data(), size})
+                                    : session_.pdp_incoming(handle, r.source, port, {buffer_.data(), size}, false);
         if (s == Status::not_found || s == Status::missing_membership || s == Status::local_identity ||
             s == Status::retiring_identity || s == Status::identity_conflict) { ++stats_.rejected_source; continue; }
         if (s != Status::ok) { ++stats_.rejected_other; continue; }
@@ -497,7 +499,7 @@ Status PdpBridge::send_gameplay(const MacAddress& destination, TransportInput fr
     if (ops.empty()) { ++stats_.gameplay_filtered; return Status::ok; }
     for (const auto op : ops) {
         PdpPendingSend send; TransportWriteResult w{TransportWriteDisposition::failure, 0, EINVAL};
-        if (session_.pdp_pending(op, send) == Status::ok) (void)io_.send_gameplay(send.resource, send.remote, send.bytes, w);
+        if (session_.pdp_pending(op, send) == Status::ok) (void)io_.send_gameplay(send.resource, send.destination, send.remote, send.bytes, w);
         // One-shot: EAGAIN/EINTR are reported as failures, never retried (unreliable channel).
         const auto report = w.disposition == TransportWriteDisposition::would_block ? TransportWriteResult{TransportWriteDisposition::failure, 0, EAGAIN} : w;
         (void)session_.pdp_report(op, report);

@@ -33,7 +33,23 @@ struct PtpSocketStats {
     int last_error{};
 };
 
-class PtpSocketIo final : public SimulatedTransportIo {
+// I4: what PtpBridge needs from a stream backend, shared by the direct TCP backend (PtpSocketIo)
+// and the relay backend (RelayIo). A relay names an accepted connector by MAC (`peer`); a direct
+// backend leaves it empty and the Session resolves the peer by address.
+class PtpStreamIo {
+public:
+    virtual ~PtpStreamIo() = default;
+    virtual bool owns_stream(SimResource id) const noexcept = 0;
+    virtual Status poll_connect(SimResource resource, int& error) noexcept = 0;                 // ok, would_block, transport_failure
+    virtual Status poll_accept(SimResource listener, TransportEndpoint& remote, std::optional<MacAddress>& peer,
+                               int& error) noexcept = 0;                                         // ok = staged
+    virtual Status write(SimResource resource, const std::uint8_t* data, std::size_t size, TransportWriteResult& out) noexcept = 0;
+    virtual Status read(SimResource resource, std::uint8_t* data, std::size_t capacity, std::size_t& got, bool& eof, int& error) noexcept = 0;
+    // The current roster, offered before each bridge pump (a relay accepts only members' connects).
+    virtual void members(const PeerSnapshot&) noexcept {}
+};
+
+class PtpSocketIo final : public SimulatedTransportIo, public PtpStreamIo {
 public:
     static constexpr SimResource kFirstId = SimResource{1} << 62;   // Disjoint from PdpSocketIo ids.
     explicit PtpSocketIo(PtpSocketSyscalls& calls = posix_ptp_socket_syscalls()) noexcept : calls_(calls) {}
@@ -49,11 +65,15 @@ public:
     Status accept(SimResource listener, SimResource& out) noexcept override;        // Transfers the staged connection.
     void close(SimResource resource) noexcept override;
     // Driver helpers (owner thread only).
-    Status poll_connect(SimResource resource, int& error) noexcept;                 // ok, would_block, transport_failure
+    bool owns_stream(SimResource id) const noexcept override { return owns(id); }
+    Status poll_connect(SimResource resource, int& error) noexcept override;        // ok, would_block, transport_failure
     Status poll_accept(SimResource listener, TransportEndpoint& remote, int& error) noexcept; // ok = staged
-    Status write(SimResource resource, const std::uint8_t* data, std::size_t size, TransportWriteResult& out) noexcept;
+    Status poll_accept(SimResource listener, TransportEndpoint& remote, std::optional<MacAddress>& peer, int& error) noexcept override {
+        peer.reset(); return poll_accept(listener, remote, error);
+    }
+    Status write(SimResource resource, const std::uint8_t* data, std::size_t size, TransportWriteResult& out) noexcept override;
     // ok with got > 0 = data; ok with eof = orderly close; would_block; transport_failure (error set).
-    Status read(SimResource resource, std::uint8_t* data, std::size_t capacity, std::size_t& got, bool& eof, int& error) noexcept;
+    Status read(SimResource resource, std::uint8_t* data, std::size_t capacity, std::size_t& got, bool& eof, int& error) noexcept override;
     PtpSocketStats stats() const noexcept { return stats_; }
 private:
     struct Socket { SimResource id{}; int fd{-1}; bool bound{}, listening{}, connecting{}; int staged{-1}; TransportEndpoint staged_remote{}; };
@@ -94,11 +114,11 @@ struct PtpBridgeStats {
 // keep their offset in PtpTransport) and read available bytes into Session (bounded per handle).
 class PtpBridge {
 public:
-    PtpBridge(Session& session, PtpSocketIo& io) noexcept : session_(session), io_(io) {}
+    PtpBridge(Session& session, PtpStreamIo& io) noexcept : session_(session), io_(io) {}
     Status pump(std::size_t reads_per_handle = 4) noexcept;
     PtpBridgeStats stats() const noexcept { return stats_; }
 private:
-    Session& session_; PtpSocketIo& io_;
+    Session& session_; PtpStreamIo& io_;
     std::array<std::uint8_t, 4096> buffer_{};
     PtpBridgeStats stats_{};
 };

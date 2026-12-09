@@ -32,6 +32,11 @@ struct SessionConfiguration {
     // Stage 4C.2.0 opt-in, default absent (loopback-only owners). When present, the server and
     // local identity address must match it and PRO peers outside its allowlist are not admitted.
     std::optional<LanPolicy> lan{};
+    // I4 opt-in, default off: the TCP relay transport (aemu_postoffice). Peers are identified and
+    // routed by MAC (PeerIdentity::mac); a PRO address is an opaque token, never a transport
+    // address, and may be a relay_only synthetic id or a public address several members share.
+    // Requires the relay transport profile on both pdp and ptp. Membership stays PRO's alone.
+    bool relay{};
 };
 struct SessionControlResult { ProOutcome original{}; Status status{Status::ok}; SessionLayer layer{SessionLayer::control}; std::optional<PeerSnapshot> joined_roster{}; };
 struct SessionMembershipChange { MembershipGeneration generation{}; SessionPeerChange change{}; MacAddress peer{}; PeerSnapshot roster{}; };
@@ -62,6 +67,7 @@ struct SessionHealth {
     std::uint64_t diagnostic_drops{}; bool diagnostic_counter_exhausted{};
     std::uint64_t rejected_peers{}; // LAN mode: PRO peer records refused by the peer allowlist.
     std::uint64_t released_retiring{}; // Stage 4D.3C: obsolete retiring entries released (rejoin, IP reuse, capacity).
+    std::uint64_t shared_token_departures{}; // I4 relay: PRO departures whose token several members shared.
 };
 struct SessionPendingOperation { SessionLayer layer{}; TransportOperation operation{}; };
 struct SessionSnapshot {
@@ -116,6 +122,7 @@ public:
     Status pdp_cancel(TransportOperation operation) noexcept;
     Status pdp_failed(TransportHandle owner, std::int32_t error) noexcept;
     Status pdp_incoming(TransportHandle owner, TransportEndpoint source, std::uint32_t port, TransportInput input, bool truncated = false) noexcept;
+    Status pdp_incoming_from(TransportHandle owner, const MacAddress& source, std::uint16_t source_port, std::uint32_t port, TransportInput input) noexcept;
     PdpReceiveResult pdp_receive(TransportHandle owner, std::size_t capacity, PdpDatagram& out, bool allow_empty_backend = false) noexcept;
     Status ptp_open(std::uint32_t local_index, const MacAddress& peer, std::uint32_t remote_index, TransportHandle& out) noexcept;
     Status ptp_listen(std::uint32_t local_index, std::optional<MacAddress> peer, std::uint32_t remote_index, TransportHandle& out) noexcept;
@@ -123,6 +130,8 @@ public:
     Status ptp_accept(TransportHandle handle, TransportOperation& out) noexcept;
     Status ptp_complete_connect(TransportOperation operation, Status result, std::int32_t error = 0) noexcept;
     Status ptp_complete_accept(TransportOperation operation, Status result, TransportEndpoint peer, PtpAccepted& out, std::int32_t error = 0) noexcept;
+    Status ptp_complete_accept_from(TransportOperation operation, Status result, const MacAddress& peer, std::uint16_t remote_port,
+                                    PtpAccepted& out, std::int32_t error = 0) noexcept;
     Status ptp_send_synthetic(TransportHandle handle, TransportInput input, TransportOperation& out) noexcept;
     Status ptp_pending(TransportHandle handle, PtpPendingWrite& out) noexcept;
     Status ptp_report(TransportWriteToken token, TransportWriteResult result) noexcept;
@@ -204,7 +213,7 @@ private:
     std::array<std::optional<SessionEvent>, 256> events_{}; std::size_t event_count_{};
     std::array<SessionDiagnostic, 128> diagnostics_{}; std::size_t diagnostic_start_{}, diagnostic_count_{};
     std::uint64_t event_sequence_{}, diagnostic_sequence_{}, diagnostic_drops_{};
-    std::uint64_t rejected_peers_{}, released_retiring_{};
+    std::uint64_t rejected_peers_{}, released_retiring_{}, shared_token_departures_{};
     bool diagnostic_exhausted_{}, fatal_counter_{}, joined_{}, bssid_seen_{}, control_blocked_{}, stop_control_{}, clock_pending_{}, scan_completed_{};
     struct ControlLoss { ProConnectionId connection{}; bool eof{}; std::int32_t error{}; };
     std::optional<ControlLoss> control_loss_{};

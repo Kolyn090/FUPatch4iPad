@@ -24,6 +24,7 @@
 #include "mhnet/control_socket.hpp"
 #include "mhnet/native_adapter.hpp"
 #include "mhnet/pdp_socket.hpp"
+#include "mhnet/relay_io.hpp"
 #include "mhnet/ptp_socket.hpp"
 #include "mhnet/native_lobby.hpp"
 #include "mhnet/guild_card.hpp"
@@ -129,6 +130,7 @@ struct OwnerStats {
     std::uint64_t joined_sent{}, roster_sent{}, lost_sent{}, failed_sent{}, closed_sent{};
     std::uint64_t deliver_ok{}, deliver_stale{}, deliver_rejected{}, late_results_suppressed{};
     std::uint64_t rejected_peers{};          // Sum of LAN peer refusals over all sessions.
+    std::uint64_t profiles_refused{};        // I1: sessions refused for an unsupported server profile.
     std::uint64_t start_failure_records{};   // Failed startup attempts recorded (create + start + configuration).
     // Stage 4C.3B lobby dry run (owner side).
     std::uint64_t lobby_dequeued{}, lobby_translated{}, lobby_rejected{}, lobby_stale_generation{};
@@ -171,6 +173,10 @@ struct OwnerStats {
     std::uint64_t lobby_rx_card{}, card_tx{}, card_rx{}, card_rx_refused{}, card_stale{}, card_no_peer{};
     GuildCardRelayStats guild_card{};
     StartFailure last_start_failure{};       // The most recent one.
+    // I4 relay transport: sessions started with a relay profile, and the current (or last) relay
+    // backend's counters and path. Diagnostics only; relay state never changes membership.
+    std::uint64_t relay_sessions{};
+    RelayIoStats relay{};
 };
 struct ReceiveTransportAccounting {
     std::uint64_t native_generation{};
@@ -264,6 +270,11 @@ private:
     bool questnet_{};
     OutboundLobbyQueue* gameplay_outbound_{}; NativeStreamSlots* streams_{}; PtpSocketSyscalls* tcp_calls_{};
     std::unique_ptr<PtpSocketIo> ptp_io_;
+    std::unique_ptr<RelayIo> relay_io_;            // I4: the relay data plane (both kinds) for a relay session.
+    bool relay_session_{};                         // The active (or last) session uses the relay profile.
+    PdpDatagramIo* datagram_io() const noexcept {
+        return relay_io_ ? static_cast<PdpDatagramIo*>(relay_io_.get()) : static_cast<PdpDatagramIo*>(lobby_io_.get());
+    }
     std::unique_ptr<DataSocketIo> data_io_;
     std::unique_ptr<PtpBridge> ptp_bridge_;
     struct StreamLink { int slot{-1}; std::uint64_t incarnation{}; TransportHandle handle{}, listener{}; bool connected{}, failed{}; };

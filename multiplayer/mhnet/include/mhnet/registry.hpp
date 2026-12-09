@@ -6,10 +6,18 @@
 
 namespace mhnet {
 
+// I4: how peers are identified. `ipv4`: the announced address is the peer's transport address
+// (syntactic IPv4 unicast, unique among members). `mac`: the relay routes by MAC; the announced
+// address is PRO's opaque token (a relay_only server's synthetic id, or a public address that
+// several members behind one NAT may share), so it is neither validated nor required unique.
+enum class PeerIdentity : std::uint8_t { ipv4, mac };
+
 // Single-owner synchronous state; no sockets, callbacks, locks or worker threads.
 class PeerRegistry {
 public:
-    static Status create(const PeerConfig& local, std::unique_ptr<PeerRegistry>& out);
+    static Status create(const PeerConfig& local, std::unique_ptr<PeerRegistry>& out,
+                         PeerIdentity identity = PeerIdentity::ipv4);
+    PeerIdentity identity() const noexcept { return identity_; }
     PeerRegistry(const PeerRegistry&) = delete;
     PeerRegistry& operator=(const PeerRegistry&) = delete;
 
@@ -37,12 +45,13 @@ public:
                                 std::array<Ipv4Address, kMaxPeers>&, std::size_t&) const noexcept;
 
 private:
-    explicit PeerRegistry(PeerEntry local);
+    PeerRegistry(PeerEntry local, PeerIdentity identity);
     Status check_membership(MembershipGeneration expected) const noexcept;
     Status invalidate(MembershipGeneration expected) noexcept;
     const PeerEntry* find_active(const MacAddress& mac) const noexcept;
 
     const PeerEntry local_; // Identity/configuration never changes within an instance.
+    const PeerIdentity identity_;
     MembershipGeneration generation_{};
     std::uint64_t routing_revision_{};
     bool membership_active_{};

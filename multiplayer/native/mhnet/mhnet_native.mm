@@ -45,6 +45,7 @@
 #include "local_network_probe.hpp"
 #include "local_network_probe_apple.h"
 #include "mhnet/native_owner.hpp"
+#include "mhnet/server_profile.hpp"
 #include "mhnet/native_lobby.hpp"
 #include "mhnet/native_receive_fidelity.hpp"
 #include "mhnet/native_send_fidelity.hpp"
@@ -343,6 +344,7 @@ public:
 // everything the Adapter and owner borrow is constructed first.
 struct Runtime {
     std::string config_path;
+    std::string bundled_server_list_path;   // I1: <app bundle>/mhnet-official-servers.json, if present.
     Clock* clock{};
     OwnerEnvironment environment{};
     OwnerOptions owner_options{};
@@ -473,6 +475,24 @@ ConfigStatus Bootstrap::load(NativeConfig& out) {
     ConfigStatus s = load_native_config(runtime->config_path.c_str(), out);
     bool mac_created = false;
     if (s == ConfigStatus::ok && out.mac_auto && !installation_mac(runtime->config_path, out.mac, mac_created)) s = ConfigStatus::invalid_mac;
+    // I1 server profile: servers.json (selection + custom profiles) and the official-list cache sit
+    // next to mhnet.json, separate from the game saves; a list bundled with the app is the fallback.
+    // Read once with the configuration (process lifetime); every session copies the result at its
+    // start, so a selection never changes during a session. No store = legacy LAN profile.
+    int list_state = 0;   // Bit 0: cached list usable, bit 1: bundled list usable.
+    if (s == ConfigStatus::ok) {
+        const auto slash = runtime->config_path.rfind('/');
+        const std::string dir = slash == std::string::npos ? std::string(".") : runtime->config_path.substr(0, slash);
+        ProfileStore store; const ConfigStatus ss = load_profile_store((dir + "/servers.json").c_str(), store);
+        OfficialServerList cached, bundled;
+        // An unusable cache is ignored (the bundled list or a later refresh replaces it).
+        if (load_ppsspp_server_list((dir + "/official-servers.json").c_str(), cached) == ConfigStatus::ok) list_state |= 1;
+        if (!runtime->bundled_server_list_path.empty() &&
+            load_ppsspp_server_list(runtime->bundled_server_list_path.c_str(), bundled) == ConfigStatus::ok) list_state |= 2;
+        if (ss != ConfigStatus::ok && ss != ConfigStatus::missing) s = ss;   // A broken store refuses, never guesses.
+        else s = apply_server_selection(out, ss == ConfigStatus::ok ? &store : nullptr,
+                                        (list_state & 1) ? &cached : nullptr, (list_state & 2) ? &bundled : nullptr);
+    }
     {
         // Only the acceptance result and the room selection; no address, MAC or nickname.
         const bool ok = s == ConfigStatus::ok;
@@ -480,7 +500,12 @@ ConfigStatus Bootstrap::load(NativeConfig& out) {
                            {"room", ok ? static_cast<long long>(out.hall.room.index) : -1},
                            {"peers", ok ? static_cast<long long>(out.lan.peer_count) : 0},
                            {"local_auto", ok && out.lan.local == Ipv4Address{} ? 1 : 0},
-                           {"mac_auto", ok && out.mac_auto ? (mac_created ? 2 : 1) : 0}};
+                           {"mac_auto", ok && out.mac_auto ? (mac_created ? 2 : 1) : 0},
+                           // Profile kind, transport and offset only; never the host or a MAC.
+                           {"profile", ok ? static_cast<long long>(out.profile.source) : -1},
+                           {"transport", ok ? static_cast<long long>(out.profile.transport) : -1},
+                           {"offset", ok ? static_cast<long long>(out.profile.port_offset) : -1},
+                           {"lists", list_state}};
         mhnet_probe::post("config", f, config_status_name(s));
     }
     if (s != ConfigStatus::ok) return s;
@@ -733,6 +758,8 @@ struct Monitor {
     long long graceful = -1, forced = -1, closes = -1, uncertain_closes = -1, terminal = -1, lost = -1, unknown = -1;
     std::array<long long,7> presence_state{};bool presence_recorded{};
     std::array<long long,4> vector_state{};bool vector_recorded{};
+    std::array<long long,10> relay_state{};bool relay_recorded{};
+    std::array<long long,7> relay_data_state{};bool relay_data_recorded{};
     std::array<long long, 9> lobby_send_state{};
     std::array<long long, 8> lobby_owner_state{};
     std::array<long long, 10> lobby_receive_state{};
@@ -855,6 +882,25 @@ void monitor() noexcept {
             {"connect_failed", static_cast<long long>(t[8])}, {"local", static_cast<long long>(t[9])}, {"removed", static_cast<long long>(t[10])},
             {"membership", static_cast<long long>(t[11])}};
         if (lobby_changed(m.stream_end_state, m.stream_end_recorded, ef)) mhnet_probe::post("quest.stream.end", ef);
+    }
+    // I4 relay transport (change-only): connection lifecycle (relay) and routing/limit counters
+    // (relay.data) of the current (or last) relay backend. Counts and the path state only; never a
+    // MAC, address or port.
+    if (s.relay_sessions) {
+        const RelayIoStats& rs = s.relay;
+        const Field rf[] = {{"sessions", static_cast<long long>(s.relay_sessions)}, {"path", static_cast<long long>(rs.path)},
+            {"losses", static_cast<long long>(rs.relay_losses)}, {"recoveries", static_cast<long long>(rs.relay_recoveries)},
+            {"links", static_cast<long long>(rs.links)}, {"failed", static_cast<long long>(rs.links_failed + rs.links_timed_out)},
+            {"closed_remote", static_cast<long long>(rs.links_closed_remote)}, {"reopens", static_cast<long long>(rs.pdp_reopens + rs.listen_reopens)},
+            {"uncertain", static_cast<long long>(rs.uncertain_closes)},
+            {"shared_departures", static_cast<long long>(v.health.shared_token_departures)}};   // Current session's PRO departures with a shared token.
+        if (lobby_changed(m.relay_state, m.relay_recorded, rf)) mhnet_probe::post("relay", rf, relay_path_name(rs.path));
+        const Field df[] = {{"pdp_out", static_cast<long long>(rs.pdp_frames_out)}, {"pdp_in", static_cast<long long>(rs.pdp_frames_in)},
+            {"oversize", static_cast<long long>(rs.pdp_oversize_discarded)}, {"protocol", static_cast<long long>(rs.pdp_protocol_errors + rs.ptp_protocol_errors)},
+            {"bonded", static_cast<long long>(rs.connects_bonded + rs.accepts_bonded)},
+            {"refused", static_cast<long long>(rs.connects_refused + rs.connects_mismatched + rs.accepts_mismatched)},
+            {"notices_refused", static_cast<long long>(rs.notices_refused + rs.notices_dropped)}};
+        if (lobby_changed(m.relay_data_state, m.relay_data_recorded, df)) mhnet_probe::post("relay.data", df);
     }
     // One record per failed startup attempt (bounded by the number of attempts; the most recent
     // failure is reported if several happened between two monitor passes, with their count).
@@ -1674,6 +1720,10 @@ extern "C" MHNetNativeStatus mhnet_native_initialize(const char* documents) {
             g_steady = new SteadyClock();
             auto* r = new Runtime(base + "/MHNetConfig/mhnet.json", *g_steady);
             r->capture_directory = base + "/MHNetCapture";
+            @autoreleasepool {   // I1: optional fallback list shipped in the app bundle (added by I8 packaging).
+                NSString* bundled = [[NSBundle mainBundle] pathForResource:@"mhnet-official-servers" ofType:@"json"];
+                if (bundled) r->bundled_server_list_path = [bundled fileSystemRepresentation];
+            }
             r->diagnostics_available = diagnostics;          // Before any 'active' claim (refinement 1).
             r->diagnostics_status = static_cast<int>(opened);
             r->init_probe();

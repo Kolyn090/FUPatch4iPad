@@ -46,6 +46,11 @@ public:
     Status transport_failed(TransportHandle owner, std::int32_t error) noexcept;
     Status incoming(TransportHandle owner, TransportEndpoint source, std::uint32_t destination_port,
                     TransportInput input, bool truncated = false) noexcept;
+    // I4 relay profile: the relay names the source by MAC (it overwrites the sender's header), so
+    // the source is resolved by MAC among current members. Each entry point refuses the other
+    // profile (unsupported_profile): a relay datagram is never resolved by address and vice versa.
+    Status incoming_from(TransportHandle owner, const MacAddress& source, std::uint16_t source_port,
+                         std::uint32_t destination_port, TransportInput input) noexcept;
     PdpReceiveResult receive(TransportHandle owner, std::size_t capacity, PdpDatagram& out,
                              bool allow_empty_backend = false) noexcept;
     Status synchronize() noexcept; // Registry is sole authority; purge removed peers/old generations.
@@ -64,6 +69,8 @@ private:
     void finish(std::size_t index, Status status, std::int32_t error = 0) noexcept;
     void close_endpoint(std::size_t index, Status reason, std::int32_t error = 0) noexcept;
     Status ready(TransportHandle owner, Endpoint*& out) noexcept;
+    Status admit(TransportHandle owner, Endpoint& endpoint, const PeerEntry& peer, std::uint16_t source_port,
+                 std::uint32_t port, TransportInput input) noexcept;
     const PeerRegistry& registry_; SimulatedTransportIo& io_; const PdpOptions options_;
     std::array<std::optional<Endpoint>, 2> endpoints_{};
     std::array<std::optional<Owner>, 16> owners_{};

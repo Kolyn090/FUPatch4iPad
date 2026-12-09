@@ -5,12 +5,24 @@
 > With the Phase 2 refactor: 8 scenarios, **365 assertions PASS**. Against the `8faaa60` MHNet
 > sources with the same harness: **45 FAIL**, all of them the invariant. See "Phase 2 verification" below.
 
+> **I3 internet relay model (uncommitted, 2026-12-09):** SimPostoffice, NAT, PPSSPP relay mode and
+> five internet scenarios. Full run: **463 PASS** (the 365 LAN assertions unchanged, plus 98). See
+> "I3: internet relay model" below and `INTERNET_MULTIPLAYER_INVESTIGATION.md` §17.
+
+> **I4 relay transport (uncommitted, 2026-12-09):** the iPad's real MHNet joins the internet world
+> with its production relay transport: four scenarios, 319 assertions. Full run: **782 PASS**
+> (LAN 365 and I3 98 unchanged). See "I4: the iPad's real MHNet over the relay" below and
+> `INTERNET_MULTIPLAYER_INVESTIGATION.md` §18.
+
 Status: **Phase1 immediate objectives PASS; resumable, test-only, uncommitted.** The original
 QuestNet routines reproduce the asymmetric removal offline. No production code was edited in
 this increment; pre-existing production working-tree changes are preserved. This does not
 prove a production correction or replace physical acceptance.
 
-Run: `multiplayer/native/mhnet/test/original/run_original_harness.sh [all|two|native|three|four|psp_first|ipad_first|disconnect|control] [--verbose]`.
+Run: `multiplayer/native/mhnet/test/original/run_original_harness.sh [all|lan|internet|<scenario>] [--verbose]`.
+LAN scenarios: two, native, three, four, psp_first, ipad_first, disconnect, control. Internet (I3):
+relay_protocol, relay, relay_window_master, relay_window_120, relay_p2p_nat. I4: relay_mhnet_two,
+relay_mhnet_three, relay_mhnet, relay_mhnet_window.
 It needs Unicorn 2.1.4 (Homebrew, verified with `brew list --versions unicorn`) and the local images
 in the gitignored `multiplayer/local`:
 - `ios/MH Unite` (decrypted Mach-O);
@@ -26,7 +38,9 @@ so a runtime-only repeat can use the same binary without recompiling.
 | File | Role |
 |---|---|
 | `guest.{hpp,cpp}` | Unicorn CPU guests. `NativeGuest` (ARM64, Mach-O loader, GOT binding, unslid) and `PspGuest` (MIPS32 LE plus Allegrex instruction emulation). |
-| `simnet.{hpp,cpp}` | Simulated IPv4 LAN (TCP with FIN/RST, UDP with broadcast) and the PRO group membership. **Model.** |
+| `simnet.{hpp,cpp}` | Simulated IPv4 LAN (TCP with FIN/RST, UDP with broadcast) and the PRO group membership. I3: NAT, shared public addresses, path failures, receive limits. **Model.** |
+| `simpostoffice.{hpp,cpp}` | I3: the aemu_postoffice relay server (TCP mode) on SimNet. **Model.** |
+| `relay_checks.{hpp,cpp}` | I3: SimPostoffice and NAT against hand-written wire fixtures (`relay_protocol`). |
 | `ppsspp_adhoc.{hpp,cpp}` | PSP adhoc HLE following the in-repo PPSSPP source (P2P transport, non-postoffice). **Model.** |
 | `nodes.{hpp,cpp}` | One hunter = one game build running its original QuestNet code. |
 | `harness_main.mm` | The iPad's real MHNet runtime, the deterministic owner gate, the OS seams on SimNet, the peer edge, and scenarios. |
@@ -242,3 +256,125 @@ Resume with the same `run_original_harness.sh all` command (build once, five pro
 one scenario. To reuse the retained binary without rebuilding, set the four `MHNET_ORIGINAL_*`
 image/artifact environment variables to the paths at the top, then run the executable with a
 scenario name. No dependencies, image extraction or new static analysis are needed.
+
+
+## I3: internet relay model (2026-12-09, uncommitted)
+
+Purpose: the offline world that I4's relay transport and later PPSSPP interop are tested in. It
+reuses this harness (SimNet, the PRO model, the PPSSPP model, original QuestNet under Unicorn);
+no new framework.
+
+What was added (all **models**, documented in the code with their sources):
+- **SimNet NAT.** `set_nat(host, public)`: outbound TCP from a NATed host is seen with the NAT's
+  public IPv4 and a fresh public port; nothing outside that NAT can connect or send UDP to it,
+  including to the public address (no forwarding). Several hosts may share one public address.
+  `sever_host` resets every connection of a host (network loss); `abort` resets one connection;
+  `set_receive_limit` models a receiver that stops reading. With no NAT configured nothing
+  changes (the 365 LAN assertions are identical).
+- **PRO model.** `ProMember::seen` is the login's source address (the NAT's public address);
+  `ip` is what CONNECT announces. Internet scenarios announce `relay_only` synthetic ids,
+  including 225.0.0.0 and 0.1.0.0.
+- **SimPostoffice** (`simpostoffice.cpp`): §14.2-14.7 of the investigation. Init records and
+  the 5 s init timeout, PDP routing with source overwrite and no broadcast fan-out, listen /
+  connect / accept with the notice and both 10-byte records, the 5 s connect limit, re-framed PTP
+  blocks, pair-close propagation with queued data delivered first, duplicate-key replacement,
+  20 sessions per MAC, 4000 sessions, the 512,000-byte output queue (receiver disconnected),
+  strict mode against a 100 ms PRO snapshot. Test controls: output latency, output fragment size,
+  crash/restart, kill one MAC. It holds PRO membership read-only, so relay state cannot change
+  the roster. It does not use MHNet's I2 codec.
+- **PPSSPP relay mode** (`ppsspp_adhoc.cpp`, `World::relay`): follows `RelayTransport` in
+  `Core/HLE/AdhocTransportRelay.cpp` at the reference commit (read on the web, not imported):
+  connects in the background with retries on the next `PtpConnect`, a random source port when the
+  game passes 0, the listen port as `lport + portOffset`, master's background accept queue (or
+  1.20.4's accept-on-call), one notice at a time, paced receive queue (950 us + 0.65 us/byte),
+  block clamping, fatal zero or oversize blocks, lazy PDP re-creation, the 15 s relay-disable rule.
+  Its wire bytes are written by hand in that file.
+
+Scenarios (each a fresh process; artifacts as for LAN):
+
+| Scenario | What it shows | Assertions |
+|---|---|---|
+| relay_protocol | SimPostoffice and NAT against hand-written byte fixtures; no game code | 45 |
+| relay | 3 PSPs (two share one public IPv4) and an iPhone edge behind NATs; 5 quests over the relay: fragmentation, 120 ms latency, a quest exit, a severed path, a 3 s relay outage and restart, a PRO departure and rejoin | 43 |
+| relay_window_master | listener's game paused 7 s; PPSSPP master accepts in its own loop | 4 |
+| relay_window_120 | same with 1.20.4 accept-on-call: the server closes the connect at 5 s; the retry then connects | 4 |
+| relay_p2p_nat | negative control: the same NATs with P2P; the quest does not connect | 2 |
+
+Results: full `all` run 463 PASS, 0 FAIL (`local/harness/build-1DaZix/original_harness`).
+Repeated internet scenarios give byte-identical `events.txt`. Hashes, logs and paths:
+`local/harness/i3-verification-20261209/verification.txt`. Three deliberate SimPostoffice
+mutations (no source overwrite, no pair-close, connect limit +1 s) are each caught by
+`relay_protocol`.
+
+Limits (stated, not hidden):
+- The iPad's real MHNet does not run in internet scenarios: it has no relay transport until I4.
+  iOS hunters there are peer edges, checked for PRO-roster agreement only. (I4 adds the iPad's real MHNet: see below.)
+- MHFU's QuestNet sends no PDP while connecting, so PDP relay routing is covered by
+  relay_protocol, not by game traffic. Hall (LobbyNet) traffic is still not executed.
+- SimPostoffice is a model of the reference server from the I0 reading; strict-mode re-checking
+  of held sessions, the order of duplicate replacement versus accept matching, and zero-size
+  PTP forwarding are inferred or unverified (both zero-size behaviours are testable).
+- The 1.20.4 relay client was not read; `auto_accept=false` is master's client without the
+  background queue. PPSSPP's real-time 1 s connect wait (`InstanceSyncStandAside`) is not modelled.
+- Real server, real PPSSPP and real network timing remain I6/I7.
+
+Recovery: `run_original_harness.sh internet` (build once, five processes) or one scenario. To
+reuse the retained binary, set the four `MHNET_ORIGINAL_*` variables as above and run it with a
+scenario name.
+
+
+## I4: the iPad's real MHNet over the relay (2026-12-09, uncommitted)
+
+Purpose: run the iPad's whole MHNet runtime (hooks, adapter, stream slots, owner, Session, PDP and
+PTP bridges) with its production relay transport (`RelayIo`, INTERNET_MULTIPLAYER_INVESTIGATION.md
+§18) against SimPostoffice, beside original PSP QuestNet over the PPSSPP relay model.
+
+How it is wired (test code only; production unchanged by the harness):
+- `RelayOptions::mhnet`: hunter 0 is the iPad with `SubjectBackend` (the real hooks), not a peer
+  edge. `start_mhnet()` writes `servers.json` beside `mhnet.json`, selecting a custom relay
+  profile (offset 10000, relay port 27313), as the app's selector would store it.
+- The relay and the PRO server sit at 172.16.0.1, a private routed address outside every NAT,
+  because I4 keeps the LAN address policy for profile hosts (public addresses come with I5).
+- `ProSeam` joins PRO with the iPad's announced id (relay_only id, or the NAT's public address)
+  and its login source (`seen`), so the strict relay accepts its connections.
+- The iPad's TCP seam is the same `TcpSeam` on SimNet, behind the iPad's NAT. `TcpSeam::connect`
+  reports `EINPROGRESS`, which `RelayIo` accepts like the POSIX seam's normalised result.
+- `start_quest()` reads the original 6704 roster through a `RelayPdpProbe`: a relay PDP session
+  for the recipient's MAC, with init and frame bytes written by hand (not MHNet's codec). The
+  frame's source MAC (written by the server) must be the iPad's.
+- `report()` prints the iPad hall roster and the iPad's relay counters (`OwnerStats::relay`).
+- `disconnect_and_rejoin` rejoins with the hunter's original PRO record.
+
+Scenarios (each a fresh process; artifacts as for LAN):
+
+| Scenario | Hunters | What it shows | Assertions |
+|---|---|---|---|
+| relay_mhnet_two | iPad, PSP1 (different NATs) | three quests; return orders PSP-first, iPad-first, PSP-first | 57 |
+| relay_mhnet_three | iPad; PSP1 and PSP2 behind one NAT; no relay_only, so PRO announces one address for both | shared-token admission and MAC routing; two quests; genuine departure of the later-admitted PSP and rejoin (`shared_token_departures`); the earlier-admitted case as a documented limitation (PPSSPP-identical) | 60 |
+| relay_mhnet | iPad and PSP1 share one public IPv4; PSP2, PSP3; relay_only ids; 64-byte server writes | five quests: return order PSP3, iPad, PSP1, PSP2; 120 ms per hop and 7-byte writes with a severed PSP path; a 3 s relay outage and restart; a genuine PRO departure mid-quest and rejoin | 177 |
+| relay_mhnet_window | iPad, PSP1 | the iPad's QuestNet listens through MHNet, then its game is paused 7 s; MHNet's own relay acceptance meets the server's 5 s connect limit; the quest connects after resuming | 25 |
+
+Every MHNet scenario asserts: the original 6704 crosses the relay with the iPad's MAC as source;
+every original quest connects; `hall_matches_pro` after every quest exit, path failure and relay
+outage; no inbound connection to a NATed client; no relay protocol violation, mismatched
+acknowledgement or uncertain close on the iPad.
+
+Results: full `all` run 782 PASS, 0 FAIL (LAN 365 and I3 98 unchanged, I4 319); I3 `events.txt` byte-identical to the I3 record; repeated I4 scenarios give byte-identical `events.txt` (`local/harness/build-E9H05h/original_harness`).
+
+Observations (recorded, production unchanged):
+- In the 3 s outage the PSPs mark every peer 6 while the iPad's game keeps counting them (3):
+  Phase 2 does not report a PRO member's stream end to the game, and no PSP vector can arrive.
+  The same holds for a LAN access-point outage, so it is not relay-specific.
+- The iPad receives no PDP from game traffic (`pdp_in` 0): MHFU's QuestNet sends none while
+  connecting and PSP LobbyNet is not executed. Inbound relay PDP is covered by `mhnet.relay_io`.
+- SimPostoffice holds a new strict-mode session until its 100 ms PRO snapshot lists the MAC (an
+  inferred detail). `mhnet_relay_hall` waits 12 frames before checking the iPad's PDP sessions;
+  MHNet does not depend on that timing.
+
+Limits: one MHNet runtime per process, so other iOS hunters cannot join internet scenarios (the
+peer edge has no relay transport); PSP hall traffic is not executed; no real server, PPSSPP or
+network timing (I6/I7).
+
+Recovery: `run_original_harness.sh relay_mhnet_two` (fastest), then the other three; `internet`
+runs all nine internet scenarios. The retained executable and hashes are in
+`local/harness/i4-verification-20261209/verification.txt`.

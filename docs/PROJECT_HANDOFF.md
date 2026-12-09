@@ -6,6 +6,141 @@
 > Do not reintroduce retention restrictions without the user's explicit authorization. See
 > [AGENTS.md](../AGENTS.md).
 
+> **Internet multiplayer: direction approved, I0 done (read-only, 2026-12-08, uncommitted).**
+> [Investigation and protocol contract](../multiplayer/docs/INTERNET_MULTIPLAYER_INVESTIGATION.md),
+> §14 for I0.
+>
+> User decisions:
+> - support PPSSPP's `aemu_postoffice` relay with an independent client written from documented
+>   wire behaviour (no GPL code copied or linked without review);
+> - TCP first, ENet deferred;
+> - the direct LAN transport and Phase 2 PRO ownership are preserved;
+> - server profiles use PPSSPP's server-list format;
+> - hall and quest logic stay independent of the transport.
+>
+> Protocol target: `aemu_postoffice` `5605688f`, the pin of PPSSPP master `5371a01`. Wire
+> compatible with 1.20.4's pin `530fee54`.
+>
+> Key findings:
+> - PTP blocks carry a `u32` LE size prefix.
+> - The reference server's default strict mode restricts relay routing to the PRO game and
+>   group, and requires the relay connection's IP to equal the PRO login IP.
+> - Default `adhocctl_relay_only` puts a synthetic id in the PRO IP field. Today's
+>   `validate_peer` (`registry.cpp:16`) would reject large ids, which is session-fatal through
+>   `session.cpp:150-152` once LAN admission is lifted.
+> - Connect refusal and accept timing are about 5 s, not an immediate RST.
+> - There is no authentication or encryption.
+>
+> Server selection (decision, 2026-12-08):
+> - The initial release uses a native UIKit panel owned by MHNet (roadmap I8, after relay
+>   interoperability is established at I6).
+> - It covers the official PPSSPP list, custom servers and LAN mode, applies each server's
+>   transport and ports automatically, and keeps the selection across launches.
+> - It is independent of the networking code: it talks only to a server-profile store.
+> - Integration with MHFU's original UI is deferred. No game UI reverse-engineering is needed.
+>
+> I8 details (decision, 04:12Z):
+> - The selector opens from the existing native patch settings panel. Open item: no in-app
+>   settings panel was found in the repo, only the browser patcher UI.
+> - The selected profile persists, and custom profiles are stored separately.
+> - The list comes over HTTPS from metadata.ppsspp.org (verified), with the GitHub asset as
+>   fallback, then the last valid cached list, then a bundled copy. ATS stays enabled.
+>
+> I0 follow-up: no wire changes after the `5605688f` pin. 1.20.4 accepts relay PTP only on the
+> game's accept call. MHNet tolerates zero-size PTP blocks on receive and never sends them.
+>
+> **I1 (server-profile configuration): implemented, uncommitted (2026-12-08).** Details are in the
+> [report §15](../multiplayer/docs/INTERNET_MULTIPLAYER_INVESTIGATION.md).
+>
+> New files and model:
+> - `mhnet/server_profile.hpp/.cpp`, with the JSON reader moved to `src/json_subset.hpp`.
+> - `ServerProfile` with lan, direct and relay transports, PRO and relay ports, offset and
+>   source.
+> - `servers.json` in `MHNetConfig` holds the persistent selection plus custom profiles, saved
+>   atomically.
+> - The PPSSPP-schema official list comes from a cache file, with a bundled fallback.
+>
+> Compatibility:
+> - `mhnet.json` schema 1 is unchanged and becomes the legacy `lan` profile.
+> - Schema 2 makes `server` optional.
+>
+> Sessions:
+> - Each session copies its profile at start, so the profile can't change during a session.
+> - Only LAN profiles may start a session. Relay and direct profiles are refused before any socket
+>   (`profiles_refused`).
+> - No relay transport, DNS or UIKit yet. Phase 2 membership is untouched.
+>
+> Verification:
+> - core 33/33, including the new `server_profile` with 161 checks;
+> - native host normal, ASan and TSan 2,392 each;
+> - hunter 24;
+> - harness 365 PASS;
+> - iOS dylib compiles.
+>
+> I2 relay codec (2026-12-08, uncommitted): investigation §16.
+> - `mhnet::relay` in `relay_codec.hpp/.cpp`: init, PDP, PTP notice/ack and PTP block
+>   encoders, plus incremental decoders that handle partial input and consecutive frames.
+> - Sizes are checked before allocating; oversize frames make the decoder fail permanently;
+>   zero-size PTP blocks are refused on send and skipped on receive.
+> - Port offset helpers match PPSSPP's `offset_port_simple` and `reverse_port_simple`.
+> - No sockets, profiles, game state or membership. Nothing calls it yet.
+> - Tests use hand-written wire fixtures (8,293 checks, clean under ASan/UBSan). Core 34/34;
+>   host, hunter, harness and iOS compile unchanged.
+>
+> I3 SimPostoffice (2026-12-09, uncommitted): investigation §17, `HARNESS.md` "I3".
+> - Additions to the existing Unicorn harness:
+>   - SimNet NAT, with hunters sharing one public IPv4 and no inbound paths;
+>   - a PRO login source address, and `relay_only` ids;
+>   - SimPostoffice (the relay server, from the I0 contract);
+>   - a PPSSPP relay mode for the PSP model.
+> - Five internet scenarios with original PSP QuestNet, 98 assertions:
+>   - `relay_protocol`, with hand-written byte fixtures;
+>   - `relay`: five quests with fragmentation, latency, a severed path, a relay outage and
+>     restart, and a PRO leave and rejoin;
+>   - `relay_window_master` and `relay_window_120`, for the 5 s acceptance window;
+>   - `relay_p2p_nat`, the negative control.
+> - Relay closure never changes PRO membership or the iOS edge roster. The strict relay follows
+>   PRO.
+> - Verification:
+>   - harness 463 PASS (LAN 365 unchanged), with deterministic repeats;
+>   - core 34/34, host ×3, hunter 24, and the iOS compile all pass.
+> - Recovery: `run_original_harness.sh relay_protocol | internet | lan`. Records are in
+>   `multiplayer/local/harness/i3-verification-20261209/`.
+> - The iPad's real MHNet is not in internet scenarios until I4 gives it a relay transport.
+>
+>
+> I4 relay transport (2026-12-09, uncommitted): investigation §18, `HARNESS.md` "I4".
+> - `RelayIo` (`mhnet/relay_io.hpp/.cpp`) carries PDP and PTP over TCP to an `aemu_postoffice`
+>   relay with the I2 codec: one connection per PDP port, listener, connect and accept; routing by
+>   MAC; the profile's port offset applied once; MHNet's 8,192-byte datagram ceiling enforced at
+>   the boundary (8,193-10,240 inbound discarded and counted, larger closes and re-opens).
+> - It sits behind the existing seams: `PdpBridge` and `PtpBridge` now drive `PdpDatagramIo` and
+>   `PtpStreamIo`, extracted from the UDP and TCP backends. LAN calls are unchanged.
+> - Relay sessions use MAC identity: PRO addresses are opaque tokens (relay_only ids, or one public
+>   address shared by several members). A shared-token PRO DISCONNECT removes the most recently
+>   admitted member with that token, the PPSSPP rule.
+> - Phase 2 is preserved: `RelayIo` never changes membership. Relay connection loss re-opens
+>   bindings with backoff (250 ms to 8 s); stream ends go through the Phase 2 contract; total loss
+>   is a diagnostic (`relay` path lost). No relay-specific hall or quest policy.
+> - Relay profiles start when the host is an IPv4 literal under the LAN address policy. DNS and
+>   public addresses stay in I5.
+> - Diagnostics: change-only `relay` and `relay.data` records, counts only, no MACs.
+> - Verification:
+>   - core 35/35 (new `relay_io`, 171 checks) in normal, ASan/UBSan and TSan builds;
+>   - native host normal, ASan and TSan 2,392 each; hunter 24; iOS dylib compiles;
+>   - harness 782 PASS: LAN 365 and I3 98 unchanged, plus 319 for the iPad's real MHNet in
+>     four relay scenarios (2, 3 and 4 hunters, shared public IPv4 and shared PRO address,
+>     fragmentation, latency, return orders, repeated quests, a severed path, a relay outage and
+>     restart, a genuine PRO departure, the 5 s acceptance window).
+> - Observations for review: during a total relay outage the iPad's game keeps counting peers
+>   (Phase 2 contract, same as a LAN outage); no inbound PDP from game traffic reached the iPad in
+>   the harness.
+> - Recovery: `run_original_harness.sh relay_mhnet_two`, then `internet`; source snapshots in
+>   `multiplayer/local/i4-checkpoints/`; records in `multiplayer/local/harness/i4-verification-20261209/`.
+>
+> Next: I5 (owner-thread DNS, `InternetPolicy` for public relay and PRO addresses, IPv6/NAT64), with
+> separate authorization.
+
 > Physical acceptance of `phase2-pro-membership-1` (2026-12-08, operator report): **PASS for the
 > observed scenario.** The iPad no longer lost the iPhone hunter after returning from a quest, which
 > was the 4E.4 failure. No device logs have been analysed yet. Not physically verified: other

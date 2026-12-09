@@ -299,8 +299,15 @@ TransportProfile transport_profile(const ServerProfile& p) noexcept {
 }
 
 bool session_supported(const ServerProfile& p) noexcept {
-    // I1: only the direct LAN transport exists. Relay and internet-direct profiles are modelled and
-    // selectable, but no session can start with them until their transports land.
-    return validate_transport_profile(transport_profile(p)) == Status::ok && p.transport == ServerTransport::lan;
+    if (validate_transport_profile(transport_profile(p)) != Status::ok) return false;
+    if (p.transport == ServerTransport::lan) return true;
+    // I4: the TCP relay. Its host must be an IPv4 literal under today's LAN address policy: host
+    // names (owner-thread DNS) and public addresses (InternetPolicy) arrive in I5. The direct
+    // internet transport is not implemented (a direct profile with offset 0 still differs from LAN).
+    if (p.transport == ServerTransport::relay) {
+        Ipv4Address host{};
+        return parse_ipv4(p.host, host) == Status::ok && lan_unicast_address(host) && p.pro_port != 0 && p.relay_port != 0;
+    }
+    return false;
 }
 } // namespace mhnet::native

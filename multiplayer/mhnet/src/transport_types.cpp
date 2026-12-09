@@ -9,8 +9,9 @@ bool same_operation(TransportOperation a, TransportOperation b) noexcept {
     return same_handle(a.handle, b.handle) && a.id == b.id;
 }
 Status validate_transport_profile(const TransportProfile& p) noexcept {
-    return !p.direct_ipv4 || p.relay || p.enet || p.upnp || p.nat_traversal || p.local_offset != 0 || p.remote_offset != 0
-        ? Status::unsupported_profile : Status::ok;
+    if (p.enet || p.upnp || p.nat_traversal) return Status::unsupported_profile;
+    if (p.relay) return !p.direct_ipv4 && p.local_offset == p.remote_offset && p.local_offset <= 0xFFFF ? Status::ok : Status::unsupported_profile;
+    return !p.direct_ipv4 || p.local_offset != 0 || p.remote_offset != 0 ? Status::unsupported_profile : Status::ok;
 }
 Status transport_snapshot(const PeerRegistry& registry, MembershipGeneration generation, PeerSnapshot& out) noexcept {
     if (generation == 0 || generation != registry.generation()) return Status::stale_generation;

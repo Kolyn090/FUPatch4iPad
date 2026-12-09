@@ -35,7 +35,7 @@
 #include <cstdint>
 #include <mutex>
 
-namespace mhnet { struct LobbyReceiveEvidence; class PdpBridge; class PdpSocketIo; }
+namespace mhnet { struct LobbyReceiveEvidence; class PdpBridge; class PdpSocketIo; class PdpDatagramIo; class RelayIo; }
 namespace mhnet::native {
 // gcMatchingInfo = {gcPersonInfo [16c] x4; unsigned int count} (CONFIRMED type encoding
 // ^{gcMatchingInfo=[4{gcPersonInfo=[16c]}]I}; getMatchPlayers: copies 0x44 bytes).
@@ -78,6 +78,9 @@ struct BackendResult {
     std::uint64_t routing_revision{};
     SimResource lobby_resource{};
     std::array<Ipv4Address, kMaxPeers - 1> remote_ipv4{};
+    // I4 relay: members are routed by MAC and their PRO tokens may coincide (one NAT, no
+    // relay_only); the frozen-route checks then compare MACs only.
+    bool route_by_mac{};
 };
 
 class ConfigSource {
@@ -181,6 +184,7 @@ private:
     friend class Adapter;
     friend class mhnet::PdpBridge;
     friend class mhnet::PdpSocketIo;
+    friend class mhnet::RelayIo;
     OutboundStamp stamp_{};
     PeerTicket peer_{};
     TransportOperation operation_{};
@@ -189,7 +193,7 @@ private:
     std::size_t size_{};
     std::array<std::uint8_t, 8192> bytes_{};
     Adapter* issuer_{};
-    const mhnet::PdpSocketIo* socket_owner_{};
+    const mhnet::PdpDatagramIo* socket_owner_{};
     bool prepared_{}, committed_{}, consumed_{};
 };
 
@@ -361,6 +365,7 @@ private:
     std::uint64_t routing_revision_{};
     SimResource lobby_resource_{};
     std::array<Ipv4Address, kMaxPeers - 1> remote_ipv4_{};
+    bool route_by_mac_{};
     SendPermit* in_flight_{};
     ReceiveFidelity* fidelity_{}; // Borrowed process-lifetime diagnostic; state mutations use state_mutex_.
     std::uint64_t udp_epoch_{}, receive_revision_{}, receive_flushed_{};

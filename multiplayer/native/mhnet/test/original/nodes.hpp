@@ -11,9 +11,15 @@
 
 namespace og {
 
+// I3: how the PSPs' PPSSPP reaches the others. Off: direct P2P (the Phase 1/2 model). On: the
+// aemu_postoffice relay at `server`, as PPSSPP's RelayTransport does it. `auto_accept` is master's
+// background accept queue; false models 1.20.4, which accepts only inside the game's PtpAccept.
+struct RelayMode { bool enabled{}; Addr server{}; std::uint16_t offset{10000}; bool auto_accept{true}; };
+
 struct World {
     SimNet net;
     ProServer pro;
+    RelayMode relay;
     std::uint64_t now_us{10'000'000};
     std::vector<std::string> log;          // Harness event log (also printed with --verbose).
     bool verbose{};

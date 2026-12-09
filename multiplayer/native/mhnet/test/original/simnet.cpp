@@ -14,9 +14,17 @@ int SimNet::tcp_bind(int s, std::uint16_t port) {
     t->local = {t->host, port}; t->bound = true; return 0;
 }
 int SimNet::tcp_listen(int s) { auto* t = tcp(s); if (!t || !t->bound) return kBadFd; t->listening = true; return 0; }
+bool SimNet::reachable(const Ip& from, const Ip& to) const {
+    auto t = nat_.find(to);
+    if (t == nat_.end()) return true;                       // Public destination.
+    auto f = nat_.find(from);
+    return from == to || (f != nat_.end() && f->second == t->second);   // Same NAT only.
+}
+bool SimNet::nat_public(const Ip& ip) const { for (const auto& n : nat_) if (n.second == ip) return true; return false; }
 int SimNet::tcp_connect(int s, const Addr& to) {
     auto* c = tcp(s); if (!c) return kBadFd;
     ++counters.tcp_connects;
+    if (!reachable(c->host, to.ip) || nat_public(to.ip)) { ++counters.nat_blocked; ++counters.tcp_refused; return kRefused; }
     for (auto& o : tcp_) {
         auto& l = o.second;
         if (l.closed || !l.listening || l.host != to.ip || l.local.port != to.port) continue;
@@ -24,7 +32,12 @@ int SimNet::tcp_connect(int s, const Addr& to) {
         auto& srv = tcp_[ss]; auto* cl = tcp(s);   // tcp_ may have rehashed: re-fetch.
         srv.host = to.ip; srv.local = to; srv.bound = srv.established = true; srv.peer = s;
         if (!cl->bound || !cl->local.port) { cl->local = {cl->host, static_cast<std::uint16_t>(40000 + (s % 20000))}; cl->bound = true; }
-        cl->established = true; cl->peer = ss;
+        cl->established = true; cl->peer = ss; cl->remote = to;
+        srv.remote = cl->local;
+        if (behind_nat(cl->host) && !(behind_nat(to.ip) && apparent_ip(to.ip) == apparent_ip(cl->host))) {
+            auto& next = nat_ports_[apparent_ip(cl->host)]; if (next < 61000) next = 61000;
+            srv.remote = {apparent_ip(cl->host), next++}; ++counters.nat_translated;
+        }
         tcp_[o.first].backlog.push_back(ss);
         return 0;
     }
@@ -35,8 +48,7 @@ int SimNet::tcp_accept(int s, Addr& peer) {
     while (!l->backlog.empty()) {
         const int ss = l->backlog.front(); l->backlog.pop_front();
         auto* srv = tcp(ss); if (!srv) continue;
-        auto* cl = tcp(srv->peer); peer = cl ? cl->local : Addr{};
-        if (!cl) { auto it = tcp_.find(srv->peer); if (it != tcp_.end()) peer = it->second.local; }
+        peer = srv->remote;
         return ss;
     }
     return kAgain;
@@ -49,6 +61,10 @@ long SimNet::tcp_send(int s, const std::uint8_t* d, std::size_t n) {
     if (!p) {   // The peer closed its socket: this write is accepted locally, the peer answers with RST.
         if (t->sent_after_fin) return kPipe;
         t->sent_after_fin = true; t->reset = true; ++counters.tcp_resets; return static_cast<long>(n);
+    }
+    if (p->limit) {
+        if (p->in.size() >= p->limit) return kAgain;
+        n = std::min(n, p->limit - p->in.size());
     }
     p->in.insert(p->in.end(), d, d + n); counters.tcp_bytes += n; return static_cast<long>(n);
 }
@@ -69,7 +85,7 @@ bool SimNet::tcp_established(int s) const { auto* t = tcp(s); return t && t->est
 bool SimNet::tcp_listening(int s) const { auto* t = tcp(s); return t && t->listening; }
 std::optional<Addr> SimNet::tcp_peer(int s) const {
     auto* t = tcp(s); if (!t || t->peer < 0) return std::nullopt;
-    auto it = tcp_.find(t->peer); if (it == tcp_.end()) return std::nullopt; return it->second.local;
+    return t->remote;
 }
 std::optional<Addr> SimNet::tcp_local(int s) const { auto* t = tcp(s); if (!t) return std::nullopt; return t->local; }
 int SimNet::tcp_close(int s) {
@@ -80,6 +96,15 @@ int SimNet::tcp_close(int s) {
     }
     for (int ss : t->backlog) if (auto* srv = tcp(ss)) { if (auto* cl = tcp(srv->peer)) { cl->reset = true; ++counters.tcp_resets; } srv->closed = true; }
     t->closed = true; return 0;
+}
+
+void SimNet::abort(int s) {
+    auto* t = tcp(s); if (!t) return;
+    if (auto* p = tcp(t->peer)) { p->reset = true; ++counters.tcp_resets; }
+    t->reset = true; ++counters.tcp_resets;
+}
+void SimNet::sever_host(const Ip& host) {
+    for (auto& o : tcp_) if (!o.second.closed && o.second.host == host && o.second.established) abort(o.first);
 }
 
 int SimNet::udp_open(const Ip& host) { const int s = next_++; udp_[s].host = host; return s; }
@@ -97,8 +122,12 @@ long SimNet::udp_send(int s, const Addr& to, const std::uint8_t* d, std::size_t 
         auto& u = o.second;
         if (u.closed || !u.bound || u.local.port != to.port) continue;
         if (broadcast ? u.host == from.ip : u.host != to.ip) continue;
-        u.in.push_back({from, std::vector<std::uint8_t>(d, d + n)}); delivered = true;
+        if (!reachable(from.ip, u.host) || (broadcast && (behind_nat(from.ip) || behind_nat(u.host)) && apparent_ip(u.host) != apparent_ip(from.ip))) { ++counters.nat_blocked; continue; }
+        Addr seen = from;
+        if (behind_nat(from.ip) && apparent_ip(u.host) != apparent_ip(from.ip)) { seen.ip = apparent_ip(from.ip); ++counters.nat_translated; }
+        u.in.push_back({seen, std::vector<std::uint8_t>(d, d + n)}); delivered = true;
     }
+    if (!delivered && nat_public(to.ip)) ++counters.nat_blocked;   // Unsolicited datagram to a NAT's public address.
     ++counters.udp_datagrams; if (!delivered) ++counters.udp_dropped;
     return static_cast<long>(n);
 }

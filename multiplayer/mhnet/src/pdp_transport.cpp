@@ -140,8 +140,9 @@ Status PdpTransport::send(TransportHandle h, const MacAddress& mac, std::uint32_
                 targets[i] = by_mac(s, frozen->peers[i]);
                 if (!targets[i] || targets[i]->local || targets[i]->peer.ipv4 != frozen->ipv4[i]) return Status::retiring_identity;
                 if (mac != kBroadcastMac && (count != 1 || frozen->peers[i] != mac)) return Status::invalid_endpoint;
+                // Relay (MAC identity): members behind one NAT may share PRO's address token.
                 for (std::size_t j = 0; j < i; ++j)
-                    if (frozen->peers[i] == frozen->peers[j] || frozen->ipv4[i] == frozen->ipv4[j]) return Status::identity_conflict;
+                    if (frozen->peers[i] == frozen->peers[j] || (!options_.profile.relay && frozen->ipv4[i] == frozen->ipv4[j])) return Status::identity_conflict;
             }
         }
         Endpoint* destination = e;
@@ -197,6 +198,7 @@ Status PdpTransport::report_send(TransportOperation op, TransportWriteResult res
     return Status::stale_operation;
 }
 Status PdpTransport::incoming(TransportHandle h, TransportEndpoint source, std::uint32_t port, TransportInput input, bool truncated) noexcept {
+    if (options_.profile.relay) return Status::unsupported_profile;
     if (truncated) return Status::truncated;
     if (input.size > 8192) return Status::too_large;
     if (input.size != 0 && !input.data) return Status::invalid_argument;
@@ -205,13 +207,28 @@ Status PdpTransport::incoming(TransportHandle h, TransportEndpoint source, std::
     if (e->port != port) return Status::invalid_endpoint;
     PeerSnapshot s; status = transport_snapshot(registry_, h.generation, s); if (status != Status::ok) return status;
     PeerEntry peer; status = resolve_transport_ipv4(s, source.ipv4, peer); if (status != Status::ok) return status;
-    if (peer.local) return Status::local_identity; // Self path is explicit local send, not forged external UDP.
-    if (!room_for(e->key.incarnation, 1, input.size)) return Status::capacity_reached;
+    return admit(h, *e, peer, source.port, port, input);
+}
+Status PdpTransport::incoming_from(TransportHandle h, const MacAddress& source, std::uint16_t source_port, std::uint32_t port, TransportInput input) noexcept {
+    if (!options_.profile.relay) return Status::unsupported_profile;
+    if (input.size > 8192) return Status::too_large;   // MHNet's datagram ceiling; the relay io discards larger frames.
+    if (input.size != 0 && !input.data) return Status::invalid_argument;
+    if (!pdp_port(source_port) || !pdp_port(port)) return Status::invalid_endpoint;
+    Endpoint* e{}; auto status = ready(h, e); if (status != Status::ok) return status;
+    if (e->port != port) return Status::invalid_endpoint;
+    PeerSnapshot s; status = transport_snapshot(registry_, h.generation, s); if (status != Status::ok) return status;
+    const auto* found = by_mac(s, source);
+    if (!found) return Status::not_found;
+    return admit(h, *e, *found, source_port, port, input);
+}
+Status PdpTransport::admit(TransportHandle h, Endpoint& e, const PeerEntry& peer, std::uint16_t source_port, std::uint32_t port, TransportInput input) noexcept {
+    if (peer.local) return Status::local_identity; // Self path is explicit local send, not forged external input.
+    if (!room_for(e.key.incarnation, 1, input.size)) return Status::capacity_reached;
     if (next_receive_ == max_id) return Status::generation_exhausted;
     try {
-        PdpDatagram d{h.generation, peer.peer.mac, source.port, static_cast<std::uint16_t>(port), {}, input.size == 0};
+        PdpDatagram d{h.generation, peer.peer.mac, source_port, static_cast<std::uint16_t>(port), {}, input.size == 0};
         if (input.size != 0) d.bytes.assign(input.data, input.data + input.size);
-        for (auto& r : received_) if (!r) { r = Received{e->key.incarnation, std::move(d), ++next_receive_}; ++received_admitted_; break; }
+        for (auto& r : received_) if (!r) { r = Received{e.key.incarnation, std::move(d), ++next_receive_}; ++received_admitted_; break; }
         return Status::ok;
     } catch (const std::bad_alloc&) { return Status::resource_exhausted; }
 }

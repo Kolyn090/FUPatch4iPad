@@ -220,10 +220,17 @@ void gating() {
     p.transport = ServerTransport::relay; p.port_offset = 10000;
     const TransportProfile r = transport_profile(p);
     CHECK(r.relay && !r.direct_ipv4 && r.local_offset == 10000 && r.remote_offset == 10000);
-    // I1: the relay transport is not implemented: the profile is refused by the transport gate,
-    // whatever its host.
-    CHECK(validate_transport_profile(r) == Status::unsupported_profile && !session_supported(p));
-    for (const char* host : {"relay.example.org", "203.0.113.7", "192.168.1.10"}) { p.host = host; CHECK(!session_supported(p)); }
+    // I4: the relay transport profile is valid; a session needs an IPv4-literal host under the LAN
+    // address policy (host names and public addresses arrive in I5).
+    CHECK(validate_transport_profile(r) == Status::ok && !session_supported(p));          // No host.
+    p.host = "relay.example.org"; CHECK(!session_supported(p));                          // DNS: I5.
+    p.host = "203.0.113.7"; CHECK(!session_supported(p));                                // Public: I5.
+    p.host = "192.168.1.10"; CHECK(session_supported(p));
+    p.relay_port = 0; CHECK(!session_supported(p)); p.relay_port = kDefaultRelayPort;
+    p.pro_port = 0; CHECK(!session_supported(p)); p.pro_port = kDefaultProPort;
+    p.port_offset = 0; CHECK(validate_transport_profile(transport_profile(p)) == Status::ok && session_supported(p));
+    { TransportProfile skew = transport_profile(p); skew.remote_offset = 1; CHECK(validate_transport_profile(skew) == Status::unsupported_profile); }
+    { TransportProfile both = transport_profile(p); both.direct_ipv4 = true; CHECK(validate_transport_profile(both) == Status::unsupported_profile); }
     p.host.clear(); p.port_offset = 10000;
     p.transport = ServerTransport::direct;
     CHECK(validate_transport_profile(transport_profile(p)) == Status::unsupported_profile && !session_supported(p));

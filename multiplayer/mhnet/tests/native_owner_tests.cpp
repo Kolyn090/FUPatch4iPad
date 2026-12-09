@@ -1658,9 +1658,49 @@ void automatic_network_configuration() {
       CHECK(r.pro.last_bind.ipv4 == kLocal && r.owner->stats().local_auto_selected == 0); }
 }
 
+// I1: the session copies its server profile at start. Profiles the runtime cannot serve (I4: a
+// relay host name, any internet-direct profile) are refused before any socket (no PRO
+// connection), and a selection changed after the configuration was loaded never reaches a session.
+void server_profile_gating() {
+    for (const auto transport : {ServerTransport::relay, ServerTransport::direct}) {
+        Rig r({}, [transport](NativeConfig& c) { c.profile.transport = transport; c.profile.port_offset = 10000; c.profile.host = "relay.example"; });
+        enter(*r.adapter); r.steps(4);
+        CHECK(r.adapter->is_first_match_making() == kFlagFailure && r.pro.opened() == 0);
+        CHECK(r.owner->stats().profiles_refused == 1 && r.owner->stats().create_failures == 1); r.exactly_once();
+    }
+    { Rig r({}, [](NativeConfig& c) { c.profile.transport = ServerTransport::direct; c.profile.port_offset = 0; });
+      enter(*r.adapter); r.steps(4);
+      CHECK(r.pro.opened() == 0 && r.owner->stats().profiles_refused == 1); r.exactly_once(); }
+    { Rig r;                                                         // Legacy LAN profile: unchanged path.
+      r.join_matched({remote(2)});
+      CHECK(r.pro.opened() == 1 && r.owner->stats().profiles_refused == 0 && players(*r.adapter).count == 2);
+      // The configuration source now offers a relay profile: the adapter loaded once and every
+      // later session still uses the profile captured at load.
+      r.cfg.value.profile.transport = ServerTransport::relay; r.cfg.value.profile.port_offset = 10000;
+      cancel_wrapper(*r.adapter); r.idle();
+      r.join_matched({remote(2)});
+      CHECK(r.pro.opened() == 2 && r.owner->stats().profiles_refused == 0 && r.adapter->stats().config_loads == 1);
+      cancel_wrapper(*r.adapter); r.idle(); r.exactly_once(); }
+    // I4: a relay profile whose host is a LAN-policy IPv4 literal starts a session. PRO is the
+    // profile's host and pro_port; peers come from PRO by MAC, so two members may share a PRO
+    // address (one NAT, no relay_only) and both are listed.
+    { Rig r({}, [](NativeConfig& c) { c.profile.transport = ServerTransport::relay; c.profile.port_offset = 10000;
+                                      c.profile.host = "192.168.1.10"; c.profile.pro_port = 27312; c.lan.peer_count = 1; });
+      PeerConfig twin = remote(3); twin.ipv4 = remote(2).ipv4;
+      r.join_matched({remote(2), twin});
+      CHECK(r.pro.opened() == 1 && r.owner->stats().profiles_refused == 0 && r.owner->stats().relay_sessions == 1);
+      CHECK(players(*r.adapter).count == 3);
+      cancel_wrapper(*r.adapter); r.idle(); r.exactly_once(); }
+    // The same shared address on the LAN profile is not admitted twice.
+    { Rig r; PeerConfig twin = remote(3); twin.ipv4 = remote(2).ipv4;
+      r.pro.members = {remote(2), twin}; enter(*r.adapter); r.steps(40);
+      CHECK(r.owner->stats().relay_sessions == 0 && players(*r.adapter).count <= 2); }
+}
+
 void suite() {
     configuration();
     automatic_network_configuration();
+    server_profile_gating();
     success_with_remote_peer();
     success_without_remote_peer_and_membership();
     server_loss_keeps_local_identity();

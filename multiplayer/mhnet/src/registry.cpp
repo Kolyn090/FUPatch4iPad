@@ -9,11 +9,12 @@
 
 namespace mhnet {
 namespace {
-Status validate_peer(const PeerConfig& peer, NativePeerAlias& alias) noexcept {
+Status validate_peer(const PeerConfig& peer, NativePeerAlias& alias, bool check_ipv4 = true) noexcept {
     const auto status = encode_unicast(peer.mac, alias);
     if (status != Status::ok) return status;
-    // Syntactic IPv4 unicast range only; no subnet, routing or reachability claim.
-    if (peer.ipv4[0] == 0 || peer.ipv4[0] >= 224) return Status::invalid_endpoint;
+    // Syntactic IPv4 unicast range only; no subnet, routing or reachability claim. A MAC-identity
+    // (relay) peer's address is an opaque PRO token and is not an address at all.
+    if (check_ipv4 && (peer.ipv4[0] == 0 || peer.ipv4[0] >= 224)) return Status::invalid_endpoint;
     if (peer.nickname.empty() || peer.nickname.size() > kMaxNicknameBytes) {
         return Status::invalid_nickname;
     }
@@ -42,18 +43,18 @@ Status copy_entry(const PeerEntry& entry, MembershipGeneration generation,
 }
 } // namespace
 
-PeerRegistry::PeerRegistry(PeerEntry local) : local_(std::move(local)) {
+PeerRegistry::PeerRegistry(PeerEntry local, PeerIdentity identity) : local_(std::move(local)), identity_(identity) {
     active_.reserve(kMaxPeers - 1);
     retiring_.reserve(kMaxRetiringPeers);
 }
 
-Status PeerRegistry::create(const PeerConfig& local, std::unique_ptr<PeerRegistry>& out) {
+Status PeerRegistry::create(const PeerConfig& local, std::unique_ptr<PeerRegistry>& out, PeerIdentity identity) {
     NativePeerAlias alias{};
     const auto status = validate_peer(local, alias);
     if (status != Status::ok) return status;
     try {
         auto result = std::unique_ptr<PeerRegistry>(
-            new PeerRegistry(PeerEntry{local, alias, 0, PeerMembership::reserved, true}));
+            new PeerRegistry(PeerEntry{local, alias, 0, PeerMembership::reserved, true}, identity));
         out = std::move(result);
         return Status::ok;
     } catch (const std::bad_alloc&) {
@@ -104,7 +105,8 @@ Status PeerRegistry::connect(MembershipGeneration expected, const PeerConfig& pe
     auto status = check_membership(expected);
     if (status != Status::ok) return status;
     NativePeerAlias alias{};
-    status = validate_peer(peer, alias);
+    const bool by_ipv4 = identity_ == PeerIdentity::ipv4;
+    status = validate_peer(peer, alias, by_ipv4);
     if (status != Status::ok) return status;
     if (peer.mac == local_.peer.mac) return Status::local_identity;
 
@@ -116,9 +118,9 @@ Status PeerRegistry::connect(MembershipGeneration expected, const PeerConfig& pe
     for (const auto& entry : retiring_) {
         if (entry.peer.mac == peer.mac) return Status::retiring_identity;
     }
-    const auto collision = [&peer](const PeerEntry& entry) {
+    const auto collision = [&peer, by_ipv4](const PeerEntry& entry) {
         if (same_last_five(entry.peer.mac, peer.mac)) return Status::mac_collision;
-        if (entry.peer.ipv4 == peer.ipv4) return Status::endpoint_conflict;
+        if (by_ipv4 && entry.peer.ipv4 == peer.ipv4) return Status::endpoint_conflict;
         return Status::ok;
     };
     status = collision(local_);

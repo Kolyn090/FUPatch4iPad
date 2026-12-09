@@ -9,7 +9,10 @@
 
 namespace mhnet {
 struct PdpSocketCall { std::int64_t value{-1}; int error{}; };
-struct PdpSocketRead { PdpSocketCall call{}; TransportEndpoint source{}; bool source_valid{}, truncated{}; };
+// I4: a relay datagram names its source by MAC (`source_mac`, with `source.port` already the
+// sender's PSP port); a UDP datagram names it by address only.
+struct PdpSocketRead { PdpSocketCall call{}; TransportEndpoint source{}; bool source_valid{}, truncated{};
+                       std::optional<MacAddress> source_mac{}; };
 
 // Syscall seam for deterministic tests. No connect, no broadcast option, no reuse option.
 class PdpSocketSyscalls {
@@ -34,9 +37,28 @@ struct PdpSocketStats {
     int last_error{};
 };
 
+// I4: what PdpBridge needs from a datagram backend, so the bridge (send policy, native permits,
+// gameplay one-shot sends, receive barrier, closure accounting) is shared by the direct UDP
+// backend (PdpSocketIo) and the relay backend (RelayIo). Sends name the destination by MAC and
+// by its PRO-resolved endpoint; each backend addresses the one it routes by.
+class PdpDatagramIo {
+public:
+    virtual ~PdpDatagramIo() = default;
+    virtual Status send(SimResource resource, const MacAddress& destination, TransportEndpoint remote,
+                        const TransportBytes& bytes, TransportWriteResult& out) noexcept = 0;
+    virtual Status send_permitted(native::SendPermit&, TransportWriteResult&) noexcept = 0;
+    virtual Status send_gameplay(SimResource resource, const MacAddress& destination, TransportEndpoint remote,
+                                 const TransportBytes& bytes, TransportWriteResult& out) noexcept = 0;
+    virtual SimResource resource(std::uint16_t port) const noexcept = 0;
+    virtual Status receive(std::uint16_t local_port, TransportBytes& buffer, PdpSocketRead& out) noexcept = 0;
+    virtual bool bound(std::uint16_t local_port) const noexcept = 0;
+    virtual PdpSocketStats stats() const noexcept = 0;
+    native::SendFidelity* send_fidelity{}; // Borrowed owner-only diagnostic, never authorizes a send.
+};
+
 // Datagram resources only (PTP/stream, listen, connect and accept are unsupported here).
 // bind() requires the exact requested IPv4 address and port to be confirmed by getsockname.
-class PdpSocketIo final : public SimulatedTransportIo {
+class PdpSocketIo final : public SimulatedTransportIo, public PdpDatagramIo {
 public:
     explicit PdpSocketIo(PdpSocketSyscalls& calls = posix_pdp_socket_syscalls(), PdpSendPolicy policy = PdpSendPolicy::legacy) noexcept
         : calls_(calls), send_policy_(policy) {}
@@ -52,15 +74,18 @@ public:
     void close(SimResource resource) noexcept override;
     // Bridge access; never exposes descriptors outside the bridge/io pair.
     Status send(SimResource resource, TransportEndpoint remote, const TransportBytes& bytes, TransportWriteResult& out) noexcept;
-    native::SendFidelity* send_fidelity{}; // Borrowed owner-only diagnostic, never authorizes a send.
-    Status send_permitted(native::SendPermit&, TransportWriteResult&) noexcept;
+    Status send(SimResource resource, const MacAddress&, TransportEndpoint remote, const TransportBytes& bytes,
+                TransportWriteResult& out) noexcept override { return send(resource, remote, bytes, out); }
+    Status send_permitted(native::SendPermit&, TransportWriteResult&) noexcept override;
     // Stage 4D.2C QuestNet gameplay datagrams: one-shot send on the bound 20001 endpoint only,
     // to remote port 20001 (offset 0). Authorization is the owner's (joined, receive-ready session).
     Status send_gameplay(SimResource resource, TransportEndpoint remote, const TransportBytes& bytes, TransportWriteResult& out) noexcept;
-    SimResource resource(std::uint16_t port) const noexcept;
-    Status receive(std::uint16_t local_port, TransportBytes& buffer, PdpSocketRead& out) noexcept;
-    bool bound(std::uint16_t local_port) const noexcept;
-    PdpSocketStats stats() const noexcept;
+    Status send_gameplay(SimResource resource, const MacAddress&, TransportEndpoint remote, const TransportBytes& bytes,
+                         TransportWriteResult& out) noexcept override { return send_gameplay(resource, remote, bytes, out); }
+    SimResource resource(std::uint16_t port) const noexcept override;
+    Status receive(std::uint16_t local_port, TransportBytes& buffer, PdpSocketRead& out) noexcept override;
+    bool bound(std::uint16_t local_port) const noexcept override;
+    PdpSocketStats stats() const noexcept override;
 private:
     struct Socket { SimResource id{}; int fd{-1}; TransportEndpoint local{}; bool bound{}; };
     Socket* find(SimResource id) noexcept;
@@ -105,6 +130,7 @@ struct NativeLobbyDatagram {
 };
 struct PdpBridgeStats {
     std::uint64_t received{}, rejected_source{}, rejected_endpoint{}, rejected_truncated{}, rejected_other{};
+    std::uint64_t received_by_mac{};   // I4: datagrams whose source the relay named by MAC.
     std::uint64_t transport_accepted{}, lobby_translated{};
     std::uint64_t gameplay_dropped{}, lobby_rejected{}, sends_completed{}, sends_failed{}, sends_finalized{};
     std::uint64_t native_parents{}, native_destinations{}, permits_committed{}, native_refused{}, native_expired{}, native_flushed{}, native_stale{};
@@ -129,7 +155,7 @@ struct PdpReceiveBarrier {
 // PdpBridge::pump() -> receive_lobby()/drain_sends().
 class PdpBridge {
 public:
-    PdpBridge(Session& session, PdpSocketIo& io, PdpBridgeOptions options = {}) noexcept;
+    PdpBridge(Session& session, PdpDatagramIo& io, PdpBridgeOptions options = {}) noexcept;
     ~PdpBridge();
     PdpBridge(const PdpBridge&) = delete;
     PdpBridge& operator=(const PdpBridge&) = delete;
@@ -179,7 +205,7 @@ private:
     Status read_endpoint(TransportHandle handle, std::uint16_t port, bool defer_failure = false) noexcept;
     void finalize(std::size_t slot, Status status, std::int32_t error = 0, Status bookkeeping = Status::ok) noexcept;
     std::size_t pending_count() const noexcept;
-    Session& session_; PdpSocketIo& io_; const PdpBridgeOptions options_;
+    Session& session_; PdpDatagramIo& io_; const PdpBridgeOptions options_;
     TransportHandle lobby_{}, gameplay_{}; PdpBridgeState state_{PdpBridgeState::closed};
     TransportTime timeout_ms_{}; std::uint64_t uncertain_baseline_{};
     std::array<std::optional<Pending>, 32> pending_{};

@@ -1,4 +1,5 @@
 #include "mhnet/native_owner.hpp"
+#include "mhnet/server_profile.hpp"
 #include "mhnet/native_receive_fidelity.hpp"
 #include <chrono>
 #include <new>
@@ -134,6 +135,9 @@ void BackendOwner::request_leave(std::uint64_t t) noexcept {
 
 void BackendOwner::drive(std::uint64_t t) noexcept {
     if (open_phase(socket_->view().phase)) (void)socket_->step(socket_->view().token, t);  // Failures surface as phase.
+    // I4: relay connection progress (connects, flushing, reading, automatic acceptance, re-opening)
+    // before any bridge reads or writes this step.
+    if (relay_io_) { relay_io_->pump(t); stats_.relay = relay_io_->relay_stats(); }
     if (active_) drain_events();
     if (active_) issue_operations(t);
     // Stage 4C.3C: pump the receive-only bridge every step while it is open, including through
@@ -598,13 +602,35 @@ void BackendOwner::start_pending(std::uint64_t) noexcept {
     if (blocked()) { ++stats_.joins_refused_blocked; deliver(ResultKind::failed, p.generation); return; }
     // Early check: avoids preparing a socket for a join that is already cancelled or expired.
     if (!adapter_.join_wanted(p.generation)) { ++stats_.joins_not_wanted; deliver(ResultKind::failed, p.generation); return; }
-    NativeConfig c; SessionConfiguration sc;
+    NativeConfig c; SessionConfiguration sc; bool relay = false;
     try {
         c = adapter_.config();
+        // I1: this copy is the session's configuration, including its server profile; nothing
+        // re-reads the selection while the session lives. LAN and (I4) relay profiles with an
+        // IPv4-literal LAN-policy host start; the direct internet transport, host names and public
+        // addresses (I5) are refused here, before any socket.
+        if (!session_supported(c.profile)) {
+            ++stats_.profiles_refused; ++stats_.create_failures;
+            note_start_failure(p.generation, StartOperation::configuration, Status::unsupported_profile, 0);
+            deliver(ResultKind::failed, p.generation); return;
+        }
         if (lobby_mode_ == LobbyUdpMode::bidirectional && c.lobby_udp != LobbyUdpMode::bidirectional) {
             ++stats_.create_failures; deliver(ResultKind::failed, p.generation); return;
         }
         if (!same_room(p.room, c.hall.room)) { ++stats_.protocol_errors; deliver(ResultKind::failed, p.generation); return; }
+        relay = c.profile.transport == ServerTransport::relay;
+        if (relay) {
+            // I4: the PRO and relay servers are the profile's host (an IPv4 literal under the LAN
+            // address policy until I5). Peers come from PRO membership; an IPv4 allowlist has no
+            // meaning when PRO addresses are opaque tokens.
+            Ipv4Address host{};
+            if (parse_ipv4(c.profile.host, host) != Status::ok) {
+                ++stats_.profiles_refused; ++stats_.create_failures;
+                note_start_failure(p.generation, StartOperation::configuration, Status::unsupported_profile, 0);
+                deliver(ResultKind::failed, p.generation); return;
+            }
+            c.lan.server = {host, c.profile.pro_port}; c.lan.peer_count = 0;
+        }
         if (c.lan.local == Ipv4Address{}) {
             // Automatic local address, resolved for every session: follows network changes.
             Ipv4Address chosen{};
@@ -617,6 +643,7 @@ void BackendOwner::start_pending(std::uint64_t) noexcept {
         }
         sc.local = PeerConfig{c.mac, c.lan.local, c.nickname}; sc.server = c.lan.server;
         sc.room = c.hall.room; sc.lan = c.lan; sc.control = options_.control;
+        if (relay) { sc.relay = true; sc.pdp.profile = sc.ptp.profile = transport_profile(c.profile); }
         // Stage 4C.3B: the hall codec gate is needed to translate real hall traffic in the dry
         // run. Stage 4C.3C: receive-only shares it (both directions translate through it).
         sc.experimental_hall = (c.lobby_udp == LobbyUdpMode::dry_run || receives(c.lobby_udp)) &&
@@ -647,7 +674,27 @@ void BackendOwner::start_pending(std::uint64_t) noexcept {
     // Stage 4C.3C: in receive-only mode the owner owns the PDP data plane and passes it to the
     // ControlSocket as the explicit data io (replacing the fail-closed ClosedDataIo). The io
     // and bridge live for this generation only and are retired with the session.
-    if (receives(lobby_mode_)) {
+    relay_session_ = relay;
+    if (relay) ++stats_.relay_sessions;
+    if (receives(lobby_mode_) && relay) {
+        // I4: one relay backend carries both PDP endpoints and every PTP stream; it takes the place
+        // of PdpSocketIo/PtpSocketIo under the same bridges and send policy.
+        RelayIoOptions ro;
+        ro.server = {c.lan.server.ipv4, c.profile.relay_port}; ro.local = c.lan.local; ro.mac = c.mac;
+        ro.offset = c.profile.port_offset;
+        ro.pdp_policy = lobby_mode_ == LobbyUdpMode::bidirectional ? PdpSendPolicy::native_permit : PdpSendPolicy::blocked;
+        try { relay_io_.reset(new RelayIo(ro, tcp_calls_ ? *tcp_calls_ : posix_ptp_socket_syscalls())); }
+        catch (const std::bad_alloc&) {
+            retire_data_plane();
+            ++stats_.create_failures; note_start_failure(p.generation, StartOperation::configuration, Status::resource_exhausted, 0);
+            deliver(ResultKind::failed, p.generation); return;
+        }
+        if (relay_io_->configuration_status() != Status::ok) {
+            retire_data_plane();
+            ++stats_.create_failures; note_start_failure(p.generation, StartOperation::configuration, Status::invalid_argument, 0);
+            deliver(ResultKind::failed, p.generation); return;
+        }
+    } else if (receives(lobby_mode_)) {
         try {
             lobby_io_.reset(new PdpSocketIo(udp_calls_ ? *udp_calls_ : posix_pdp_socket_syscalls(),
                 lobby_mode_ == LobbyUdpMode::bidirectional ? PdpSendPolicy::native_permit : PdpSendPolicy::blocked));
@@ -661,7 +708,8 @@ void BackendOwner::start_pending(std::uint64_t) noexcept {
             deliver(ResultKind::failed, p.generation); return;
         }
     }
-    SimulatedTransportIo* data_io = data_io_ ? static_cast<SimulatedTransportIo*>(data_io_.get()) : lobby_io_.get();
+    SimulatedTransportIo* data_io = relay_io_ ? static_cast<SimulatedTransportIo*>(relay_io_.get())
+                                  : data_io_ ? static_cast<SimulatedTransportIo*>(data_io_.get()) : lobby_io_.get();
     const Status made = data_io ? ControlSocket::create(sc, so, created, calls_, *data_io) : ControlSocket::create(sc, so, created, calls_);
     if (made != Status::ok) {
         retire_data_plane();
@@ -679,15 +727,16 @@ void BackendOwner::start_pending(std::uint64_t) noexcept {
     socket_ = std::move(created);
     // Receive-only blocks submission and socket sends. Bidirectional uses only native permits.
     // Both open after PRO join, before publishing native joined success.
-    if (receives(lobby_mode_) && lobby_io_) {
+    if (receives(lobby_mode_) && datagram_io()) {
         try {
             PdpBridgeOptions bo;
             bo.experimental_hall = sc.experimental_hall;   // Must equal the Session configuration.
             bo.transmit = lobby_mode_ == LobbyUdpMode::bidirectional;
             bo.native_permits = bo.transmit;
             bo.gameplay = sc.questnet_gameplay;
-            lobby_bridge_.reset(new PdpBridge(*socket_->data_plane_session(), *lobby_io_, bo));
+            lobby_bridge_.reset(new PdpBridge(*socket_->data_plane_session(), *datagram_io(), bo));
             if (ptp_io_) ptp_bridge_.reset(new PtpBridge(*socket_->data_plane_session(), *ptp_io_));
+            else if (relay_io_ && sc.questnet_gameplay) ptp_bridge_.reset(new PtpBridge(*socket_->data_plane_session(), *relay_io_));
             if (send_fidelity_) lobby_bridge_->observe_sends(send_fidelity_);
         } catch (const std::bad_alloc&) {
             ++stats_.create_failures; note_start_failure(p.generation, StartOperation::configuration, Status::resource_exhausted, 0);
@@ -718,7 +767,8 @@ void BackendOwner::start_pending(std::uint64_t) noexcept {
 void BackendOwner::retire_data_plane() noexcept {
     ptp_bridge_.reset();
     if (socket_) return;
-    data_io_.reset(); ptp_io_.reset(); lobby_io_.reset();
+    if (relay_io_) stats_.relay = relay_io_->relay_stats();
+    data_io_.reset(); ptp_io_.reset(); lobby_io_.reset(); relay_io_.reset();
 }
 void BackendOwner::close_streams() noexcept {
     // Session cleanup closes the Session's PTP handles; here only the native view is retired.
@@ -924,6 +974,7 @@ void BackendOwner::deliver(ResultKind kind, std::uint64_t generation, const Peer
             if (r.remote_count == r.remotes.size()) { protocol_error(); return; }
             r.remote_ipv4[r.remote_count] = e.peer.ipv4; r.remotes[r.remote_count++] = e.peer.mac;
         }
+        r.route_by_mac = relay_session_;
     }
     switch (kind) {
     case ResultKind::joined: ++stats_.joined_sent; break;
@@ -950,12 +1001,12 @@ void BackendOwner::shutdown() noexcept {
 }
 
 ReceiveTransportAccounting BackendOwner::receive_accounting() const noexcept {
-    if (!lobby_io_ || !lobby_bridge_ || !socket_ || !socket_->data_plane_session()) return retired_receive_accounting_;
+    if (!datagram_io() || !lobby_bridge_ || !socket_ || !socket_->data_plane_session()) return retired_receive_accounting_;
     return {active_ ? active_->generation : retired_receive_accounting_.native_generation,
             stats_.barrier_socket_discarded - session_barrier_raw_base_,
             stats_.barrier_staged_discarded - session_barrier_staged_base_,
             stats_.lobby_rx_bridge - session_lobby_base_,
-            lobby_io_->stats(), lobby_bridge_->stats(), socket_->data_plane_session()->pdp_stats()};
+            datagram_io()->stats(), lobby_bridge_->stats(), socket_->data_plane_session()->pdp_stats()};
 }
 OwnerView BackendOwner::view() const noexcept {
     OwnerView v; v.receive_accounting = receive_accounting();

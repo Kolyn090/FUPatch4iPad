@@ -145,7 +145,8 @@ Status PtpTransport::begin(Connection& c, PtpOperationKind kind, TransportOperat
     if (next_operation_ == max_id) return Status::generation_exhausted;
     c.pending = Operation{{c.key, ++next_operation_}, kind, now_};
     out = c.pending->token;
-    const auto status = kind == PtpOperationKind::connect ? io_.request_connect(c.resource, c.remote) : io_.request_accept(c.resource);
+    const auto status = kind == PtpOperationKind::connect ? io_.request_connect_peer(c.resource, c.remote, c.peer.value_or(MacAddress{}))
+                                                          : io_.request_accept(c.resource);
     if (status != Status::ok) {
         complete(c, status);
         if (kind == PtpOperationKind::connect) invalidate(c, status, 0, false, PtpTermination::connect_failed);
@@ -181,13 +182,28 @@ Status PtpTransport::complete_connect(TransportOperation op, Status result, std:
     return Status::ok;
 }
 Status PtpTransport::complete_accept(TransportOperation op, Status result, TransportEndpoint remote, PtpAccepted& out, std::int32_t error) noexcept {
+    if (options_.profile.relay) return Status::unsupported_profile;
+    return finish_accept(op, result, std::nullopt, remote, out, error);
+}
+Status PtpTransport::complete_accept_from(TransportOperation op, Status result, const MacAddress& peer, std::uint16_t remote_port,
+                                          PtpAccepted& out, std::int32_t error) noexcept {
+    if (!options_.profile.relay) return Status::unsupported_profile;
+    return finish_accept(op, result, peer, TransportEndpoint{{}, remote_port}, out, error);
+}
+Status PtpTransport::finish_accept(TransportOperation op, Status result, std::optional<MacAddress> by_mac, TransportEndpoint remote,
+                                   PtpAccepted& out, std::int32_t error) noexcept {
     if (!completion_status(result) || ((result == Status::ok || result == Status::would_block) && error != 0)) return Status::invalid_argument;
     Connection* c{}; auto status = ready(op.handle, c); if (status != Status::ok) return status;
     if (!c->pending || c->pending->kind != PtpOperationKind::accept || !same_operation(c->pending->token, op)) return Status::stale_operation;
     if (result == Status::would_block) return result;
     if (result != Status::ok) { complete(*c, result, error); return Status::ok; }
     PeerSnapshot s; status = transport_snapshot(registry_, op.handle.generation, s); if (status != Status::ok) return status;
-    PeerEntry peer; const auto resolved = resolve_transport_ipv4(s, remote.ipv4, peer);
+    PeerEntry peer; Status resolved = Status::not_found;
+    if (!by_mac) resolved = resolve_transport_ipv4(s, remote.ipv4, peer);
+    else if (const auto* found = member(s, *by_mac)) {
+        try { peer = *found; resolved = Status::ok; } catch (const std::bad_alloc&) { resolved = Status::resource_exhausted; }
+        remote.ipv4 = peer.peer.ipv4;   // The member's PRO token, as connectors record it (synchronize compares it).
+    }
     if (resolved == Status::resource_exhausted) return resolved; // Retry notification; no resource transferred yet.
     const auto slot = free_slot();
     if (slot == connections_.size()) { complete(*c, Status::capacity_reached); return Status::ok; }

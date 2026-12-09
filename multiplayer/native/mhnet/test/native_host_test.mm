@@ -1252,6 +1252,42 @@ static void test_send_fidelity(GameCenterSupport* g) {
     }
 }
 
+// I1 server profiles: servers.json next to mhnet.json selects the session's profile. No store keeps
+// the legacy LAN profile (every other test); a custom LAN profile runs the unchanged LAN path; a
+// relay profile is accepted as configuration but refused at session start without any PRO
+// connection; a broken store refuses the configuration (pass-through), never guesses.
+static void test_server_profiles(GameCenterSupport* g) {
+    const auto profile_dir = [](const char* name, const char* store) {
+        const std::string dir = g_dir + "/" + name; mkdir(dir.c_str(), 0700);
+        if (store) { FILE* f = std::fopen((dir + "/servers.json").c_str(), "wb"); std::fputs(store, f); std::fclose(f); }
+        return std::string(name) + "/mhnet.json";
+    };
+    { FakePro pro; pro.members = {remote()};
+      reset(pro, write_config(profile_dir("profile-lan", "{\"schema\":1,\"selected\":\"custom:box\",\"custom\":[{\"id\":\"box\",\"host\":\"192.168.1.10\",\"transport\":\"lan\"}]}").c_str(), kValidConfig));
+      [g authenticatePlayer];
+      auto* a = mhnet_native_test_adapter();
+      CHECK(a->mode() == BackendMode::mhnet && a->config().profile.id == "custom:box" && a->config().profile.transport == ServerTransport::lan);
+      CHECK((a->config().lan.local == Ipv4Address{}) && a->config().lan.peer_count == 0);   // Automatic local, PRO peers.
+      enter(g); CHECK(poll_first(g, kFlagSuccess) == kFlagSuccess && pro.opened() == 1);
+      cancel_wrapper(g, false);
+      CHECK(wait_for([&] { return mhnet_native_test_owner()->view().phase == OwnerPhase::idle; })); }
+    { FakePro pro; pro.members = {remote()};
+      reset(pro, write_config(profile_dir("profile-relay", "{\"schema\":1,\"selected\":\"custom:home\",\"custom\":[{\"id\":\"home\",\"host\":\"relay.example.org\"}]}").c_str(), kValidConfig));
+      [g authenticatePlayer];
+      auto* a = mhnet_native_test_adapter();
+      CHECK(a->mode() == BackendMode::mhnet && a->config().profile.transport == ServerTransport::relay && a->config().profile.port_offset == 10000);
+      enter(g); CHECK(poll_first(g, kFlagFailure) == kFlagFailure);
+      CHECK(pro.opened() == 0 && mhnet_native_test_owner()->stats().profiles_refused == 1); }
+    { FakePro pro;
+      reset(pro, write_config(profile_dir("profile-broken", "{\"schema\":1,\"selected\":\"custom:none\"}").c_str(), kValidConfig));
+      check_forwarding(g);
+      CHECK(mhnet_native_test_adapter()->mode() == BackendMode::pass_through && mhnet_native_test_adapter()->config_status() == ConfigStatus::unknown_profile && pro.opened() == 0); }
+    { FakePro pro;                                                   // Schema 2 without a server needs a profile.
+      reset(pro, write_config(profile_dir("profile-none", nullptr).c_str(), "{ \"schema\": 2, \"lobby_udp\": \"disabled\" }"));
+      check_forwarding(g);
+      CHECK(mhnet_native_test_adapter()->mode() == BackendMode::pass_through && mhnet_native_test_adapter()->config_status() == ConfigStatus::no_profile); }
+}
+
 // Automatic network configuration: a configuration with only schema and server. The installation
 // MAC is generated once next to the configuration and reused; the local address comes from the
 // interfaces and PRO membership admits the (unlisted) remote peer.
@@ -2240,6 +2276,7 @@ int main(int argc, char** argv) {
         test_undecided_and_pass_through(g);
         test_reachability_gate(g);
         test_automatic_configuration(g);
+        test_server_profiles(g);
         test_mhnet_dispatch(g, mhnet_probe::log_path());
         test_uncertain_close(g);
         test_concurrent_selection(g);

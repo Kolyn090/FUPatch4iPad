@@ -26,6 +26,8 @@ Session::~Session() { pdp_.reset(); ptp_.reset(); clear_framing(); }
 Status Session::create(const SessionConfiguration& c, SimulatedTransportIo& io, std::unique_ptr<Session>& out) noexcept {
     if (c.events < 8 || c.events > 256 || c.diagnostics == 0 || c.diagnostics > 128 || !ipv4(c.server.ipv4) || c.server.port == 0) return Status::invalid_argument;
     if (c.questnet_gameplay && (!c.experimental_hall || !c.ptp.ephemeral_connector_ports)) return Status::invalid_argument;
+    if (c.relay != c.pdp.profile.relay || c.relay != c.ptp.profile.relay ||
+        c.pdp.profile.local_offset != c.ptp.profile.local_offset) return Status::unsupported_profile;
     if (c.lan) {
         const auto lan = validate_lan_policy(*c.lan); if (lan != Status::ok) return lan;
         if (c.lan->server.ipv4 != c.server.ipv4 || c.lan->server.port != c.server.port || c.local.ipv4 != c.lan->local) return Status::invalid_endpoint;
@@ -34,7 +36,8 @@ Status Session::create(const SessionConfiguration& c, SimulatedTransportIo& io, 
     if (status != Status::ok) return status;
     GroupName group{}; status = format_room(c.room, group); if (status != Status::ok) return status;
     try {
-        std::unique_ptr<PeerRegistry> registry; status = PeerRegistry::create(c.local, registry); if (status != Status::ok) return status;
+        std::unique_ptr<PeerRegistry> registry;
+        status = PeerRegistry::create(c.local, registry, c.relay ? PeerIdentity::mac : PeerIdentity::ipv4); if (status != Status::ok) return status;
         auto session = std::unique_ptr<Session>(new Session(c, io, std::move(registry)));
         status = session->control_.configuration_status(); if (status != Status::ok) return status;
         status = session->pdp_.configuration_status(); if (status != Status::ok) return status;
@@ -94,7 +97,8 @@ void Session::untrack(SessionLayer layer, TransportOperation operation) noexcept
 SessionHealth Session::health() const noexcept {
     return {joined_, control_blocked_, clock_pending_, fatal_counter_, registry_->generation(), connection_, now_, failure_, failure_layer_,
             event_count_, control_batch_.size() - control_cursor_, pdp_batch_.size() - pdp_cursor_ + pdp_.stats().completions,
-            ptp_batch_.size() - ptp_cursor_ + ptp_.stats().completions, diagnostic_drops_, diagnostic_exhausted_, rejected_peers_, released_retiring_};
+            ptp_batch_.size() - ptp_cursor_ + ptp_.stats().completions, diagnostic_drops_, diagnostic_exhausted_, rejected_peers_, released_retiring_,
+            shared_token_departures_};
 }
 Status Session::refresh_transports() noexcept {
     auto status = pdp_.synchronize(); if (status != Status::ok && status != Status::missing_membership) return status;
@@ -120,7 +124,9 @@ Status Session::process_control(ProControlEvent& event) noexcept {
             if (const auto* p = std::get_if<ProPeerConnect>(&m->record)) {
                 bool known_mac = false;
                 for (const auto* list : {&before.peers, &before.retiring}) for (const auto& old : *list) if (old.peer.mac == p->peer.mac) known_mac = true;
-                if (config_.lan && !lan_peer_allowed(*config_.lan, p->peer.ipv4) && !known_mac) {
+                // I4 relay: admission is PRO membership plus MAC (the address is an opaque token).
+                const bool by_ipv4 = !config_.relay;
+                if (by_ipv4 && config_.lan && !lan_peer_allowed(*config_.lan, p->peer.ipv4) && !known_mac) {
                     // LAN mode: never admit an unlisted, loopback or non-LAN peer. The session
                     // continues; such an address is never in the roster, so a later disconnect for
                     // it resolves to not_found and cannot remove a valid member. A MAC that is
@@ -132,7 +138,7 @@ Status Session::process_control(ProControlEvent& event) noexcept {
                 }
                 bool existed = false, active_clash = false;
                 for (const auto& old : before.peers)
-                    if (!old.local && (old.peer.mac == p->peer.mac || old.peer.ipv4 == p->peer.ipv4 || same_last_five(old.peer.mac, p->peer.mac))) {
+                    if (!old.local && (old.peer.mac == p->peer.mac || (by_ipv4 && old.peer.ipv4 == p->peer.ipv4) || same_last_five(old.peer.mac, p->peer.mac))) {
                         active_clash = true; if (old.peer.mac == p->peer.mac) existed = true;
                     }
                 if (!active_clash) {
@@ -142,7 +148,7 @@ Status Session::process_control(ProControlEvent& event) noexcept {
                     // queued traffic and transports stay rejected; release advances it again.
                     // Clashes with an ACTIVE identity are not released and fail closed as before.
                     for (const auto& old : before.retiring)
-                        if (old.peer.mac == p->peer.mac || old.peer.ipv4 == p->peer.ipv4 || same_last_five(old.peer.mac, p->peer.mac)) {
+                        if (old.peer.mac == p->peer.mac || (by_ipv4 && old.peer.ipv4 == p->peer.ipv4) || same_last_five(old.peer.mac, p->peer.mac)) {
                             status = registry_->release_retiring(membership_, old.peer.mac);
                             if (status != Status::ok) { cleanup(status, SessionLayer::membership, true); return Status::ok; }
                             if (released_retiring_ != max_counter) ++released_retiring_;
@@ -154,7 +160,20 @@ Status Session::process_control(ProControlEvent& event) noexcept {
                 changed_peer_ = p->peer.mac; change_ = SessionPeerChange::connected; publish_member_ = joined_ && !existed;
             } else {
                 const auto& disconnected = std::get<ProPeerDisconnect>(m->record); PeerEntry found;
-                status = resolve_transport_ipv4(before, disconnected.ipv4, found);
+                if (!config_.relay) status = resolve_transport_ipv4(before, disconnected.ipv4, found);
+                else {
+                    // I4 relay: the token names a remote member. Members behind one NAT on a server
+                    // without relay_only share it; PRO's DISCONNECT then does not say which one left.
+                    // MHNet resolves it as PPSSPP does (proAdhoc.cpp deleteFriendByIP removes the
+                    // first match of its friend list, which addFriend prepends): the most recently
+                    // admitted member with that token. Never the local entry (its token is not PRO's).
+                    status = Status::not_found; std::size_t matches = 0;
+                    for (const auto& p : before.peers) if (!p.local && p.peer.ipv4 == disconnected.ipv4) {
+                        ++matches; status = Status::ok;
+                        try { found = p; } catch (const std::bad_alloc&) { return Status::resource_exhausted; }
+                    }
+                    if (matches > 1 && shared_token_departures_ != max_counter) ++shared_token_departures_;
+                }
                 if (status == Status::resource_exhausted) return status;
                 if (status == Status::not_found) { trace(SessionLayer::membership, status); return Status::ok; }
                 if (status != Status::ok || found.local) { cleanup(status != Status::ok ? status : Status::local_identity, SessionLayer::membership, true); return Status::ok; }
@@ -459,6 +478,10 @@ Status Session::pdp_incoming(TransportHandle h, TransportEndpoint source, std::u
     auto s = before(true); if (s != Status::ok) return s; s = pdp_.incoming(h, source, port, input, truncated);
     trace(SessionLayer::pdp, s, 0, 0, h.incarnation, static_cast<std::uint16_t>(pdp_port(port) ? port : 0), input.size, false, {}, h.generation); return s;
 }
+Status Session::pdp_incoming_from(TransportHandle h, const MacAddress& source, std::uint16_t source_port, std::uint32_t port, TransportInput input) noexcept {
+    auto s = before(true); if (s != Status::ok) return s; s = pdp_.incoming_from(h, source, source_port, port, input);
+    trace(SessionLayer::pdp, s, 0, 0, h.incarnation, static_cast<std::uint16_t>(pdp_port(port) ? port : 0), input.size, false, {}, h.generation); return s;
+}
 PdpReceiveResult Session::pdp_receive(TransportHandle h, std::size_t capacity, PdpDatagram& out, bool empty) noexcept {
     const auto s = before(true); return s == Status::ok ? pdp_.receive(h, capacity, out, empty) : PdpReceiveResult{s, 0};
 }
@@ -480,6 +503,14 @@ Status Session::ptp_complete_accept(TransportOperation op, Status result, Transp
     auto free = std::find_if(ptp_handles_.begin(), ptp_handles_.end(), [](const auto& h) { return !h; });
     if (result == Status::ok && free == ptp_handles_.end()) return Status::capacity_reached;
     PtpAccepted staged; s = ptp_.complete_accept(op, result, peer, staged, error);
+    if (s == Status::ok && staged.handle.incarnation != 0) { *free = staged.handle; out = staged; } return s;
+}
+Status Session::ptp_complete_accept_from(TransportOperation op, Status result, const MacAddress& peer, std::uint16_t remote_port,
+                                         PtpAccepted& out, std::int32_t error) noexcept {
+    auto s = before(true); if (s != Status::ok) return s;
+    auto free = std::find_if(ptp_handles_.begin(), ptp_handles_.end(), [](const auto& h) { return !h; });
+    if (result == Status::ok && free == ptp_handles_.end()) return Status::capacity_reached;
+    PtpAccepted staged; s = ptp_.complete_accept_from(op, result, peer, remote_port, staged, error);
     if (s == Status::ok && staged.handle.incarnation != 0) { *free = staged.handle; out = staged; } return s;
 }
 Status Session::ptp_send_synthetic(TransportHandle h, TransportInput input, TransportOperation& out) noexcept {

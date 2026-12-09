@@ -674,7 +674,7 @@ bool Adapter::outbound_valid_locked(const OutboundStamp& s) const {
         for (std::size_t j = 0; j < backend_peer_count_; ++j)
             if (backend_peers_[j].mac == s.peers[i].mac && remote_ipv4_[j] == s.ipv4[i]) found = true;
         if (!found) return false;
-        for (std::size_t j = 0; j < i; ++j) if (s.peers[j].mac == s.peers[i].mac || s.ipv4[j] == s.ipv4[i]) return false;
+        for (std::size_t j = 0; j < i; ++j) if (s.peers[j].mac == s.peers[i].mac || (!route_by_mac_ && s.ipv4[j] == s.ipv4[i])) return false;
     }
     return true;
 }
@@ -772,7 +772,7 @@ bool Adapter::publish_locked(const BackendResult& r) {
         }
     }
     core_generation_ = r.core_generation; routing_revision_ = r.routing_revision;
-    lobby_resource_ = r.lobby_resource; remote_ipv4_ = r.remote_ipv4;
+    lobby_resource_ = r.lobby_resource; remote_ipv4_ = r.remote_ipv4; route_by_mac_ = r.route_by_mac;
     backend_peers_ = peers; backend_peer_count_ = r.remote_count;
     roster_ = next; session_active_ = true; return true;
 }
