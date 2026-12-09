@@ -29,6 +29,7 @@ const char* start_operation_name(StartOperation o) noexcept {
     case StartOperation::bind: return "bind";
     case StartOperation::connect: return "connect";
     case StartOperation::start_check: return "start_check";
+    case StartOperation::resolve: return "resolve";
     }
     return "unknown";
 }
@@ -36,14 +37,15 @@ const char* start_operation_name(StartOperation o) noexcept {
 // ============================================================================ BackendOwner
 BackendOwner::BackendOwner(Adapter& adapter, Clock& clock, const OwnerEnvironment& e, const OwnerOptions& o) noexcept
     : adapter_(adapter), clock_(clock), calls_(e.calls ? *e.calls : posix_control_socket_syscalls()),
-      interfaces_(e.interfaces), send_fidelity_(e.lobby_mode == LobbyUdpMode::bidirectional ? e.send_fidelity : nullptr), fidelity_(e.fidelity), lobby_outbound_(e.lobby_outbound), lobby_inbound_(e.lobby_inbound),
+      interfaces_(e.interfaces), resolver_(e.resolver ? *e.resolver : posix_host_resolver()), send_fidelity_(e.lobby_mode == LobbyUdpMode::bidirectional ? e.send_fidelity : nullptr), fidelity_(e.fidelity), lobby_outbound_(e.lobby_outbound), lobby_inbound_(e.lobby_inbound),
       lobby_tap_(e.lobby_tap), lobby_mode_(e.lobby_mode), udp_calls_(e.udp_calls), questnet_(e.questnet),
       gameplay_outbound_(e.gameplay_outbound), streams_(e.streams), tcp_calls_(e.tcp_calls), options_(o) {}
 
 Status BackendOwner::create(Adapter& adapter, Clock& clock, const OwnerEnvironment& environment,
                             const OwnerOptions& o, std::unique_ptr<BackendOwner>& out) noexcept {
     if (!o.lobby_per_step || o.lobby_per_step > 64 || !o.lobby_rx_per_step || o.lobby_rx_per_step > 64 || !o.leave_timeout_ms || o.leave_timeout_ms > 60000 || o.departure_grace_ms > 5000 || !o.commands_per_step || o.commands_per_step > 16 || !o.event_batches_per_step ||
-        o.event_batches_per_step > 8 || !o.connect_timeout_ms || !o.work_per_step || o.work_per_step > 32) return Status::invalid_argument;
+        o.event_batches_per_step > 8 || !o.connect_timeout_ms || !o.work_per_step || o.work_per_step > 32 ||
+        !o.resolve_timeout_ms || o.resolve_timeout_ms > 60000) return Status::invalid_argument;
     if (ProControl(o.control).configuration_status() != Status::ok) return Status::invalid_argument;
     if (receives(environment.lobby_mode) && !environment.lobby_inbound) return Status::invalid_argument;
     if (environment.lobby_mode == LobbyUdpMode::bidirectional && (!environment.lobby_outbound || environment.fidelity)) return Status::invalid_argument;
@@ -109,7 +111,7 @@ void BackendOwner::handle(const Command& c, std::uint64_t t) noexcept {
             // Unreachable with the adapter's ordering (a newer join always follows the leave for the
             // older one); kept bounded: at most one pending join, never a dropped obligation.
             if (!adapter_.join_wanted(pending_->generation)) {
-                const auto old = pending_->generation; pending_.reset();
+                const auto old = pending_->generation; cancel_resolution(); pending_.reset();
                 ++stats_.joins_not_wanted; deliver(ResultKind::failed, old);
             } else { ++stats_.joins_refused_busy; deliver(ResultKind::failed, c.generation); return; }
         }
@@ -118,6 +120,7 @@ void BackendOwner::handle(const Command& c, std::uint64_t t) noexcept {
     }
     ++stats_.leaves_taken;
     if (pending_ && pending_->generation == c.generation) {
+        cancel_resolution();                                                  // I5: a lookup holds no resource.
         pending_.reset(); deliver(ResultKind::closed, c.generation);        // Never started: nothing held.
         return;
     }
@@ -597,7 +600,58 @@ void BackendOwner::settle() noexcept {
     }
 }
 
-void BackendOwner::start_pending(std::uint64_t) noexcept {
+// ---------------------------------------------------------------- I5 host-name resolution
+// A relay profile whose host is a name is resolved before anything else of the session exists.
+// The lookup runs on the resolver's worker; this thread only polls. The join stays pending (no
+// descriptor, no Session), so a leave, a newer join, a deadline or shutdown withdraws it exactly as
+// before and the lookup is abandoned. Exactly one address is used: the first IPv4 result, checked
+// against the internet policy. Failure ends the join; nothing else is tried.
+void BackendOwner::cancel_resolution() noexcept {
+    if (!pending_ || !pending_->ticket) return;
+    resolver_.cancel(pending_->ticket); pending_->ticket = 0; ++stats_.resolve_cancelled;
+}
+void BackendOwner::fail_resolution(Status status, int error) noexcept {
+    const auto g = pending_->generation; cancel_resolution(); pending_.reset();
+    ++stats_.create_failures; note_start_failure(g, StartOperation::resolve, status, error);
+    deliver(ResultKind::failed, g);
+}
+bool BackendOwner::resolve_pending(std::uint64_t t) noexcept {
+    Pending& p = *pending_;
+    if (p.resolved) return true;
+    // Refusals belong to start_pending, which reports them as before (and abandons any lookup).
+    if (blocked() || !adapter_.join_wanted(p.generation)) return true;
+    std::string host;
+    try {
+        const NativeConfig c = adapter_.config();
+        if (c.profile.transport != ServerTransport::relay || !session_supported(c.profile)) return true;
+        Ipv4Address literal{};
+        if (parse_ipv4(c.profile.host, literal) == Status::ok) return true;   // No lookup for a literal.
+        host = c.profile.host;
+    } catch (const std::bad_alloc&) { return true; }
+    if (!p.ticket) {
+        p.ticket = resolver_.start(host);
+        if (!p.ticket) { ++stats_.resolve_unavailable; fail_resolution(Status::resource_exhausted, 0); return false; }
+        p.resolve_started = t; ++stats_.resolve_started; return false;
+    }
+    const ResolveResult r = resolver_.poll(p.ticket);
+    if (r.state == ResolveState::pending) {
+        if (t - p.resolve_started >= options_.resolve_timeout_ms) {
+            ++stats_.resolve_timeouts; stats_.resolve_last_ms = t - p.resolve_started; stats_.resolve_last_count = 0; stats_.resolve_last_error = 0;
+            fail_resolution(Status::timeout, 0);
+        }
+        return false;
+    }
+    p.ticket = 0;
+    stats_.resolve_last_ms = t - p.resolve_started; stats_.resolve_last_count = r.ipv4_count; stats_.resolve_last_error = r.error;
+    if (r.state != ResolveState::resolved) { ++stats_.resolve_failed; fail_resolution(r.status == Status::ok ? Status::transport_failure : r.status, r.error); return false; }
+    if (!internet_server_address(r.address)) { ++stats_.resolve_refused; fail_resolution(Status::invalid_endpoint, 0); return false; }
+    ++stats_.resolve_resolved; p.resolved = r.address;
+    return true;
+}
+
+void BackendOwner::start_pending(std::uint64_t t) noexcept {
+    if (!resolve_pending(t)) return;                  // I5: still resolving, or ended (delivered).
+    cancel_resolution();                              // A refusal below must not leave a lookup behind.
     const auto p = *pending_; pending_.reset();
     if (blocked()) { ++stats_.joins_refused_blocked; deliver(ResultKind::failed, p.generation); return; }
     // Early check: avoids preparing a socket for a join that is already cancelled or expired.
@@ -606,9 +660,9 @@ void BackendOwner::start_pending(std::uint64_t) noexcept {
     try {
         c = adapter_.config();
         // I1: this copy is the session's configuration, including its server profile; nothing
-        // re-reads the selection while the session lives. LAN and (I4) relay profiles with an
-        // IPv4-literal LAN-policy host start; the direct internet transport, host names and public
-        // addresses (I5) are refused here, before any socket.
+        // re-reads the selection while the session lives. LAN and relay profiles start (I5: relay
+        // hosts may be names or public addresses); the direct internet transport is refused here,
+        // before any socket.
         if (!session_supported(c.profile)) {
             ++stats_.profiles_refused; ++stats_.create_failures;
             note_start_failure(p.generation, StartOperation::configuration, Status::unsupported_profile, 0);
@@ -620,18 +674,30 @@ void BackendOwner::start_pending(std::uint64_t) noexcept {
         if (!same_room(p.room, c.hall.room)) { ++stats_.protocol_errors; deliver(ResultKind::failed, p.generation); return; }
         relay = c.profile.transport == ServerTransport::relay;
         if (relay) {
-            // I4: the PRO and relay servers are the profile's host (an IPv4 literal under the LAN
-            // address policy until I5). Peers come from PRO membership; an IPv4 allowlist has no
-            // meaning when PRO addresses are opaque tokens.
+            // I4/I5: the PRO and relay servers share the profile's host: an IPv4 literal, or the
+            // address resolved for this session. The internet policy governs both endpoints; the
+            // LAN block of mhnet.json (explicit local address, peer allowlist) belongs to the LAN
+            // profile and is not used. Peers come from PRO membership and are addressed by MAC.
             Ipv4Address host{};
             if (parse_ipv4(c.profile.host, host) != Status::ok) {
-                ++stats_.profiles_refused; ++stats_.create_failures;
-                note_start_failure(p.generation, StartOperation::configuration, Status::unsupported_profile, 0);
+                if (!p.resolved) {
+                    ++stats_.profiles_refused; ++stats_.create_failures;
+                    note_start_failure(p.generation, StartOperation::configuration, Status::unsupported_profile, 0);
+                    deliver(ResultKind::failed, p.generation); return;
+                }
+                host = *p.resolved;
+            }
+            const TransportEndpoint server{host, c.profile.pro_port};
+            Ipv4Address chosen{};
+            const Status r = select_internet_interface(server, interfaces_ ? *interfaces_ : posix_local_interfaces(), chosen);
+            if (r != Status::ok) {
+                ++stats_.create_failures; note_start_failure(p.generation, StartOperation::preflight, r, 0);
                 deliver(ResultKind::failed, p.generation); return;
             }
-            c.lan.server = {host, c.profile.pro_port}; c.lan.peer_count = 0;
-        }
-        if (c.lan.local == Ipv4Address{}) {
+            ++stats_.local_auto_selected;
+            sc.internet = InternetPolicy{chosen, server};
+            c.lan = LanPolicy{}; c.lan.local = chosen; c.lan.server = server;   // Endpoints only (never validated as LAN).
+        } else if (c.lan.local == Ipv4Address{}) {
             // Automatic local address, resolved for every session: follows network changes.
             Ipv4Address chosen{};
             const Status r = select_local_interface(c.lan.server, interfaces_ ? *interfaces_ : posix_local_interfaces(), chosen);
@@ -642,7 +708,8 @@ void BackendOwner::start_pending(std::uint64_t) noexcept {
             c.lan.local = chosen; ++stats_.local_auto_selected;
         }
         sc.local = PeerConfig{c.mac, c.lan.local, c.nickname}; sc.server = c.lan.server;
-        sc.room = c.hall.room; sc.lan = c.lan; sc.control = options_.control;
+        sc.room = c.hall.room; sc.control = options_.control;
+        if (!relay) sc.lan = c.lan;                     // LAN profiles: the LAN policy, unchanged.
         if (relay) { sc.relay = true; sc.pdp.profile = sc.ptp.profile = transport_profile(c.profile); }
         // Stage 4C.3B: the hall codec gate is needed to translate real hall traffic in the dry
         // run. Stage 4C.3C: receive-only shares it (both directions translate through it).
@@ -991,7 +1058,7 @@ void BackendOwner::deliver(ResultKind kind, std::uint64_t generation, const Peer
 
 void BackendOwner::shutdown() noexcept {
     if (shut_down_) return;
-    if (pending_) { const auto g = pending_->generation; pending_.reset(); deliver(ResultKind::failed, g); }
+    if (pending_) { const auto g = pending_->generation; cancel_resolution(); pending_.reset(); deliver(ResultKind::failed, g); }
     if (active_) {
         if (open_phase(socket_->view().phase)) force_close();
         settle();

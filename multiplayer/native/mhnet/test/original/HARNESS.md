@@ -13,6 +13,10 @@
 > with its production relay transport: four scenarios, 319 assertions. Full run: **782 PASS**
 > (LAN 365 and I3 98 unchanged). See "I4: the iPad's real MHNet over the relay" below and
 > `INTERNET_MULTIPLAYER_INVESTIGATION.md` §18.
+>
+> **I5 host names and internet address policy (uncommitted, 2026-12-09):** the iPad's relay
+> profile may name its server or use a public address. Full run: **827 PASS** (LAN 365, I3 98 and
+> I4 319 unchanged; new relay_mhnet_dns 45). See "I5" below and §19 of the investigation.
 
 Status: **Phase1 immediate objectives PASS; resumable, test-only, uncommitted.** The original
 QuestNet routines reproduce the asymmetric removal offline. No production code was edited in
@@ -22,7 +26,7 @@ prove a production correction or replace physical acceptance.
 Run: `multiplayer/native/mhnet/test/original/run_original_harness.sh [all|lan|internet|<scenario>] [--verbose]`.
 LAN scenarios: two, native, three, four, psp_first, ipad_first, disconnect, control. Internet (I3):
 relay_protocol, relay, relay_window_master, relay_window_120, relay_p2p_nat. I4: relay_mhnet_two,
-relay_mhnet_three, relay_mhnet, relay_mhnet_window.
+relay_mhnet_three, relay_mhnet, relay_mhnet_window. I5: relay_mhnet_dns.
 It needs Unicorn 2.1.4 (Homebrew, verified with `brew list --versions unicorn`) and the local images
 in the gitignored `multiplayer/local`:
 - `ios/MH Unite` (decrypted Mach-O);
@@ -378,3 +382,32 @@ network timing (I6/I7).
 Recovery: `run_original_harness.sh relay_mhnet_two` (fastest), then the other three; `internet`
 runs all nine internet scenarios. The retained executable and hashes are in
 `local/harness/i4-verification-20261209/verification.txt`.
+
+## I5: relay profiles by host name and at public addresses (2026-12-09, uncommitted)
+
+I5 replaces the LAN address rule for relay profiles with the internet address policy and adds
+owner-side name resolution (INTERNET_MULTIPLAYER_INVESTIGATION.md §19). In the harness:
+- **Public relay address.** relay_mhnet, relay_mhnet_three and relay_mhnet_window now place the
+  iPad's relay and PRO server at the I3 public address 192.0.2.1, the same server the PSPs use.
+  relay_mhnet_two keeps 172.16.0.1, standing for a self-hosted relay on a private address. The
+  "I4" section's note about the private address applies only to relay_mhnet_two now.
+- **`RelayOptions::host` and `resolve_delay_ms`.** `start_mhnet` writes the name into
+  `servers.json` and passes a `HarnessResolver` as the runtime's resolver.
+  - The resolver answers the one configured name with the relay address once the delay has passed
+    in harness time; any other name fails as "no such name".
+  - The owner polls it inside its gated steps. The resolver records whether it was ever called on
+  the game's thread.
+- **The iPad's local address** is now chosen by the internet policy, not taken from `mhnet.json`'s
+  `local`. `Interfaces` lists one active interface, so it is the iPad's address behind its NAT,
+  as before.
+
+New scenario:
+
+| Scenario | Hunters | What it shows | Assertions |
+|---|---|---|---|
+| relay_mhnet_dns | iPad, PSP1 (different NATs) | the profile names `relay.harness.test`; the lookup answers after 500 ms while the game keeps running frames; it happens once and never on the game thread; PRO and relay reach the resolved public address; two quests with both return orders; no second lookup within the session; relay health | 45 |
+
+Results: full `all` run 827 PASS, 0 FAIL (LAN 365, I3 98 and I4 319 unchanged with identical `events.txt`; relay_mhnet_dns 45); repeated MHNet relay scenarios give byte-identical `events.txt` (`local/harness/build-7ElHSA/original_harness`).
+
+Recovery: `run_original_harness.sh relay_mhnet_dns`; records in
+`local/harness/i5-verification-20261209/verification.txt`.

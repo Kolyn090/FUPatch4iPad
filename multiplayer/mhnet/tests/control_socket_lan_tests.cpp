@@ -1,6 +1,7 @@
 // Stage 4C.2.0: ControlSocket LAN policy with a scripted OS seam and a simulated interface list.
 // No real network traffic: every syscall and interface observation is injected.
 #include "mhnet/control_socket.hpp"
+#include "mhnet/internet_policy.hpp"
 #include "fake_transport.hpp"
 #include <cerrno>
 using namespace mhnet;
@@ -247,7 +248,59 @@ void local_selection() {
     { Interfaces i; i.result = Status::transport_failure; CHECK(select_local_interface(kServer, i, out) == Status::transport_failure); }
 }
 
-void suite() { local_selection(); default_policy_unchanged(); lan_creation(); connection(); interface_recheck_and_generations();
+// I5: internet (relay) sessions. A public or private server, the exact bound local address on an
+// active interface, verified like LAN; the LAN policy keeps refusing public servers.
+SessionConfiguration internet_config(const char* server = "198.51.100.7") {
+    SessionConfiguration c; c.local = peer(1); c.server = {ip(server), 27312};
+    TransportProfile t; t.direct_ipv4 = false; t.relay = true; t.local_offset = t.remote_offset = 10000;
+    c.relay = true; c.pdp.profile = c.ptp.profile = t; c.internet = InternetPolicy{ip("192.168.1.1"), c.server}; return c;
+}
+void internet_sessions() {
+    Interfaces i; std::unique_ptr<ControlSocket> s;
+    { Calls calls; calls.peer_endpoint = {ip("198.51.100.7"), 27312};
+      CHECK(create(internet_config(), options(i), calls, s) == Status::ok && s && calls.opened == 0);
+      CHECK(s->start(0) == Status::pending && calls.last_bind.ipv4 == ip("192.168.1.1") && calls.last_connect.ipv4 == ip("198.51.100.7"));
+      establish(*s, 1); CHECK(s->view().phase == ControlSocketPhase::connected);
+      CHECK(s->shutdown() == Status::ok && calls.live == 0); s.reset(); }
+    { Calls calls; calls.peer_endpoint = {ip("198.51.100.9"), 27312};                     // Peer must equal the resolved server.
+      CHECK(create(internet_config(), options(i), calls, s) == Status::ok); CHECK(s->start(0) == Status::pending);
+      CHECK(establish(*s, 1) == Status::invalid_endpoint && calls.live == 0); s.reset(); }
+    Calls calls;
+    CHECK(create(internet_config("10.0.0.9"), options(i), calls, s) == Status::ok); s.reset();   // Private relay.
+    { auto o = options(i); o.source->ipv4 = ip("192.168.1.5"); CHECK(create(internet_config(), o, calls, s) == Status::invalid_endpoint); }
+    { ControlSocketOptions o; o.interfaces = &i; CHECK(create(internet_config(), o, calls, s) == Status::invalid_endpoint); }
+    { auto c = internet_config(); c.server.ipv4 = ip("198.51.100.8"); CHECK(create(c, options(i), calls, s) == Status::invalid_endpoint); }
+    for (const char* bad : {"127.0.0.1", "0.0.0.0", "169.254.0.9", "224.0.0.1", "255.255.255.255"}) {
+        auto c = internet_config(); c.server.ipv4 = c.internet->server.ipv4 = ip(bad);
+        CHECK(create(c, options(i), calls, s) == Status::invalid_endpoint || create(c, options(i), calls, s) == Status::invalid_argument);
+    }
+    { auto c = internet_config(); c.lan = policy(); CHECK(create(c, options(i), calls, s) != Status::ok); }   // Never both policies.
+    { Interfaces down; down.list_value.entries[1].up = false; CHECK(create(internet_config(), options(down), calls, s) == Status::invalid_state); }
+    // The interface re-check at start applies as in LAN mode.
+    { Interfaces live; CHECK(create(internet_config(), options(live), calls, s) == Status::ok);
+      live.list_value.entries[1].running = false; CHECK(s->start(0) == Status::invalid_state && calls.opened == 0); s.reset(); }
+    // LAN policy: a public server is refused, exactly as before.
+    { auto c = config(); c.lan->server.ipv4 = c.server.ipv4 = ip("198.51.100.7"); CHECK(create(c, options(i), calls, s) == Status::invalid_endpoint); }
+    CHECK(calls.live == 0 && !s);
+}
+void internet_selection() {
+    const TransportEndpoint server{ip("198.51.100.7"), 27312}; Ipv4Address out{};
+    { Interfaces i; CHECK(select_internet_interface(server, i, out) == Status::ok && out == ip("192.168.1.1")); }     // Sole interface.
+    { Interfaces i; i.add(ip("100.72.3.4"), true, true, false);                                                        // Wi-Fi + cellular, no route.
+      out = {}; CHECK(select_internet_interface(server, i, out) == Status::endpoint_conflict && out == Ipv4Address{}); }
+    { Interfaces i; i.add(ip("100.72.3.4"), true, true, false); i.routed = ip("100.72.3.4"); i.route_result = Status::ok;
+      CHECK(select_internet_interface(server, i, out) == Status::ok && out == ip("100.72.3.4")); }                  // Route wins.
+    { Interfaces i; i.list_value.entries[1].ipv4 = ip("203.0.113.44"); CHECK(select_internet_interface(server, i, out) == Status::ok && out == ip("203.0.113.44")); }
+    { Interfaces i; i.routed = ip("192.168.1.77"); i.route_result = Status::ok;                                        // Route not an interface.
+      CHECK(select_internet_interface(server, i, out) == Status::ok && out == ip("192.168.1.1")); }
+    { Interfaces i; i.list_value.entries[1].ipv4 = ip("169.254.4.4"); CHECK(select_internet_interface(server, i, out) == Status::not_found); }
+    { Interfaces i; i.list_value.entries[1].running = false; CHECK(select_internet_interface(server, i, out) == Status::not_found); }
+    { Interfaces i; i.list_value.truncated = true; CHECK(select_internet_interface(server, i, out) == Status::transport_failure); }
+    { Interfaces i; i.result = Status::transport_failure; CHECK(select_internet_interface(server, i, out) == Status::transport_failure); }
+    { Interfaces i; i.add(ip("192.168.1.1"), true, true, false); CHECK(select_internet_interface(server, i, out) == Status::ok); }   // Duplicate listing.
+}
+
+void suite() { internet_selection(); internet_sessions(); local_selection(); default_policy_unchanged(); lan_creation(); connection(); interface_recheck_and_generations();
                errno_independence_and_ownership(); interface_enumeration_limits(); }
 }
 int main() { return test::run("control_socket_lan (scripted OS seam)", suite); }

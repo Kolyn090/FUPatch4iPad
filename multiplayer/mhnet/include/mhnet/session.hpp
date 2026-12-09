@@ -7,6 +7,7 @@
 #include "mhnet/lobby_codec.hpp"
 #include "mhnet/gameplay_framer.hpp"
 #include "mhnet/lan_policy.hpp"
+#include "mhnet/internet_policy.hpp"
 #include <optional>
 
 namespace mhnet {
@@ -17,7 +18,7 @@ enum class SessionPeerChange : std::uint8_t { connected, removed };
 struct SessionConfiguration {
     PeerConfig local{};
     ProductIdentifier product{kInitialProduct};
-    TransportEndpoint server{{}, 27312}; // Explicit numeric IPv4 required; no DNS.
+    TransportEndpoint server{{}, 27312}; // Numeric IPv4; I5 host names are resolved by the owner first.
     RoomSelection room{kInitialProduct, RoomFamily::q, 0};
     ProControlOptions control{}; PdpOptions pdp{}; PtpOptions ptp{};
     std::size_t events{128}, diagnostics{64}; // Hard ceilings 256 / 128; event minimum 8.
@@ -37,6 +38,10 @@ struct SessionConfiguration {
     // address, and may be a relay_only synthetic id or a public address several members share.
     // Requires the relay transport profile on both pdp and ptp. Membership stays PRO's alone.
     bool relay{};
+    // I5: the address policy of a relay session, required with `relay` and exclusive with `lan`.
+    // The server and local identity address must match it. It has no peer allowlist: relay peers
+    // are admitted by PRO membership and addressed by MAC.
+    std::optional<InternetPolicy> internet{};
 };
 struct SessionControlResult { ProOutcome original{}; Status status{Status::ok}; SessionLayer layer{SessionLayer::control}; std::optional<PeerSnapshot> joined_roster{}; };
 struct SessionMembershipChange { MembershipGeneration generation{}; SessionPeerChange change{}; MacAddress peer{}; PeerSnapshot roster{}; };

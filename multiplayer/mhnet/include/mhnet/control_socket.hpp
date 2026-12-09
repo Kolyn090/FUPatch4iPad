@@ -45,6 +45,11 @@ Status require_local_interface(const Ipv4Address& local, LocalInterfaceSource& s
 // interface; otherwise the single active LAN interface sharing the longest prefix with the server.
 // not_found: no active LAN interface; endpoint_conflict: an ambiguous tie (never guessed).
 Status select_local_interface(const TransportEndpoint& server, LocalInterfaceSource& source, Ipv4Address& out) noexcept;
+// I5, internet (relay) profiles: the routed source toward the server when it is an active
+// interface holding an internet_local_address; otherwise the single such active interface. No
+// prefix matching (meaningless toward a public server). not_found: none; endpoint_conflict: more
+// than one and no usable route (never guessed); transport_failure: listing failed or truncated.
+Status select_internet_interface(const TransportEndpoint& server, LocalInterfaceSource& source, Ipv4Address& out) noexcept;
 
 enum class ControlSocketPhase : std::uint8_t { idle, connecting, establishing, connected, closed, closure_uncertain };
 enum class ControlSocketAction : std::uint8_t { open, configure, bind, connect, verify, read, write, receipt, input, eof, deadline, cancel, close, pump, failure };
@@ -53,8 +58,9 @@ struct ControlSocketOptions {
     TransportTime connect_timeout_ms{5000};
     // Default (SessionConfiguration::lan absent): if supplied, exactly 127.0.0.1 or 127.0.0.2.
     // LAN mode (SessionConfiguration::lan present): required and equal to lan->local. Port zero allowed.
+    // I5 internet mode (SessionConfiguration::internet present): required and equal to internet->local.
     std::optional<TransportEndpoint> source{};
-    // LAN mode only: borrowed interface source (must outlive the owner); nullptr = getifaddrs.
+    // LAN and internet modes: borrowed interface source (must outlive the owner); nullptr = getifaddrs.
     LocalInterfaceSource* interfaces{};
     std::size_t work_per_step{8}; // 1..32 bounded state-machine actions (one syscall per I/O action).
     std::size_t write_chunk{1024}; // 1..1024; a smaller value deliberately limits each send.

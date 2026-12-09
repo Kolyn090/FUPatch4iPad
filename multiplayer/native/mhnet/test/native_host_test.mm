@@ -162,13 +162,14 @@ public:
     SocketCall close_on_exec(int) noexcept override { return {0,0}; }
     SocketCall no_sigpipe(int) noexcept override { return {0,0}; }
     SocketCall bind(int, TransportEndpoint) noexcept override { return {0,0}; }
-    SocketCall connect(int, TransportEndpoint) noexcept override { seen(); std::lock_guard<std::mutex> l(m); return {-1, connect_error}; }
+    TransportEndpoint last_connect{{192,168,1,10}, 27312};
+    SocketCall connect(int, TransportEndpoint e) noexcept override { seen(); std::lock_guard<std::mutex> l(m); last_connect = e; return {-1, connect_error}; }
     SocketCall poll(int fd, bool read, bool write, SocketReady& out) noexcept override {
         std::lock_guard<std::mutex> l(m); auto* c = find(fd); if (!c) return {-1, EBADF};
         out = {read && !c->inbound.empty(), write, false, false}; return {1,0};
     }
     SocketCall socket_error(int) noexcept override { return {0,0}; }
-    SocketCall peer(int, TransportEndpoint& out) noexcept override { out = {{192,168,1,10}, 27312}; return {0,0}; }
+    SocketCall peer(int, TransportEndpoint& out) noexcept override { std::lock_guard<std::mutex> l(m); out = last_connect; return {0,0}; }
     SocketCall local(int, TransportEndpoint& out) noexcept override { out = {{192,168,1,20}, 50000}; return {0,0}; }
     SocketCall send(int fd, const std::uint8_t* d, std::size_t n) noexcept override {
         seen(); std::lock_guard<std::mutex> l(m); auto* c = find(fd); if (!c || !c->open) return {-1, EBADF};
@@ -309,9 +310,34 @@ static SteadyClockForTest g_test_clock;
 static PeerConfig remote() { return {{2,0x4d,0x48,0,0,2}, {192,168,1,30}, "Peer"}; }
 
 static Interfaces g_ifs;
+// I5: thread-safe scripted resolver (the owner polls it on its worker). Answers at once from a table;
+// unknown names fail with not_found. Records each requested name and the polling thread.
+class TableResolver final : public HostResolver {
+public:
+    mutable std::mutex m;
+    std::map<std::string, Ipv4Address> table;
+    std::vector<std::string> requested;
+    std::atomic<int> calls_on_main{0};
+    std::thread::id main_thread{std::this_thread::get_id()};
+    std::uint64_t start(std::string_view host) noexcept override {
+        if (std::this_thread::get_id() == main_thread) ++calls_on_main;
+        std::lock_guard<std::mutex> l(m); requested.emplace_back(host); return requested.size();
+    }
+    ResolveResult poll(std::uint64_t t) noexcept override {
+        std::lock_guard<std::mutex> l(m); ResolveResult r{}; r.state = ResolveState::failed;
+        if (t == 0 || t > requested.size()) { r.status = Status::invalid_argument; return r; }
+        const auto it = table.find(requested[t - 1]);
+        if (it == table.end()) { r.status = Status::not_found; r.error = 8; return r; }
+        r.state = ResolveState::resolved; r.status = Status::ok; r.address = it->second; r.ipv4_count = 1; return r;
+    }
+    void cancel(std::uint64_t) noexcept override {}
+    std::size_t lookups() const { std::lock_guard<std::mutex> l(m); return requested.size(); }
+};
+static TableResolver* g_resolver = nullptr;     // Set by tests that need host names (per reset).
+
 static void reset(FakePro& pro, const std::string& config, bool fail_owner = false, std::function<void()> before_start = nullptr) {
     MHNetNativeTestEnvironment e;
-    e.config_path = config; e.calls = &pro; e.interfaces = &g_ifs; e.fail_owner_start = fail_owner;
+    e.config_path = config; e.calls = &pro; e.interfaces = &g_ifs; e.fail_owner_start = fail_owner; e.resolver = g_resolver;
     e.before_owner_start = std::move(before_start);
     e.thread.busy_interval_ms = 1; e.thread.idle_interval_ms = 5;
     CHECK(mhnet_native_test_reset_runtime(e));
@@ -526,9 +552,9 @@ static void test_mhnet_dispatch(GameCenterSupport* g, const std::string& log_pat
     mhnet_probe::flush();
     const std::string log = read_file(log_path);
     for (const char* needle : {"backend.selected", "mhnet", "config", "backend.owner_started", "setPlayerGroup group=24000",
-                               "adapter", "owner ", "owner.joins", "owner.closes", "matchCancel", "backend.shutdown"})
+                               "adapter", "owner ", "owner.joins", "owner.closes", "matchCancel", "backend.shutdown", "resolve family=4"})
         if (log.find(needle) == std::string::npos) { std::fprintf(stderr, "log lacks %s\n", needle); ++g_failures; }
-    for (const char* secret : {"192.168.", "02:4d:48", "024d48", "Probe", "Peer"})
+    for (const char* secret : {"192.168.", "02:4d:48", "024d48", "Probe", "Peer", "relay.example", "missing.example", "198.51.100"})
         if (log.find(secret) != std::string::npos) { std::fprintf(stderr, "log leaks %s\n", secret); ++g_failures; }
 }
 
@@ -1254,8 +1280,9 @@ static void test_send_fidelity(GameCenterSupport* g) {
 
 // I1 server profiles: servers.json next to mhnet.json selects the session's profile. No store keeps
 // the legacy LAN profile (every other test); a custom LAN profile runs the unchanged LAN path; a
-// relay profile is accepted as configuration but refused at session start without any PRO
-// connection; a broken store refuses the configuration (pass-through), never guesses.
+// relay profile with a host name is resolved on the owner's side (I5) and its PRO connection goes to
+// the resolved public address; an unresolvable name fails without any connection; a direct profile
+// is refused; a broken store refuses the configuration (pass-through), never guesses.
 static void test_server_profiles(GameCenterSupport* g) {
     const auto profile_dir = [](const char* name, const char* store) {
         const std::string dir = g_dir + "/" + name; mkdir(dir.c_str(), 0700);
@@ -1271,13 +1298,35 @@ static void test_server_profiles(GameCenterSupport* g) {
       enter(g); CHECK(poll_first(g, kFlagSuccess) == kFlagSuccess && pro.opened() == 1);
       cancel_wrapper(g, false);
       CHECK(wait_for([&] { return mhnet_native_test_owner()->view().phase == OwnerPhase::idle; })); }
-    { FakePro pro; pro.members = {remote()};
+    { TableResolver dns; dns.table["relay.example.org"] = Ipv4Address{198,51,100,7}; g_resolver = &dns;
+      FakePro pro; pro.members = {remote()};
       reset(pro, write_config(profile_dir("profile-relay", "{\"schema\":1,\"selected\":\"custom:home\",\"custom\":[{\"id\":\"home\",\"host\":\"relay.example.org\"}]}").c_str(), kValidConfig));
       [g authenticatePlayer];
       auto* a = mhnet_native_test_adapter();
       CHECK(a->mode() == BackendMode::mhnet && a->config().profile.transport == ServerTransport::relay && a->config().profile.port_offset == 10000);
+      enter(g); CHECK(poll_first(g, kFlagSuccess) == kFlagSuccess);
+      { std::lock_guard<std::mutex> l(pro.m); CHECK((pro.last_connect.ipv4 == Ipv4Address{198,51,100,7}) && pro.last_connect.port == 27312); }
+      CHECK(wait_for([&] { return mhnet_native_test_owner()->stats().resolve_resolved == 1; }));
+      const auto st = mhnet_native_test_owner()->stats();
+      CHECK(pro.opened() == 1 && dns.lookups() == 1 && dns.calls_on_main == 0 && st.resolve_resolved == 1 && st.relay_sessions == 1);
+      cancel_wrapper(g, false);
+      CHECK(wait_for([&] { return mhnet_native_test_owner()->view().phase == OwnerPhase::idle; }));
+      mhnet_native_shutdown(); g_resolver = nullptr; }
+    { TableResolver dns; g_resolver = &dns;                          // Unresolvable: no connection, no fallback.
+      FakePro pro; pro.members = {remote()};
+      reset(pro, write_config(profile_dir("profile-relay-missing", "{\"schema\":1,\"selected\":\"custom:home\",\"custom\":[{\"id\":\"home\",\"host\":\"missing.example.org\"}]}").c_str(), kValidConfig));
+      [g authenticatePlayer];
       enter(g); CHECK(poll_first(g, kFlagFailure) == kFlagFailure);
-      CHECK(pro.opened() == 0 && mhnet_native_test_owner()->stats().profiles_refused == 1); }
+      // Owner statistics are published after the step that delivered the result.
+      CHECK(wait_for([&] { return mhnet_native_test_owner()->stats().resolve_failed == 1; }));
+      const auto st = mhnet_native_test_owner()->stats();
+      CHECK(pro.opened() == 0 && dns.lookups() == 1 && st.resolve_failed == 1 && st.last_start_failure.operation == StartOperation::resolve);
+      mhnet_native_shutdown(); g_resolver = nullptr; }
+    { FakePro pro; pro.members = {remote()};                         // Direct (internet P2P) stays refused.
+      reset(pro, write_config(profile_dir("profile-direct", "{\"schema\":1,\"selected\":\"custom:p2p\",\"custom\":[{\"id\":\"p2p\",\"host\":\"198.51.100.7\",\"transport\":\"direct\"}]}").c_str(), kValidConfig));
+      [g authenticatePlayer];
+      enter(g); CHECK(poll_first(g, kFlagFailure) == kFlagFailure);
+      CHECK(wait_for([&] { return mhnet_native_test_owner()->stats().profiles_refused == 1; }) && pro.opened() == 0); }
     { FakePro pro;
       reset(pro, write_config(profile_dir("profile-broken", "{\"schema\":1,\"selected\":\"custom:none\"}").c_str(), kValidConfig));
       check_forwarding(g);

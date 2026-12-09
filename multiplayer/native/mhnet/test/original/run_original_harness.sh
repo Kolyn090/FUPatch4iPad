@@ -30,10 +30,10 @@ if [[ "${1:-}" == "lan" ]]; then
   for scenario in two native three four psp_first ipad_first disconnect control; do "$out/original_harness" "$scenario" "$@"; done
 elif [[ "${1:-}" == "internet" ]]; then
   shift
-  for scenario in relay_protocol relay relay_window_master relay_window_120 relay_p2p_nat relay_mhnet_two relay_mhnet_three relay_mhnet relay_mhnet_window; do "$out/original_harness" "$scenario" "$@"; done
+  for scenario in relay_protocol relay relay_window_master relay_window_120 relay_p2p_nat relay_mhnet_two relay_mhnet_three relay_mhnet relay_mhnet_window relay_mhnet_dns; do "$out/original_harness" "$scenario" "$@"; done
 elif [[ "${1:-}" == "all" ]]; then
   shift
-  for scenario in two native three four psp_first ipad_first disconnect control relay_protocol relay relay_window_master relay_window_120 relay_p2p_nat relay_mhnet_two relay_mhnet_three relay_mhnet relay_mhnet_window; do "$out/original_harness" "$scenario" "$@"; done
+  for scenario in two native three four psp_first ipad_first disconnect control relay_protocol relay relay_window_master relay_window_120 relay_p2p_nat relay_mhnet_two relay_mhnet_three relay_mhnet relay_mhnet_window relay_mhnet_dns; do "$out/original_harness" "$scenario" "$@"; done
 else
   "$out/original_harness" "$@"
 fi

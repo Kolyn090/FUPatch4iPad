@@ -69,14 +69,15 @@ ConfigStatus save_profile_store(const char* path, const ProfileStore& store);
 
 // Applies the selection to a parsed mhnet.json configuration. `store`, `cached` and `bundled` may
 // each be null. Sets cfg.profile; a custom "lan" profile also replaces cfg.lan (automatic local
-// address, peers from PRO membership). relay/direct profiles leave cfg.lan alone: sessions refuse
-// them until those transports exist (transport_profile + validate_transport_profile).
+// address, peers from PRO membership). relay/direct profiles leave cfg.lan alone: a relay session
+// uses the internet policy instead (I5), and direct profiles are refused (session_supported).
 ConfigStatus apply_server_selection(NativeConfig& cfg, const ProfileStore* store,
                                     const OfficialServerList* cached, const OfficialServerList* bundled);
 
 // The transport requirements a profile implies, for the existing validate_transport_profile gate:
-// lan -> direct IPv4 with offset 0 (accepted today); direct -> direct with the offset on both
-// sides; relay -> relay with the offset. Only lan validates until the relay transport lands.
+// lan -> direct IPv4 with offset 0; direct -> direct with the offset on both sides (refused: not
+// implemented); relay -> relay with the offset. session_supported: lan, and relay profiles whose
+// host is a name or an internet_server_address literal (I5).
 TransportProfile transport_profile(const ServerProfile& profile) noexcept;
 bool session_supported(const ServerProfile& profile) noexcept;
 } // namespace mhnet::native

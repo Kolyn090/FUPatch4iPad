@@ -37,6 +37,8 @@ struct MHNetNativeTestEnvironment {
     // Stage 4D.2C: QuestNet gameplay transport (bidirectional only) and its TCP syscall seam.
     bool questnet{};
     mhnet::PtpSocketSyscalls* tcp_calls{};
+    // I5: host-name resolution for relay profiles (nullptr: the POSIX resolver).
+    mhnet::HostResolver* resolver{};
 };
 // Stage 4C.3B lobby dry-run state. Capture counters are written by the owner thread: read them
 // only after the owner is idle (tests step or stop it first).

@@ -53,6 +53,8 @@ public:
     std::function<void(std::size_t)> hook;           // Runs inside the listing (call number from 1).
     Interfaces() { value.entries[0] = {{127,0,0,1}, true, true, true}; value.entries[1] = {kLocal, true, true, false}; value.count = 2; }
     Status list(LocalInterfaceList& out) noexcept override { ++calls; if (hook) hook(calls); out = value; return Status::ok; }
+    Ipv4Address routed{}; bool has_route{};          // I5: the OS route toward a server (default unknown).
+    Status route(const TransportEndpoint&, Ipv4Address& out) noexcept override { if (!has_route) return Status::not_found; out = routed; return Status::ok; }
 };
 class ScriptedUdp final : public PdpSocketSyscalls {
 public:
@@ -168,13 +170,14 @@ public:
     SocketCall close_on_exec(int) noexcept override { return {0,0}; }
     SocketCall no_sigpipe(int) noexcept override { return {0,0}; }
     SocketCall bind(int, TransportEndpoint e) noexcept override { std::lock_guard<std::mutex> l(m); last_bind = e; return bind_error ? SocketCall{-1, bind_error} : SocketCall{0,0}; }
-    SocketCall connect(int, TransportEndpoint) noexcept override { std::lock_guard<std::mutex> l(m); return connect_error ? SocketCall{-1, connect_error} : SocketCall{0,0}; }
+    TransportEndpoint last_connect{kServer};
+    SocketCall connect(int, TransportEndpoint e) noexcept override { std::lock_guard<std::mutex> l(m); last_connect = e; return connect_error ? SocketCall{-1, connect_error} : SocketCall{0,0}; }
     SocketCall poll(int fd, bool read, bool write, SocketReady& out) noexcept override {
         std::lock_guard<std::mutex> l(m); auto* c = find(fd); if (!c) return {-1, EBADF};
         out = {read && (!c->inbound.empty() || c->eof), write && writable && connect_ready, false, false}; return {1,0};
     }
     SocketCall socket_error(int) noexcept override { std::lock_guard<std::mutex> l(m); return {so_error,0}; }
-    SocketCall peer(int, TransportEndpoint& out) noexcept override { out = kServer; return {0,0}; }
+    SocketCall peer(int, TransportEndpoint& out) noexcept override { std::lock_guard<std::mutex> l(m); out = last_connect; return {0,0}; }
     SocketCall local(int, TransportEndpoint& out) noexcept override { std::lock_guard<std::mutex> l(m); out = {last_bind.ipv4 == Ipv4Address{} ? kLocal : last_bind.ipv4, 50000}; return {0,0}; }
     SocketCall send(int fd, const std::uint8_t* data, std::size_t size) noexcept override {
         std::vector<Event> events;
@@ -247,13 +250,41 @@ std::size_t slots(const Adapter& a, SlotState s) {
     const auto l = a.ledger(); return static_cast<std::size_t>(std::count_if(l.begin(), l.end(), [s](const LedgerEntry& e) { return e.state == s; }));
 }
 
+// I5: scripted host resolver. Lookups complete only when the test says so; nothing blocks.
+class FakeResolver final : public HostResolver {
+public:
+    struct Lookup { std::string host; bool done{}, cancelled{}, consumed{}; ResolveResult result{}; };
+    std::vector<Lookup> lookups;                     // Index = ticket - 1.
+    bool refuse{};
+    std::uint64_t start(std::string_view host) noexcept override {
+        if (refuse) return 0;
+        lookups.push_back({std::string(host)}); return lookups.size();
+    }
+    ResolveResult poll(std::uint64_t t) noexcept override {
+        ResolveResult gone{}; gone.state = ResolveState::failed; gone.status = Status::invalid_argument;
+        if (t == 0 || t > lookups.size()) return gone;
+        auto& l = lookups[t - 1];
+        if (l.cancelled || l.consumed) return gone;
+        if (!l.done) return {};
+        l.consumed = true; return l.result;
+    }
+    void cancel(std::uint64_t t) noexcept override { if (t && t <= lookups.size()) lookups[t - 1].cancelled = true; }
+    void resolve(std::size_t i, Ipv4Address a, std::size_t count = 1) {
+        auto& l = lookups.at(i); l.done = true; l.result.state = ResolveState::resolved; l.result.status = Status::ok; l.result.address = a; l.result.ipv4_count = count;
+    }
+    void fail(std::size_t i, Status st, int error) {
+        auto& l = lookups.at(i); l.done = true; l.result.state = ResolveState::failed; l.result.status = st; l.result.error = error;
+    }
+};
+
 struct Rig {
-    FakeClock clock; FakeConfig cfg; FakePro pro; Interfaces ifs;
+    FakeClock clock; FakeConfig cfg; FakePro pro; Interfaces ifs; FakeResolver dns;
     std::unique_ptr<Adapter> adapter; std::unique_ptr<BackendOwner> owner;
     explicit Rig(OwnerOptions o = {}, const std::function<void(NativeConfig&)>& tweak = {}) {
         if (tweak) tweak(cfg.value);
         adapter = std::make_unique<Adapter>(cfg, clock); adapter->authenticate_player(); CHECK(adapter->mode() == BackendMode::mhnet);
-        CHECK(BackendOwner::create(*adapter, clock, OwnerEnvironment{&pro, &ifs}, o, owner) == Status::ok);
+        OwnerEnvironment e{&pro, &ifs}; e.resolver = &dns;
+        CHECK(BackendOwner::create(*adapter, clock, e, o, owner) == Status::ok);
     }
     ~Rig() { pro.hook = nullptr; ifs.hook = nullptr; owner.reset(); }
     void steps(int n) { for (int i = 0; i < n; ++i) owner->step(); }
@@ -1658,15 +1689,22 @@ void automatic_network_configuration() {
       CHECK(r.pro.last_bind.ipv4 == kLocal && r.owner->stats().local_auto_selected == 0); }
 }
 
-// I1: the session copies its server profile at start. Profiles the runtime cannot serve (I4: a
-// relay host name, any internet-direct profile) are refused before any socket (no PRO
-// connection), and a selection changed after the configuration was loaded never reaches a session.
+// I1: the session copies its server profile at start. Profiles the runtime cannot serve (I5: any
+// internet-direct profile, a relay host the internet policy refuses) are refused before any socket
+// (no PRO connection, no lookup), and a selection changed after the configuration was loaded never
+// reaches a session.
 void server_profile_gating() {
-    for (const auto transport : {ServerTransport::relay, ServerTransport::direct}) {
-        Rig r({}, [transport](NativeConfig& c) { c.profile.transport = transport; c.profile.port_offset = 10000; c.profile.host = "relay.example"; });
+    for (const char* host : {"relay.example", "203.0.113.7"}) {          // Direct is never substituted by relay.
+        Rig r({}, [host](NativeConfig& c) { c.profile.transport = ServerTransport::direct; c.profile.port_offset = 10000; c.profile.host = host; });
         enter(*r.adapter); r.steps(4);
-        CHECK(r.adapter->is_first_match_making() == kFlagFailure && r.pro.opened() == 0);
+        CHECK(r.adapter->is_first_match_making() == kFlagFailure && r.pro.opened() == 0 && r.dns.lookups.empty());
         CHECK(r.owner->stats().profiles_refused == 1 && r.owner->stats().create_failures == 1); r.exactly_once();
+    }
+    for (const char* host : {"127.0.0.1", "169.254.1.1", "224.0.0.9"}) {
+        Rig r({}, [host](NativeConfig& c) { c.profile.transport = ServerTransport::relay; c.profile.port_offset = 10000; c.profile.host = host; });
+        enter(*r.adapter); r.steps(4);
+        CHECK(r.adapter->is_first_match_making() == kFlagFailure && r.pro.opened() == 0 && r.dns.lookups.empty());
+        CHECK(r.owner->stats().profiles_refused == 1); r.exactly_once();
     }
     { Rig r({}, [](NativeConfig& c) { c.profile.transport = ServerTransport::direct; c.profile.port_offset = 0; });
       enter(*r.adapter); r.steps(4);
@@ -1681,9 +1719,9 @@ void server_profile_gating() {
       r.join_matched({remote(2)});
       CHECK(r.pro.opened() == 2 && r.owner->stats().profiles_refused == 0 && r.adapter->stats().config_loads == 1);
       cancel_wrapper(*r.adapter); r.idle(); r.exactly_once(); }
-    // I4: a relay profile whose host is a LAN-policy IPv4 literal starts a session. PRO is the
-    // profile's host and pro_port; peers come from PRO by MAC, so two members may share a PRO
-    // address (one NAT, no relay_only) and both are listed.
+    // I4/I5: a relay profile whose host is a private IPv4 literal starts a session under the internet
+    // policy. PRO is the profile's host and pro_port; peers come from PRO by MAC, so two members may
+    // share a PRO address (one NAT, no relay_only) and both are listed.
     { Rig r({}, [](NativeConfig& c) { c.profile.transport = ServerTransport::relay; c.profile.port_offset = 10000;
                                       c.profile.host = "192.168.1.10"; c.profile.pro_port = 27312; c.lan.peer_count = 1; });
       PeerConfig twin = remote(3); twin.ipv4 = remote(2).ipv4;
@@ -1697,8 +1735,124 @@ void server_profile_gating() {
       CHECK(r.owner->stats().relay_sessions == 0 && players(*r.adapter).count <= 2); }
 }
 
+// I5: host-name relay profiles. The lookup runs before anything else of the session exists and is
+// polled per step; the join stays pending (no descriptor) and every existing withdrawal path still
+// works. Exactly the first IPv4 result is used; failures end the join without any fallback.
+void relay_host(NativeConfig& c, const char* host = "relay.example") {
+    c.profile.transport = ServerTransport::relay; c.profile.port_offset = 10000; c.profile.host = host;
+    c.profile.pro_port = 27312; c.profile.relay_port = 27313;
+}
+const Ipv4Address kRelayA{198,51,100,7}, kRelayB{198,51,100,8};
+PeerConfig public_peer(std::uint8_t k, Ipv4Address ip) { PeerConfig p = remote(k); p.ipv4 = ip; return p; }
+
+void host_name_resolution() {
+    // Success: one lookup, no socket while it runs, the resolved public address for PRO, members that
+    // share one public address both listed; re-entry resolves again and follows an address change.
+    { Rig r({}, [](NativeConfig& c) { relay_host(c); });
+      r.pro.members = {public_peer(2, {203,0,113,10}), public_peer(3, {203,0,113,10})};
+      enter(*r.adapter); r.steps(3);
+      CHECK(r.dns.lookups.size() == 1 && r.dns.lookups[0].host == "relay.example" && r.pro.opened() == 0);
+      CHECK(r.owner->view().pending_generation != 0 && r.phase() == OwnerPhase::idle && r.owner->stats().resolve_started == 1);
+      r.steps(5); CHECK(r.dns.lookups.size() == 1);                 // Polled, never restarted.
+      r.dns.resolve(0, kRelayA, 2);
+      r.until([&] { return r.phase() == OwnerPhase::joined; });
+      CHECK(r.pro.last_connect.ipv4 == kRelayA && r.pro.last_connect.port == 27312 && r.pro.last_bind.ipv4 == kLocal);
+      const auto st = r.owner->stats();
+      CHECK(st.resolve_resolved == 1 && st.resolve_last_count == 2 && st.relay_sessions == 1 && st.local_auto_selected == 1);
+      CHECK(players(*r.adapter).count == 3 && r.adapter->is_first_match_making() == kFlagSuccess);
+      cancel_wrapper(*r.adapter); r.idle();
+      enter(*r.adapter); r.steps(3);
+      CHECK(r.dns.lookups.size() == 2 && r.pro.opened() == 1);       // Per session: no cached address.
+      r.dns.resolve(1, kRelayB);
+      r.until([&] { return r.phase() == OwnerPhase::joined; });
+      CHECK(r.pro.last_connect.ipv4 == kRelayB && r.pro.opened() == 2 && r.owner->stats().resolve_resolved == 2);
+      cancel_wrapper(*r.adapter); r.idle(); r.exactly_once(); }
+    // Failure: the join fails with the lookup's status; no socket, no retry, no other server.
+    { Rig r({}, [](NativeConfig& c) { relay_host(c); });
+      enter(*r.adapter); r.steps(2); r.dns.fail(0, Status::not_found, 8); r.steps(10);
+      CHECK(r.adapter->is_first_match_making() == kFlagFailure && r.pro.opened() == 0 && r.dns.lookups.size() == 1);
+      const auto st = r.owner->stats();
+      CHECK(st.resolve_failed == 1 && st.resolve_last_error == 8 && st.last_start_failure.operation == StartOperation::resolve);
+      CHECK(st.last_start_failure.status == Status::not_found && st.create_failures == 1); r.exactly_once(); }
+    { Rig r({}, [](NativeConfig& c) { relay_host(c); });             // Temporary resolver failure.
+      enter(*r.adapter); r.steps(2); r.dns.fail(0, Status::transport_failure, 2); r.steps(4);
+      CHECK(r.adapter->is_first_match_making() == kFlagFailure && r.pro.opened() == 0 && r.owner->stats().last_start_failure.status == Status::transport_failure);
+      r.exactly_once(); }
+    // An address the internet policy refuses ends the join: never connected to.
+    for (const Ipv4Address bad : {Ipv4Address{127,0,0,1}, Ipv4Address{0,0,0,0}, Ipv4Address{169,254,0,9}, Ipv4Address{239,1,1,1}}) {
+        Rig r({}, [](NativeConfig& c) { relay_host(c); });
+        enter(*r.adapter); r.steps(2); r.dns.resolve(0, bad); r.steps(4);
+        CHECK(r.adapter->is_first_match_making() == kFlagFailure && r.pro.opened() == 0);
+        CHECK(r.owner->stats().resolve_refused == 1 && r.owner->stats().last_start_failure.status == Status::invalid_endpoint); r.exactly_once();
+    }
+    // Timeout: the lookup is abandoned and the join fails.
+    { OwnerOptions o; o.resolve_timeout_ms = 1000;
+      Rig r(o, [](NativeConfig& c) { relay_host(c); });
+      enter(*r.adapter); r.steps(2); r.clock.now += 999; r.steps(1);
+      CHECK(r.owner->view().pending_generation != 0);
+      r.clock.now += 1; r.steps(2);
+      CHECK(r.adapter->is_first_match_making() == kFlagFailure && r.pro.opened() == 0 && r.dns.lookups[0].cancelled);
+      CHECK(r.owner->stats().resolve_timeouts == 1 && r.owner->stats().last_start_failure.status == Status::timeout);
+      r.dns.resolve(0, kRelayA); r.steps(4); CHECK(r.pro.opened() == 0); r.exactly_once(); }
+    // Cancellation during the lookup: closed, nothing opened; the late result is never used, and the
+    // next join starts its own lookup (session generation safeguard).
+    { Rig r({}, [](NativeConfig& c) { relay_host(c); });
+      r.pro.members = {remote(2)};
+      enter(*r.adapter); r.steps(2);
+      cancel_wrapper(*r.adapter); r.steps(3);
+      CHECK(r.dns.lookups[0].cancelled && r.owner->view().pending_generation == 0 && r.owner->stats().resolve_cancelled == 1);
+      r.dns.resolve(0, kRelayA); r.steps(4);
+      CHECK(r.pro.opened() == 0 && r.owner->stats().closed_sent == 1);
+      enter(*r.adapter); r.steps(2);
+      CHECK(r.dns.lookups.size() == 2 && r.pro.opened() == 0);
+      r.dns.resolve(1, kRelayB);
+      r.until([&] { return r.phase() == OwnerPhase::joined; });
+      CHECK(r.pro.last_connect.ipv4 == kRelayB && r.pro.opened() == 1);
+      cancel_wrapper(*r.adapter); r.idle(); r.exactly_once(); }
+    // Shutdown during the lookup: failed, lookup abandoned.
+    { Rig r({}, [](NativeConfig& c) { relay_host(c); });
+      enter(*r.adapter); r.steps(2); r.owner->shutdown();
+      CHECK(r.dns.lookups[0].cancelled && r.pro.opened() == 0 && r.owner->stats().failed_sent == 1); }
+    // No lookup can start (capacity): the join fails at once.
+    { Rig r({}, [](NativeConfig& c) { relay_host(c); }); r.dns.refuse = true;
+      enter(*r.adapter); r.steps(3);
+      CHECK(r.adapter->is_first_match_making() == kFlagFailure && r.pro.opened() == 0 && r.owner->stats().resolve_unavailable == 1);
+      CHECK(r.owner->stats().last_start_failure.status == Status::resource_exhausted); r.exactly_once(); }
+}
+
+// I5: public relay literals and the local address for internet sessions (route first, else the
+// single active interface; never a guess). The LAN block of mhnet.json does not apply to relay.
+void internet_local_address() {
+    { Rig r({}, [](NativeConfig& c) { relay_host(c, "198.51.100.7"); c.lan.local = Ipv4Address{192,168,1,21}; });
+      r.join_matched({public_peer(2, {203,0,113,10})});
+      CHECK(r.dns.lookups.empty() && r.pro.last_connect.ipv4 == kRelayA && r.pro.last_bind.ipv4 == kLocal);   // Explicit LAN local ignored.
+      cancel_wrapper(*r.adapter); r.idle(); r.exactly_once(); }
+    { Rig r({}, [](NativeConfig& c) { relay_host(c, "198.51.100.7"); });
+      r.ifs.value.entries[2] = {{100,72,3,4}, true, true, false}; r.ifs.value.count = 3;       // Wi-Fi and cellular.
+      enter(*r.adapter); r.steps(4);
+      CHECK(r.adapter->is_first_match_making() == kFlagFailure && r.pro.opened() == 0);
+      CHECK(r.owner->stats().last_start_failure.operation == StartOperation::preflight && r.owner->stats().last_start_failure.status == Status::endpoint_conflict);
+      r.exactly_once(); }
+    { Rig r({}, [](NativeConfig& c) { relay_host(c, "198.51.100.7"); });
+      r.ifs.value.entries[2] = {{100,72,3,4}, true, true, false}; r.ifs.value.count = 3;
+      r.ifs.routed = {100,72,3,4}; r.ifs.has_route = true;                                   // The OS route decides.
+      r.join_matched({remote(2)});
+      CHECK(r.pro.last_bind.ipv4 == (Ipv4Address{100,72,3,4}) && r.pro.last_connect.ipv4 == kRelayA);
+      cancel_wrapper(*r.adapter); r.idle(); r.exactly_once(); }
+    { Rig r({}, [](NativeConfig& c) { relay_host(c, "198.51.100.7"); });
+      r.ifs.value.entries[1].running = false;                                                 // No usable interface.
+      enter(*r.adapter); r.steps(4);
+      CHECK(r.pro.opened() == 0 && r.owner->stats().last_start_failure.status == Status::not_found); r.exactly_once(); }
+    // LAN profile: a public server is still refused (LAN policy unchanged), with no lookup.
+    { Rig r({}, [](NativeConfig& c) { c.lan.server = {{198,51,100,7}, 27312}; });
+      enter(*r.adapter); r.steps(4);
+      CHECK(r.pro.opened() == 0 && r.dns.lookups.empty() && r.adapter->is_first_match_making() == kFlagFailure); r.exactly_once(); }
+}
+
 void suite() {
     configuration();
+    host_name_resolution();
+    internet_local_address();
     automatic_network_configuration();
     server_profile_gating();
     success_with_remote_peer();

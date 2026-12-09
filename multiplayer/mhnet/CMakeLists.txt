@@ -3,7 +3,7 @@ project(mhnet VERSION 0.1.0 LANGUAGES CXX)
 
 add_library(mhnet STATIC src/identity.cpp src/registry.cpp src/room.cpp src/lobby_codec.cpp
     src/pro_protocol.cpp src/pro_control.cpp src/transport_types.cpp src/pdp_transport.cpp
-    src/ptp_transport.cpp src/gameplay_framer.cpp src/gameplay_filter.cpp src/session.cpp src/lan_policy.cpp
+    src/ptp_transport.cpp src/gameplay_framer.cpp src/gameplay_filter.cpp src/session.cpp src/lan_policy.cpp src/internet_policy.cpp
     src/hunter_diagnostic.cpp src/native_presence.cpp src/native_config.cpp src/server_profile.cpp src/relay_codec.cpp src/native_adapter.cpp src/native_lobby.cpp src/native_receive_fidelity.cpp src/native_send_fidelity.cpp src/guild_card.cpp)
 target_include_directories(mhnet PUBLIC include)
 target_compile_features(mhnet PUBLIC cxx_std_17)
@@ -28,7 +28,7 @@ mhnet_warnings(mhnet_send_fidelity_check)
 
 include(CTest)
 if(BUILD_TESTING)
-    foreach(suite identity registry room lobby_codec hall_codec gameplay_filter pro_protocol pro_control pdp_transport ptp_transport session integration lan_policy hunter_diagnostic native_presence native_config server_profile relay_codec native_adapter native_lobby native_receive_fidelity guild_card)
+    foreach(suite identity registry room lobby_codec hall_codec gameplay_filter pro_protocol pro_control pdp_transport ptp_transport session integration lan_policy internet_policy hunter_diagnostic native_presence native_config server_profile relay_codec native_adapter native_lobby native_receive_fidelity guild_card)
         add_executable(mhnet_${suite}_tests tests/${suite}_tests.cpp)
         target_link_libraries(mhnet_${suite}_tests PRIVATE mhnet)
         set_target_properties(mhnet_${suite}_tests PROPERTIES CXX_EXTENSIONS OFF)
@@ -46,8 +46,9 @@ endif()
 
 # POSIX sockets remain outside the platform-neutral offline library.
 if(APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    add_library(mhnet_control_socket STATIC src/control_socket.cpp)
-    target_link_libraries(mhnet_control_socket PUBLIC mhnet)
+    add_library(mhnet_control_socket STATIC src/control_socket.cpp src/host_resolver.cpp)
+    find_package(Threads REQUIRED)
+    target_link_libraries(mhnet_control_socket PUBLIC mhnet Threads::Threads)   # I5: resolver workers.
     set_target_properties(mhnet_control_socket PROPERTIES CXX_EXTENSIONS OFF)
     mhnet_warnings(mhnet_control_socket)
     add_library(mhnet_pdp_socket STATIC src/pdp_socket.cpp src/ptp_socket.cpp src/relay_io.cpp)
@@ -117,6 +118,11 @@ if(APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
         add_test(NAME mhnet.control_socket_loopback COMMAND mhnet_control_socket_tests --loopback)
         set_tests_properties(mhnet.control_socket_loopback PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 20)
         set_tests_properties(mhnet.control_socket PROPERTIES TIMEOUT 20)
+        add_executable(mhnet_host_resolver_tests tests/host_resolver_tests.cpp)
+        target_link_libraries(mhnet_host_resolver_tests PRIVATE mhnet_control_socket)
+        mhnet_warnings(mhnet_host_resolver_tests)
+        add_test(NAME mhnet.host_resolver COMMAND mhnet_host_resolver_tests)
+        set_tests_properties(mhnet.host_resolver PROPERTIES TIMEOUT 30)
         add_executable(mhnet_control_socket_lan_tests tests/control_socket_lan_tests.cpp)
         target_link_libraries(mhnet_control_socket_lan_tests PRIVATE mhnet_control_socket)
         set_target_properties(mhnet_control_socket_lan_tests PROPERTIES CXX_EXTENSIONS OFF)

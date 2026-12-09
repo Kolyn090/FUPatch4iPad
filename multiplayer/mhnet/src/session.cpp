@@ -28,6 +28,13 @@ Status Session::create(const SessionConfiguration& c, SimulatedTransportIo& io, 
     if (c.questnet_gameplay && (!c.experimental_hall || !c.ptp.ephemeral_connector_ports)) return Status::invalid_argument;
     if (c.relay != c.pdp.profile.relay || c.relay != c.ptp.profile.relay ||
         c.pdp.profile.local_offset != c.ptp.profile.local_offset) return Status::unsupported_profile;
+    // I5: transport-specific address policies. LAN sessions keep the LAN policy; a relay session
+    // uses the internet policy (never both, never a relay session under the LAN policy).
+    if (c.relay != c.internet.has_value() || (c.lan && c.internet)) return Status::unsupported_profile;
+    if (c.internet) {
+        const auto net = validate_internet_policy(*c.internet); if (net != Status::ok) return net;
+        if (c.internet->server.ipv4 != c.server.ipv4 || c.internet->server.port != c.server.port || c.local.ipv4 != c.internet->local) return Status::invalid_endpoint;
+    }
     if (c.lan) {
         const auto lan = validate_lan_policy(*c.lan); if (lan != Status::ok) return lan;
         if (c.lan->server.ipv4 != c.server.ipv4 || c.lan->server.port != c.server.port || c.local.ipv4 != c.lan->local) return Status::invalid_endpoint;

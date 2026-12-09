@@ -760,6 +760,7 @@ struct Monitor {
     std::array<long long,4> vector_state{};bool vector_recorded{};
     std::array<long long,10> relay_state{};bool relay_recorded{};
     std::array<long long,7> relay_data_state{};bool relay_data_recorded{};
+    std::array<long long,11> resolve_state{};bool resolve_recorded{};
     std::array<long long, 9> lobby_send_state{};
     std::array<long long, 8> lobby_owner_state{};
     std::array<long long, 10> lobby_receive_state{};
@@ -901,6 +902,17 @@ void monitor() noexcept {
             {"refused", static_cast<long long>(rs.connects_refused + rs.connects_mismatched + rs.accepts_mismatched)},
             {"notices_refused", static_cast<long long>(rs.notices_refused + rs.notices_dropped)}};
         if (lobby_changed(m.relay_data_state, m.relay_data_recorded, df)) mhnet_probe::post("relay.data", df);
+    }
+    // I5 host-name resolution (change-only): lookup counts, the last lookup's duration, IPv4 result
+    // count and resolver code. Only IPv4 is requested (family 4); never the name or an address.
+    if (s.resolve_started || s.resolve_unavailable) {
+        const Field qf[] = {{"family", 4}, {"started", static_cast<long long>(s.resolve_started)},
+            {"resolved", static_cast<long long>(s.resolve_resolved)}, {"failed", static_cast<long long>(s.resolve_failed)},
+            {"refused", static_cast<long long>(s.resolve_refused)}, {"timeouts", static_cast<long long>(s.resolve_timeouts)},
+            {"cancelled", static_cast<long long>(s.resolve_cancelled)}, {"unavailable", static_cast<long long>(s.resolve_unavailable)},
+            {"last_ms", static_cast<long long>(s.resolve_last_ms)}, {"last_count", static_cast<long long>(s.resolve_last_count)},
+            {"last_error", static_cast<long long>(s.resolve_last_error)}};
+        if (lobby_changed(m.resolve_state, m.resolve_recorded, qf)) mhnet_probe::post("resolve", qf);
     }
     // One record per failed startup attempt (bounded by the number of attempts; the most recent
     // failure is reported if several happened between two monitor passes, with their count).
@@ -1199,7 +1211,9 @@ void h_setMatchProc(id self, SEL cmd, int proc) {
     // It runs alongside, and never changes, the POSIX attempt; no retry.
     if (proc == kProcStart && a->attempt_state() == AttemptState::pending) {
         Runtime* r = runtime();
-        if (r && r->probe && r->probe->enabled()) r->probe->begin(a->generation(), a->config().lan.server, r->app_active.load());
+        // The probe tests local-network permission toward the LAN server: LAN profiles only (I5).
+        if (r && r->probe && r->probe->enabled() && a->config().profile.transport == ServerTransport::lan)
+            r->probe->begin(a->generation(), a->config().lan.server, r->app_active.load());
     }
 }
 
@@ -1812,6 +1826,7 @@ bool mhnet_native_test_reset_runtime(const MHNetNativeTestEnvironment& e) {
     stop_runtime(runtime());                        // Previous runtime: permanently shut down, leaked.
     auto* r = new Runtime(e.config_path, e.clock ? *e.clock : steady);
     r->environment = OwnerEnvironment{e.calls, e.interfaces};
+    r->environment.resolver = e.resolver;           // I5: nullptr = the POSIX resolver.
     r->owner_options = e.owner; r->thread_options = e.thread; r->fail_owner_start = e.fail_owner_start;
     r->before_owner_start = e.before_owner_start;
     r->probe_backend = e.probe_backend;

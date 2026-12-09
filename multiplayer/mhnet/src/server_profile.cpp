@@ -1,4 +1,5 @@
 #include "mhnet/server_profile.hpp"
+#include "mhnet/internet_policy.hpp"
 #include "mhnet/lan_policy.hpp"
 #include "json_subset.hpp"
 
@@ -301,12 +302,14 @@ TransportProfile transport_profile(const ServerProfile& p) noexcept {
 bool session_supported(const ServerProfile& p) noexcept {
     if (validate_transport_profile(transport_profile(p)) != Status::ok) return false;
     if (p.transport == ServerTransport::lan) return true;
-    // I4: the TCP relay. Its host must be an IPv4 literal under today's LAN address policy: host
-    // names (owner-thread DNS) and public addresses (InternetPolicy) arrive in I5. The direct
-    // internet transport is not implemented (a direct profile with offset 0 still differs from LAN).
+    // I4/I5: the TCP relay under the internet address policy. The host is a host name (resolved by
+    // the owner for each session) or an IPv4 literal the policy accepts (private or public). The
+    // direct internet transport is not implemented and stays refused (a direct profile with offset
+    // 0 still differs from LAN): there is no silent substitution of another transport.
     if (p.transport == ServerTransport::relay) {
+        if (p.pro_port == 0 || p.relay_port == 0 || !valid_server_host(p.host)) return false;
         Ipv4Address host{};
-        return parse_ipv4(p.host, host) == Status::ok && lan_unicast_address(host) && p.pro_port != 0 && p.relay_port != 0;
+        return parse_ipv4(p.host, host) != Status::ok || internet_server_address(host);
     }
     return false;
 }

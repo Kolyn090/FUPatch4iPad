@@ -138,8 +138,34 @@
 > - Recovery: `run_original_harness.sh relay_mhnet_two`, then `internet`; source snapshots in
 >   `multiplayer/local/i4-checkpoints/`; records in `multiplayer/local/harness/i4-verification-20261209/`.
 >
-> Next: I5 (owner-thread DNS, `InternetPolicy` for public relay and PRO addresses, IPv6/NAT64), with
-> separate authorization.
+> I5 host names and internet address policy (2026-12-09, uncommitted): investigation §19,
+> `HARNESS.md` "I5".
+> - **Address policy by transport.** LAN profiles keep `LanPolicy` unchanged, with no migration.
+>   Relay profiles use the new `InternetPolicy`:
+>   - the server is private or public, never loopback, link-local, multicast or reserved;
+>   - the local address comes from the route, else the single active interface, and is never
+>     guessed;
+>   - there is no peer allowlist, since peers are admitted by MAC.
+>   Direct internet P2P stays refused.
+> - **Host names.** A `HostResolver` runs `getaddrinfo(AF_INET)` on a worker per lookup, polled by
+>   the owner, never on the game thread or blocking the owner.
+>   - The name is resolved once per session start, before any socket, and only the first IPv4
+>     result is used. There is no fallback to another address, server or transport.
+>   - Failure, timeout (10 s), cancellation, shutdown and the adapter deadline all end the pending
+>     join cleanly, and a late result is never used.
+> - Diagnostics: a change-only `resolve` record (family 4, counts, duration, resolver code). It
+>   never carries the name or an address.
+> - Phase 2 membership is unchanged. The total-relay-outage behaviour stays as documented (§18.5),
+>   with no new roster policy. IPv6/NAT64 is deferred (§19.6).
+> - Verification: core 37/37 (new `internet_policy`, `host_resolver`) in normal, ASan/UBSan and
+>   TSan builds; native host normal, ASan and TSan 2,402; hunter 24; iOS dylib compiles; harness
+>   827 PASS (LAN 365 unchanged; the iPad's relay at the public I3 address; new
+>   relay_mhnet_dns).
+> - Recovery: `run_original_harness.sh relay_mhnet_dns`; snapshots in
+>   `multiplayer/local/i5-checkpoints/`; records in `multiplayer/local/harness/i5-verification-20261209/`.
+>
+> Next: I6 (local interop with a real `aemu_postoffice` and desktop PPSSPP; downloads need
+> approval). Mandatory acceptance criterion: inbound relay PDP produced by original game traffic.
 
 > Physical acceptance of `phase2-pro-membership-1` (2026-12-08, operator report): **PASS for the
 > observed scenario.** The iPad no longer lost the iPhone hunter after returning from a quest, which

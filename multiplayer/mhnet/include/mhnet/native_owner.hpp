@@ -22,6 +22,7 @@
 //    owner fails closed (blocked, no terminal result, the ledger slot stays owed).
 //  * OwnerThread owns a BackendOwner and one worker thread with bounded start, wakeup and stop.
 #include "mhnet/control_socket.hpp"
+#include "mhnet/host_resolver.hpp"
 #include "mhnet/native_adapter.hpp"
 #include "mhnet/pdp_socket.hpp"
 #include "mhnet/relay_io.hpp"
@@ -89,6 +90,9 @@ struct OwnerEnvironment {
     OutboundLobbyQueue* gameplay_outbound{};
     NativeStreamSlots* streams{};
     PtpSocketSyscalls* tcp_calls{};          // nullptr selects POSIX TCP.
+    // I5: host-name resolution for relay profiles (borrowed; must outlive the owner). nullptr
+    // selects the POSIX resolver (getaddrinfo on its own workers, never on the owner thread).
+    HostResolver* resolver{};
 };
 struct OwnerOptions {
     std::uint64_t departure_grace_ms{500};   // Joined session: keep processing before DISCONNECT (0..5000).
@@ -100,6 +104,7 @@ struct OwnerOptions {
     ProControlOptions control{};             // PRO login/join/write/heartbeat timeouts.
     std::size_t lobby_per_step{16};          // 1..64 outbound lobby datagrams processed per step.
     std::size_t lobby_rx_per_step{8};       // Stage 4C.3C: 1..64 inbound datagrams produced per step.
+    std::uint64_t resolve_timeout_ms{10000}; // I5: host-name lookup budget per session (1..60000).
 };
 // Stage 4C.2.4A diagnostics: the operation that made a join fail before it was started. The
 // errno is the one captured by that operation itself (ControlSocket trace entry), never a later
@@ -114,6 +119,7 @@ enum class StartOperation : std::uint8_t {
     bind,            // Explicit bind to the configured local address.
     connect,         // Initial (non-blocking) connect().
     start_check,     // Any other start() refusal (state, time, generation, clock).
+    resolve,         // I5: the server host name lookup (or its address policy), before any socket.
 };
 const char* start_operation_name(StartOperation operation) noexcept;
 struct StartFailure {
@@ -177,6 +183,13 @@ struct OwnerStats {
     // backend's counters and path. Diagnostics only; relay state never changes membership.
     std::uint64_t relay_sessions{};
     RelayIoStats relay{};
+    // I5 host-name resolution (relay profiles with a host name; one lookup per session start).
+    // resolve_refused: the name resolved to an address the internet policy refuses. The last_*
+    // values describe the most recent finished lookup. No name or address is recorded.
+    std::uint64_t resolve_started{}, resolve_resolved{}, resolve_failed{}, resolve_refused{}, resolve_timeouts{};
+    std::uint64_t resolve_cancelled{}, resolve_unavailable{};
+    std::uint64_t resolve_last_ms{}, resolve_last_count{};
+    int resolve_last_error{};
 };
 struct ReceiveTransportAccounting {
     std::uint64_t native_generation{};
@@ -218,7 +231,13 @@ public:
     OwnerStats stats() const noexcept { return stats_; }
 
 private:
-    struct Pending { std::uint64_t generation{}; RoomSelection room{}; };
+    struct Pending {
+        std::uint64_t generation{}; RoomSelection room{};
+        // I5: the server host lookup for this join (relay profile with a host name). No resource
+        // is held while it runs; the join stays pending and can be withdrawn at any step.
+        std::uint64_t ticket{}; std::uint64_t resolve_started{};
+        std::optional<Ipv4Address> resolved{};
+    };
     struct Active {
         std::uint64_t generation{};
         bool login_issued{}, login_done{}, join_issued{}, joined{}, leave_requested{}, leave_issued{};
@@ -236,6 +255,9 @@ private:
     void issue_operations(std::uint64_t now) noexcept;
     void settle() noexcept;
     void start_pending(std::uint64_t now) noexcept;
+    bool resolve_pending(std::uint64_t now) noexcept;   // I5: true when the join may start now.
+    void fail_resolution(Status status, int error) noexcept;
+    void cancel_resolution() noexcept;                  // Abandons the pending join's lookup, if any.
     void force_close() noexcept;
     void protocol_error() noexcept;
     void deliver(ResultKind kind, std::uint64_t generation, const PeerSnapshot* roster = nullptr) noexcept;
@@ -245,7 +267,7 @@ private:
     bool blocked() const noexcept { return uncertain_ != 0 || inherited_ != 0 || unknown_ != 0; }
 
     Adapter& adapter_; Clock& clock_;
-    ControlSocketSyscalls& calls_; LocalInterfaceSource* interfaces_;
+    ControlSocketSyscalls& calls_; LocalInterfaceSource* interfaces_; HostResolver& resolver_;
     SendFidelity* send_fidelity_{};
     ReceiveFidelity* fidelity_;
     std::unique_ptr<LobbyReceiveEvidence> fidelity_input_;

@@ -148,6 +148,24 @@ Status select_local_interface(const TransportEndpoint& server, LocalInterfaceSou
     if (tie) return Status::endpoint_conflict;
     out = list.entries[pick].ipv4; return Status::ok;
 }
+Status select_internet_interface(const TransportEndpoint& server, LocalInterfaceSource& source, Ipv4Address& out) noexcept {
+    Ipv4Address routed{};
+    if (source.route(server, routed) == Status::ok && internet_local_address(routed) && routed != server.ipv4 &&
+        require_local_interface(routed, source) == Status::ok) { out = routed; return Status::ok; }
+    LocalInterfaceList list{};
+    if (source.list(list) != Status::ok || list.count > list.entries.size()) return Status::transport_failure;
+    std::size_t found = 0; Ipv4Address pick{};
+    for (std::size_t n = 0; n < list.count; ++n) {
+        const auto& e = list.entries[n];
+        if (!e.up || !e.running || e.loopback || !internet_local_address(e.ipv4) || e.ipv4 == server.ipv4) continue;
+        if (found && e.ipv4 == pick) continue;
+        ++found; pick = e.ipv4;
+    }
+    if (list.truncated) return Status::transport_failure;   // Cannot prove the choice is unique.
+    if (found == 0) return Status::not_found;
+    if (found > 1) return Status::endpoint_conflict;
+    out = pick; return Status::ok;
+}
 ControlSocket::ControlSocket(SessionConfiguration c, ControlSocketOptions o, ControlSocketSyscalls& calls)
     : config_(std::move(c)), options_(o), calls_(calls) {}
 Status ControlSocket::create(const SessionConfiguration& c, const ControlSocketOptions& o,
@@ -162,7 +180,14 @@ Status ControlSocket::create(const SessionConfiguration& c, const ControlSocketO
 Status ControlSocket::create_owner(const SessionConfiguration& c, const ControlSocketOptions& o,
                                    std::unique_ptr<ControlSocket>& out, ControlSocketSyscalls& calls,
                                    SimulatedTransportIo* data_io) noexcept {
-    if (!c.lan) {
+    if (c.internet) {
+        // I5 internet policy (relay profiles): the exact resolved server, explicit bind to the
+        // policy's local address on an active interface. No substitution or fallback.
+        const auto policy = validate_internet_policy(*c.internet); if (policy != Status::ok) return policy;
+        if (c.lan || c.server.ipv4 != c.internet->server.ipv4 || c.server.port != c.internet->server.port || !o.source || o.source->ipv4 != c.internet->local) return Status::invalid_endpoint;
+        const auto present = require_local_interface(c.internet->local, o.interfaces ? *o.interfaces : posix_local_interfaces());
+        if (present != Status::ok) return present;
+    } else if (!c.lan) {
         // Default policy, unchanged: loopback server and source only.
         if (c.server.ipv4 != loopback || c.server.port == 0 || (o.source && o.source->ipv4 != loopback && o.source->ipv4 != loopback_alias)) return Status::invalid_endpoint;
     } else {
@@ -232,7 +257,7 @@ Status ControlSocket::start(TransportTime now) noexcept {
     if(now>std::numeric_limits<TransportTime>::max()-options_.connect_timeout_ms) return Status::invalid_argument;
     now_=started_=now; ++incarnation_; totals_.status=Status::ok; totals_.error=0; totals_.effective_source.reset();
     const auto tick=session_->advance_time(now); if(tick!=Status::ok) return tick;
-    if(config_.lan) { const auto lan=lan_preflight(); if(lan!=Status::ok) return lan; }
+    if(config_.lan || config_.internet) { const auto lan=lan_preflight(); if(lan!=Status::ok) return lan; }
     auto r=calls_.open(); trace(ControlSocketAction::open,r.value<0?Status::transport_failure:Status::ok,r.error);
     if(r.value<0) { phase_=ControlSocketPhase::closed; totals_.status=Status::transport_failure; totals_.error=r.error; return Status::transport_failure; }
     fd_=static_cast<int>(r.value); ++totals_.opened; phase_=ControlSocketPhase::connecting;
@@ -251,7 +276,8 @@ Status ControlSocket::start(TransportTime now) noexcept {
 // LAN mode: the source interface must still be active when each connection starts. Fails
 // closed before any socket exists; never substitutes another address.
 Status ControlSocket::lan_preflight() noexcept {
-    const auto s=require_local_interface(config_.lan->local, options_.interfaces ? *options_.interfaces : posix_local_interfaces());
+    // I5: the same re-check for an internet (relay) session's local address.
+    const auto s=require_local_interface(config_.lan ? config_.lan->local : config_.internet->local, options_.interfaces ? *options_.interfaces : posix_local_interfaces());
     if(s==Status::ok) return s;
     trace(ControlSocketAction::bind,s); phase_=ControlSocketPhase::closed; totals_.status=s; totals_.error=0; return s;
 }

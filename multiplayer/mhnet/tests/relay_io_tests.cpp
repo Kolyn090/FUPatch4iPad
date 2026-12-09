@@ -285,7 +285,9 @@ void ptp_connect() {
 SessionConfiguration relay_config() {
     auto c = configuration(kLocal, true);
     TransportProfile p; p.direct_ipv4 = false; p.relay = true; p.local_offset = p.remote_offset = kOffset;
-    c.relay = true; c.pdp.profile = c.ptp.profile = p; return c;
+    c.relay = true; c.pdp.profile = c.ptp.profile = p;
+    c.server = {kServer.ipv4, 27312}; c.internet = InternetPolicy{kLocal.ipv4, c.server};   // I5: the relay's address policy.
+    return c;
 }
 void session_routing() {
     FakeRelay f; RelayIo io(options(), f); io.pump(1);
@@ -342,6 +344,19 @@ void lan_unchanged() {
     CHECK(Session::create(relay_session, io, s) == Status::unsupported_profile);
     auto mixed = relay_config(); mixed.ptp.profile.remote_offset = 1;
     CHECK(Session::create(mixed, io, s) == Status::unsupported_profile);
+    // I5: a relay session needs the internet policy, never the LAN policy, and never both.
+    auto bare = relay_config(); bare.internet.reset();
+    CHECK(Session::create(bare, io, s) == Status::unsupported_profile);
+    auto both = relay_config(); both.lan = LanPolicy{kLocal.ipv4, {kServer.ipv4, 27312}, {}, 0};
+    CHECK(Session::create(both, io, s) == Status::unsupported_profile);
+    auto lan_with_internet = configuration(kLocal, true); lan_with_internet.internet = InternetPolicy{kLocal.ipv4, {{198, 51, 100, 7}, 27312}};
+    CHECK(Session::create(lan_with_internet, io, s) == Status::unsupported_profile);
+    auto moved = relay_config(); moved.server.ipv4 = {198, 51, 100, 8};                 // Must match the policy.
+    CHECK(Session::create(moved, io, s) == Status::invalid_endpoint);
+    auto loop = relay_config(); loop.server.ipv4 = loop.internet->server.ipv4 = {127, 0, 0, 1};
+    CHECK(Session::create(loop, io, s) == Status::invalid_endpoint);
+    auto pub = relay_config(); pub.server.ipv4 = pub.internet->server.ipv4 = {198, 51, 100, 7};   // Public server.
+    CHECK(Session::create(pub, io, s) == Status::ok && s); s.reset();
     struct Udp final : PdpSocketSyscalls {
         PdpSocketCall open() noexcept override { return {1, 0}; }
         PdpSocketCall configure(int) noexcept override { return {0, 0}; }

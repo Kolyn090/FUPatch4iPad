@@ -4,8 +4,9 @@ Date: 2026-12-08. Baseline: Phase 2 (`282f763`, runtime `phase2-pro-membership-1
 accepted for the observed iPhone quest-return case (`30d5e9d`). Nothing here changes production code.
 No IPAs were built, no physical experiments were run, and nothing was committed or pushed.
 
-> Status, 2026-12-09: implementation steps I1-I4 are done offline and uncommitted (§15-§18). I4
-> (§18) adds the production relay transport; the "read-only" title applies to §1-§14.
+> Status, 2026-12-09: implementation steps I1-I5 are done offline and uncommitted (§15-§19). I4
+> (§18) adds the production relay transport, I5 (§19) host names and the internet address policy;
+> the "read-only" title applies to §1-§14.
 
 Sources:
 - MHNet source at `282f763`.
@@ -484,8 +485,8 @@ Notes for implementation (I8):
 | I2 | Offline relay codec (init, PDP, notice) with golden tests; offset arithmetic | **Implemented, uncommitted (2026-12-08): §16.** TCP-mode codec plus incremental decoders; hand-built wire fixtures; no sockets |
 | I3 | `SimPostoffice`, PPSSPP relay model and SimNet NAT in the harness. Negative control: current P2P fails behind NAT | **Implemented, uncommitted (2026-12-09): §17.** 5 internet scenarios, 98 assertions; LAN 365 unchanged. The iPad's MHNet joins the internet scenarios in I4 |
 | I4 | Relay I/O implementations behind the seam, MAC routing, profile-gated registry and resolution, relay-loss classification | **Implemented, uncommitted (2026-12-09): §18.** `RelayIo` with the I2 codec; the iPad's real MHNet in 4 relay scenarios (319 assertions); harness 782 PASS; core, host and hunter clean in normal, ASan and TSan |
-| I5 | Owner-thread DNS, IPv6/NAT64 PRO connect, native config plumbing, diagnostics | Host tests; iOS compile |
-| I6 | Local interop (loopback): MHNet host test against a real postoffice server and desktop PPSSPP. Needs approval for any download | PDP and PTP exchanged with real PPSSPP |
+| I5 | Owner-thread DNS, IPv6/NAT64 PRO connect, native config plumbing, diagnostics | **Implemented, uncommitted (2026-12-09): §19.** `InternetPolicy` for relay profiles (public/private servers, route-chosen local address), non-blocking `HostResolver`, per-session resolution without fallback, `resolve` diagnostics; IPv6/NAT64 deferred (§19.6). Harness 827 PASS; core, host and hunter clean in normal, ASan and TSan; iOS compiles |
+| I6 | Local interop (loopback): MHNet host test against a real postoffice server and desktop PPSSPP. Needs approval for any download | PDP and PTP exchanged with real PPSSPP. **Mandatory (from I4/I5): inbound relay PDP produced by original game traffic reaches MHNet and the native game** (§18.5, §19.5) |
 | I7 | Physical: iPad on Wi-Fi with a PPSSPP peer over a private or self-run relay, then cellular. The server is chosen through the config file | Hall plus one quest; latency recorded |
 | I8 | **Native UIKit server selection panel** (§11), starting only once relay interoperability is established (I6 passed). Covers the official PPSSPP list, custom servers and LAN mode, automatic transport and port configuration, and persistent selection. Talks only to the server-profile store, never to networking internals | Store unit tests; panel builds; the selected profile drives a session in the host test; LAN selection byte-identical to the file-configured LAN path; physical check of selection and persistence |
 | I9 (opt.) | ENet/UDP relay; VPN-overlay policy (C); integration with MHFU's original UI (deferred by decision) | Separate decisions |
@@ -1345,3 +1346,143 @@ Inferred SimPostoffice behaviour, which no production decision depends on:
    files and their hashes at each checkpoint.
 7. **I5 starting point:** owner-thread DNS for profile hosts, `InternetPolicy` for public
    relay/PRO addresses, then IPv6/NAT64 PRO connect.
+
+## 19. I5: host names and the internet address policy (implemented, uncommitted, 2026-12-09)
+
+I5 lets a relay profile name its server and use a public address. The LAN address rules stay
+where they were. In their place for relay profiles is a transport-specific address policy, plus
+owner-side name resolution that never blocks the game. No upstream code was copied or linked.
+
+### 19.1 Address policies by transport
+| Profile | Policy | Server | Local address | Peers |
+|---|---|---|---|---|
+| LAN (legacy or custom) | `LanPolicy`, unchanged | LAN-unicast IPv4 literal | explicit, or chosen by route then longest prefix (unchanged) | IPv4 identity, LAN-unicast, optional allowlist (unchanged) |
+| Relay | `InternetPolicy` (new, `mhnet/internet_policy.hpp`) | host name, or an IPv4 literal that is private or public (CGNAT 100.64/10 included) | always automatic: the OS route toward the server when it is an active interface, otherwise the single active interface; ambiguity fails (`endpoint_conflict`), nothing is guessed | none: admitted by PRO membership, addressed by MAC (I4) |
+| Direct (internet P2P) | none | refused at session start, as before | | |
+
+Details:
+- Refused for relay servers and local addresses: unspecified, loopback, link-local, multicast,
+  broadcast and reserved addresses.
+- `SessionConfiguration::internet` is required with `relay` and is exclusive with `lan`. Session
+  and ControlSocket check that the server and local identity match it.
+- ControlSocket binds to the policy's local address on an active interface, re-checks it at every
+  start, and verifies the peer is the exact resolved server, as LAN does.
+- The `mhnet.json` LAN block (explicit `local`, the peer allowlist) belongs to the LAN profile and
+  is ignored by relay sessions.
+- `session_supported`: a relay profile is supported when both ports are set and its host is a
+  valid host name or an `internet_server_address` literal. Direct profiles stay refused. Nothing
+  is ever substituted for another transport.
+- Existing LAN configurations need no migration. Their path is byte-for-byte the same, and a
+  public server under the LAN profile is still refused.
+
+### 19.2 Resolution
+Interface (`mhnet/host_resolver.hpp`), POSIX implementation (`src/host_resolver.cpp`):
+- `getaddrinfo(AF_INET, SOCK_STREAM)` runs on a detached worker per lookup. Nothing blocks:
+  `start` returns a ticket, and `poll` and `cancel` take one lock.
+- The worker and the resolver share their state, so an abandoned lookup can finish safely after
+  its ticket is gone.
+- At most 4 lookups run at once, abandoned ones included. Beyond that `start` refuses.
+- Results:
+  - resolved: the first IPv4 address in resolver order, plus the count;
+  - failed / `not_found`: no such name, or no IPv4 address;
+  - failed / `transport_failure`: a temporary or other failure.
+  The EAI code is kept as a diagnostic number.
+
+Owner (`BackendOwner::resolve_pending`), for a relay profile whose host is not an IPv4 literal:
+- The lookup starts when the join reaches the front of the queue, before any configuration
+  check that opens a resource. It is polled once per owner step. The join stays *pending*: no
+  descriptor, no Session.
+- Withdrawal works as before, and each path abandons the lookup:
+  - a leave for that generation (`closed`);
+  - a newer join while the old one is no longer wanted;
+  - the adapter's attempt deadline;
+  - shutdown (`failed`).
+  A late result is never used, because the ticket is forgotten and the next join starts its own
+  lookup.
+- The owner's own budget is `OwnerOptions::resolve_timeout_ms` (default 10 s, 1-60 s). It sits
+  below the game's 15 s connect deadline.
+- Outcomes:
+  - success: the first IPv4 result must pass `internet_server_address`. PRO is
+    `{address, pro_port}` and the relay is `{address, relay_port}`, one address for both, as in
+    PPSSPP;
+  - failure: the join fails, with `StartOperation::resolve` and the status (`not_found`,
+    `transport_failure`, `timeout`, `resource_exhausted`, or `invalid_endpoint` for a refused
+    address).
+  No second address, no other server and no other transport is tried.
+- **Address changes.** Every session start resolves again; nothing is cached. During a session,
+  PRO and every relay connection use that session's address. A relay re-open after a loss reuses
+  it, and an address change is picked up by the next session.
+- A change of local interface mid-session ends the PRO connection through the existing control
+  loss path. Membership stays PRO's (Phase 2) and nothing relay-specific is added.
+- Literal relay hosts and LAN profiles never touch the resolver.
+
+### 19.3 Diagnostics and native plumbing
+- `OwnerStats` gains `resolve_started`, `resolved`, `failed`, `refused`, `timeouts`,
+  `cancelled` and `unavailable`, plus the last lookup's duration, IPv4 count and resolver code.
+- The native layer emits a change-only `resolve` record: family 4 (only IPv4 is requested) and
+  those counts. It never contains the name or an address; the host test checks the log for both.
+- The local-network permission probe now runs for LAN profiles only. It probes the LAN server,
+  which is meaningless for a relay session. Its LAN behaviour is unchanged.
+- The test seam `MHNetNativeTestEnvironment::resolver` supplies a resolver; production uses the
+  POSIX one.
+
+### 19.4 Verification
+| Area | Tests |
+|---|---|
+| Policy | `mhnet.internet_policy` (new): address classes; validation; the LAN policy still refuses public addresses; Session configuration (relay needs the internet policy, never both, endpoints must match); members behind one public address and a public-address member admitted by MAC, with a shared-address departure removing exactly one |
+| Local address and ControlSocket | `mhnet.control_socket_lan` (extended): route first, sole interface, Wi-Fi plus cellular without a route is `endpoint_conflict`, link-local, down or truncated listings refused; internet ControlSocket binds and connects to the exact endpoints, refuses peer mismatch, other sources, refused server classes and both policies at once, and re-checks the interface at start; the LAN policy still refuses a public server |
+| Resolver | `mhnet.host_resolver` (new, offline): `localhost` and a numeric name resolve on workers; consumed-once tickets; cancel; refusals for empty and oversize names; capacity freed after completion |
+| Owner | `mhnet.native_owner` (extended): lookup before any socket and polled without restart; PRO at the resolved public address; two members sharing a public address both listed; per-session re-resolution following an address change; `not_found` and temporary failures; refused resolved addresses (loopback, unspecified, link-local, multicast); timeout; cancellation with the late result ignored and a fresh lookup for the next join; shutdown during a lookup; resolver capacity; public literal without a lookup; the LAN `local` ignored for relay; local-address conflict and route choice; no usable interface; LAN profile with a public server still refused without a lookup |
+| Profiles | `mhnet.server_profile` (extended): host names, public and CGNAT literals supported; loopback, unspecified, link-local, multicast, broadcast, reserved and malformed hosts refused; the official relay entry is now supported |
+| Native host | `native_host_test` (extended): a custom relay profile with a host name connects PRO to the resolved address on the owner thread (no resolver call on the game thread); an unresolvable name fails without a connection; a direct profile is refused; the suite log carries `resolve family=4` and neither the name nor the address |
+| Harness | relay_mhnet, relay_mhnet_three and relay_mhnet_window now use the I3 **public** relay address 192.0.2.1; relay_mhnet_two keeps the private address 172.16.0.1 (self-hosted relay); new **relay_mhnet_dns**: the profile names `relay.harness.test`, the harness resolver answers after 500 ms of harness time, the game keeps running frames, one lookup off the game thread, PRO and relay at the resolved address, two quests with both return orders, no second lookup within the session |
+
+### 19.5 Behaviour carried forward unchanged
+- **Total relay outage (§18.5, observation 1):** during an outage the iPad's game keeps counting
+  peers while the PSPs drop them. This follows the Phase 2 stream contract and matches a LAN
+  outage. I5 adds no roster policy; it remains documented for a decision.
+- **Inbound relay PDP from original game traffic (§18.5, observation 2)** is still exercised only
+  by unit tests. It is now a mandatory I6 acceptance criterion (roadmap).
+
+### 19.6 Limits
+- **IPv6 stays deferred.** Only A records are requested and the PRO and relay sockets are
+  AF_INET. On an IPv6-only network without CLAT (NAT64 without 464XLAT), a relay host name fails
+  with `not_found`, and a literal fails to connect.
+- That case is not needed for supported relay connectivity. Mainstream Wi-Fi is dual-stack, and
+  iOS cellular IPv6-only networks provide CLAT, under which AF_INET connects work.
+- Revisit if I7 shows otherwise. The resolver interface and `InternetPolicy` are the places to
+  add AF_INET6.
+- No real DNS server, public server, real network or device was used (I6, I7). The POSIX
+  resolver test is limited to names answered without the network.
+- A lookup that hangs inside `getaddrinfo` keeps its worker until the OS gives up. The join has
+  already failed by then. A fifth concurrent hang refuses new lookups until one ends.
+- Direct internet P2P remains unimplemented and refused.
+
+### 19.7 Regression results (uncommitted tree on `30d5e9d`, 2026-12-09)
+- **Harness `all`:** 18 processes, **827 PASS, 0 FAIL**.
+  - LAN 365, unchanged per scenario.
+  - I3 internet 98, with `events.txt` byte-identical to the I3 record.
+  - I4 scenarios 319, unchanged. `events.txt` is byte-identical to the I4 record even for the
+    three scenarios now at the public relay address, because the event log carries no server
+    address.
+  - New relay_mhnet_dns 45.
+- **Determinism:** a repeat of the five MHNet relay scenarios with the same executable gives
+  byte-identical `events.txt`.
+- **Core CTest** 37/37 in the normal, ASan/UBSan and TSan builds (new `internet_policy` and
+  `host_resolver`; `native_owner`, `control_socket_lan`, `server_profile` and `relay_io`
+  extended).
+- **Native host** normal, ASan/UBSan and TSan 2,402 each; probe 51. **Hunter** 24 (normal and
+  ASan). **iOS dylib** compiles with no warnings. No IPA was built.
+- The first TSan host run exposed a test-only race: owner statistics were read before the owner
+  thread had published them. The tests now wait for publication; production was not changed.
+- Records: `multiplayer/local/harness/i5-verification-20261209/` (retained executable
+  `local/harness/build-7ElHSA/original_harness`).
+
+### 19.8 Recovery checkpoints
+1. **Policy and resolver alone:** `ctest -R "internet_policy|host_resolver|control_socket_lan"`.
+2. **Owner resolution:** `ctest -R native_owner` (`host_name_resolution`, `internet_local_address`).
+3. **The iPad by name:** `run_original_harness.sh relay_mhnet_dns`, then `internet`.
+4. **No regression:** `run_original_harness.sh lan` must give 365 PASS.
+5. **Source snapshots:** `local/i5-checkpoints/`. **Records:** `local/harness/i5-verification-20261209/`.
+6. **I6 starting point:** a real `aemu_postoffice` and desktop PPSSPP on loopback (needs approval
+   for any download). Acceptance must include inbound relay PDP produced by original game traffic.

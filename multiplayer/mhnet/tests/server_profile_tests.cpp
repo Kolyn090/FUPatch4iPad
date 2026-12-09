@@ -187,10 +187,10 @@ void selection() {
     { NativeConfig c = base; CHECK(apply_server_selection(c, &box, nullptr, nullptr) == ConfigStatus::ok);
       CHECK(c.profile.id == "custom:box" && (c.lan.server.ipv4 == Ipv4Address{10,0,0,7}) && c.lan.server.port == 27400);
       CHECK(c.lan.local == Ipv4Address{} && c.lan.peer_count == 0 && session_supported(c.profile)); }
-    // Custom relay profile with a host name: selected, but sessions refuse it until DNS (I5).
+    // Custom relay profile with a host name: selected, and (I5) supported; the owner resolves it.
     ProfileStore home = s; home.selected = "custom:home";
     { NativeConfig c = base; CHECK(apply_server_selection(c, &home, nullptr, nullptr) == ConfigStatus::ok);
-      CHECK(c.profile.transport == ServerTransport::relay && c.profile.host == "relay.example.org" && !session_supported(c.profile));
+      CHECK(c.profile.transport == ServerTransport::relay && c.profile.host == "relay.example.org" && session_supported(c.profile));
       CHECK(c.lan.server.ipv4 == base.lan.server.ipv4); }                       // LAN settings untouched.
     // Official: the cache wins over the bundled list; the bundled list fills gaps.
     ProfileStore off = s; off.selected = "official:socom.cc";
@@ -210,7 +210,7 @@ void selection() {
     { NativeConfig c = bare; CHECK(apply_server_selection(c, nullptr, &cached, nullptr) == ConfigStatus::no_profile); }
     { NativeConfig c = bare; CHECK(apply_server_selection(c, &lan, &cached, nullptr) == ConfigStatus::no_profile); }
     off.selected = "official:socom.cc";
-    { NativeConfig c = bare; CHECK(apply_server_selection(c, &off, &cached, nullptr) == ConfigStatus::ok && c.profile.transport == ServerTransport::relay && !session_supported(c.profile)); }
+    { NativeConfig c = bare; CHECK(apply_server_selection(c, &off, &cached, nullptr) == ConfigStatus::ok && c.profile.transport == ServerTransport::relay && session_supported(c.profile)); }   // I5: official relay by name.
     { NativeConfig c = bare; CHECK(apply_server_selection(c, &box, nullptr, nullptr) == ConfigStatus::ok && c.lan.server.port == 27400 && session_supported(c.profile)); }
 }
 
@@ -220,11 +220,15 @@ void gating() {
     p.transport = ServerTransport::relay; p.port_offset = 10000;
     const TransportProfile r = transport_profile(p);
     CHECK(r.relay && !r.direct_ipv4 && r.local_offset == 10000 && r.remote_offset == 10000);
-    // I4: the relay transport profile is valid; a session needs an IPv4-literal host under the LAN
-    // address policy (host names and public addresses arrive in I5).
+    // I5: a relay session needs a host name (resolved per session) or an IPv4 literal the internet
+    // policy accepts: private or public, never loopback, link-local, multicast or reserved.
     CHECK(validate_transport_profile(r) == Status::ok && !session_supported(p));          // No host.
-    p.host = "relay.example.org"; CHECK(!session_supported(p));                          // DNS: I5.
-    p.host = "203.0.113.7"; CHECK(!session_supported(p));                                // Public: I5.
+    p.host = "relay.example.org"; CHECK(session_supported(p));                           // Host name.
+    p.host = "203.0.113.7"; CHECK(session_supported(p));                                 // Public literal.
+    p.host = "100.64.1.2"; CHECK(session_supported(p));                                  // CGNAT space.
+    for (const char* bad : {"127.0.0.1", "0.0.0.0", "169.254.1.1", "224.0.0.1", "255.255.255.255", "240.1.2.3", "bad_host", "-x.example"}) {
+        p.host = bad; CHECK(!session_supported(p));
+    }
     p.host = "192.168.1.10"; CHECK(session_supported(p));
     p.relay_port = 0; CHECK(!session_supported(p)); p.relay_port = kDefaultRelayPort;
     p.pro_port = 0; CHECK(!session_supported(p)); p.pro_port = kDefaultProPort;

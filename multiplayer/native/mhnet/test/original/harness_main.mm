@@ -266,6 +266,37 @@ private:
     World& w_; Hunter self_; Ip server_, announced_, seen_; std::vector<Conn> conns_; int next_fd_{100};
 };
 
+// I5: the harness's name service for the iPad's relay profile. The owner polls it from its own
+// thread (inside a gated step); each answer arrives after a fixed delay of harness time. Only the one
+// configured name exists; any other name fails as "no such name". Records the threads involved.
+class HarnessResolver final : public mhnet::HostResolver {
+public:
+    HarnessResolver(World& w, std::string name, Ip ip, std::uint64_t delay_ms)
+        : w_(w), name_(std::move(name)), ip_(ip), delay_us_(delay_ms * 1000), main_(std::this_thread::get_id()) {}
+    std::uint64_t start(std::string_view host) noexcept override {
+        std::lock_guard<std::mutex> l(m_);
+        if (std::this_thread::get_id() == main_) ++on_main;
+        lookups.push_back({std::string(host), w_.now_us}); return lookups.size();
+    }
+    mhnet::ResolveResult poll(std::uint64_t t) noexcept override {
+        std::lock_guard<std::mutex> l(m_);
+        if (std::this_thread::get_id() == main_) ++on_main;
+        mhnet::ResolveResult r{}; r.state = mhnet::ResolveState::failed; r.status = mhnet::Status::invalid_argument;
+        if (t == 0 || t > lookups.size() || lookups[t - 1].done) return r;
+        auto& q = lookups[t - 1];
+        if (w_.now_us < q.started_us + delay_us_) { ++pending_polls; return {}; }
+        q.done = true; q.answered_us = w_.now_us;
+        if (q.host != name_) { r.status = mhnet::Status::not_found; r.error = 8; return r; }
+        r.state = mhnet::ResolveState::resolved; r.status = mhnet::Status::ok; r.ipv4_count = 1;
+        std::copy(ip_.begin(), ip_.end(), r.address.begin()); return r;
+    }
+    void cancel(std::uint64_t t) noexcept override { std::lock_guard<std::mutex> l(m_); if (t && t <= lookups.size()) lookups[t - 1].done = true; }
+    struct Lookup { std::string host; std::uint64_t started_us{}; bool done{}; std::uint64_t answered_us{}; };
+    std::vector<Lookup> lookups; std::size_t on_main{}, pending_polls{};
+private:
+    std::mutex m_; World& w_; std::string name_; Ip ip_; std::uint64_t delay_us_; std::thread::id main_;
+};
+
 class Interfaces final : public mhnet::LocalInterfaceSource {
 public:
     explicit Interfaces(Ip ip) : ip_(ip) {}
@@ -515,11 +546,14 @@ struct RelayOptions {
     bool relay_only{true};     // PRO CONNECT records carry synthetic ids instead of IPv4 addresses.
     bool auto_accept{true};    // PPSSPP master's background accept queue (false: 1.20.4).
     SimPostoffice::Config server{};
-    // I4: the first hunter is the iPad running its real MHNet with a relay server profile. Until
-    // I5's address policy, a relay profile needs a LAN-policy IPv4 literal, so these scenarios
-    // place the relay (and the PRO server) on a private routed address outside every NAT.
+    // I4: the first hunter is the iPad running its real MHNet with a relay server profile. I5: the
+    // internet address policy accepts the public relay address (and a private one, for a
+    // self-hosted relay); with `host`, the profile names the server and the harness resolver
+    // answers the lookup after `resolve_delay_ms` of harness time.
     bool mhnet{};
     Ip server_ip{kRelayIp};
+    std::string host{};
+    std::uint64_t resolve_delay_ms{};
 };
 const Ip kPrivateRelayIp{172, 16, 0, 1};
 
@@ -529,7 +563,7 @@ public:
         w_.verbose = verbose;
         w_.native_alias = [](const Mac& m) { return alias_of(m); };
         internet_ = internet != nullptr; mhnet_internet_ = internet && internet->mhnet;
-        if (internet) server_ip_ = internet->server_ip;
+        if (internet) { server_ip_ = internet->server_ip; host_ = internet->host; resolve_delay_ms_ = internet->resolve_delay_ms; }
         for (std::size_t i = 0; i < members.size(); ++i) {
             Hunter h{members[i].name, {0x02, 0x4d, 0x48, 0x00, 0x00, static_cast<std::uint8_t>(0x10 + i)}, {10, 0, 0, static_cast<std::uint8_t>(20 + i)}, members[i].psp};
             w_.net.add_host(h.ip); hunters_.push_back(h);
@@ -594,7 +628,7 @@ public:
             // I4: servers.json beside mhnet.json selects a custom relay profile (default offset 10000,
             // relay port 27313), exactly as the app's selector would store it.
             const std::string store = "{ \"schema\": 1, \"selected\": \"custom:relay\", \"custom\": [ { \"id\": \"relay\", \"name\": \"Harness relay\", \"host\": \"" +
-                                      ip_text(server_ip_) + "\", \"transport\": \"relay\" } ] }";
+                                      (host_.empty() ? ip_text(server_ip_) : host_) + "\", \"transport\": \"relay\" } ] }";
             FILE* sf = std::fopen((g_artifacts + "/servers.json").c_str(), "wb"); std::fputs(store.c_str(), sf); std::fclose(sf);
         }
         const Ip pro_server = mhnet_internet_ ? server_ip_ : Ip{10, 0, 0, 1};
@@ -604,6 +638,7 @@ public:
         e.config_path = path; e.calls = pro_; e.interfaces = ifs_; e.clock = clock_;
         e.thread.busy_interval_ms = 1000; e.thread.idle_interval_ms = 1000;   // Maximum allowed; a timed wake-up still waits at the clock gate.
         e.lobby_mode = mn::LobbyUdpMode::bidirectional; e.udp_calls = udp_; e.questnet = true; e.tcp_calls = tcp_;
+        if (mhnet_internet_ && !host_.empty()) { resolver_ = new HarnessResolver(w_, host_, server_ip_, resolve_delay_ms_); e.resolver = resolver_; }   // Leaked with the runtime.
         if (!mhnet_native_test_reset_runtime(e)) throw GuestError("MHNet runtime reset failed");
         [g_ authenticatePlayer];
     }
@@ -729,10 +764,13 @@ private:
     std::unique_ptr<SimPostoffice> relay_;
     bool internet_{}, mhnet_internet_{};
     Ip server_ip_{kRelayIp};
+    std::string host_{}; std::uint64_t resolve_delay_ms_{};
     std::vector<ProMember> records_;
     std::unique_ptr<SubjectBackend> subject_backend_;
     GatedClock* clock_{};
     TcpSeam* tcp_{}; UdpSeam* udp_{}; ProSeam* pro_{}; Interfaces* ifs_{};
+public:
+    HarnessResolver* resolver_{};                    // I5: set when the relay profile names its host.
 };
 
 // Phase 2 property: PRO membership is authoritative for the iPad's hall roster. getMatchPlayers:
@@ -981,7 +1019,7 @@ void relay_health(Run& run, const std::string& label) {
 // Four hunters: the iPad and PSP1 share one public IPv4; relay_only ids; fragmented server output.
 void relay_mhnet_scenario(const Images& img, GameCenterSupport* g, bool verbose) {
     std::printf("\n== relay_mhnet: the iPad's real MHNet and three PSPs over SimPostoffice behind NATs\n");
-    RelayOptions o; o.mhnet = true; o.server_ip = kPrivateRelayIp; o.server.chunk = 64;
+    RelayOptions o; o.mhnet = true; o.server.chunk = 64;                       // I5: public relay address.
     Run run(img, {{"iPad", false, kNatShared}, {"PSP1", true, kNatShared}, {"PSP2", true, kNatThird}, {"PSP3", true, kNatFourth}}, g, verbose, &o);
     auto* po = run.relay(); auto* owner = mhnet_native_test_owner();
     mhnet_relay_hall(run); owner = mhnet_native_test_owner();
@@ -1037,7 +1075,7 @@ void relay_mhnet_scenario(const Images& img, GameCenterSupport* g, bool verbose)
 // Two hunters on different NATs, three quests with alternating return order.
 void relay_mhnet_two_scenario(const Images& img, GameCenterSupport* g, bool verbose) {
     std::printf("\n== relay_mhnet_two: the iPad's real MHNet and one PSP over SimPostoffice\n");
-    RelayOptions o; o.mhnet = true; o.server_ip = kPrivateRelayIp;
+    RelayOptions o; o.mhnet = true; o.server_ip = kPrivateRelayIp;             // A self-hosted relay on a private address.
     Run run(img, {{"iPad", false, kNatShared}, {"PSP1", true, kNatThird}}, g, verbose, &o);
     mhnet_relay_hall(run);
     connect_quest(run, "quest 1"); return_all(run, {1, 0}, "quest 1"); hall_resync(run, "after quest 1");   // PSP first.
@@ -1050,7 +1088,7 @@ void relay_mhnet_two_scenario(const Images& img, GameCenterSupport* g, bool verb
 // same public address for both. MHNet admits and routes them by MAC.
 void relay_mhnet_three_scenario(const Images& img, GameCenterSupport* g, bool verbose) {
     std::printf("\n== relay_mhnet_three: two PSPs share one PRO address (no relay_only)\n");
-    RelayOptions o; o.mhnet = true; o.server_ip = kPrivateRelayIp; o.relay_only = false;
+    RelayOptions o; o.mhnet = true; o.relay_only = false;                      // I5: public relay address.
     Run run(img, {{"iPad", false, kNatPhone}, {"PSP1", true, kNatShared}, {"PSP2", true, kNatShared}}, g, verbose, &o);
     expect(run.record(1).ip == run.record(2).ip, "PRO announces one address for PSP1 and PSP2");
     mhnet_relay_hall(run);
@@ -1074,7 +1112,7 @@ void relay_mhnet_three_scenario(const Images& img, GameCenterSupport* g, bool ve
 // accepts relay notices itself, one at a time (§17.3 finding 2), so the server's connect limit is met.
 void relay_mhnet_window_scenario(const Images& img, GameCenterSupport* g, bool verbose) {
     std::printf("\n== relay_mhnet_window: the iPad listens over the relay while its game is paused 7 s\n");
-    RelayOptions o; o.mhnet = true; o.server_ip = kPrivateRelayIp;
+    RelayOptions o; o.mhnet = true;                                            // I5: public relay address.
     Run run(img, {{"iPad", false, kNatShared}, {"PSP1", true, kNatThird}}, g, verbose, &o);
     auto* po = run.relay();
     mhnet_relay_hall(run);
@@ -1095,7 +1133,33 @@ void relay_mhnet_window_scenario(const Images& img, GameCenterSupport* g, bool v
     relay_health(run, "window");
 }
 
+// I5: the relay profile names its server. The lookup runs off the game's thread and answers after
+// 500 ms of harness time; the game keeps running frames meanwhile. PRO and relay use the resolved
+// public address; one lookup per session; no name or address in MHNet's diagnostics.
+void relay_mhnet_dns_scenario(const Images& img, GameCenterSupport* g, bool verbose) {
+    std::printf("\n== relay_mhnet_dns: the iPad's relay profile names its server; MHNet resolves it off the game thread\n");
+    RelayOptions o; o.mhnet = true; o.host = "relay.harness.test"; o.resolve_delay_ms = 500;
+    Run run(img, {{"iPad", false, kNatShared}, {"PSP1", true, kNatThird}}, g, verbose, &o);
+    mhnet_relay_hall(run);
+    auto* dns = run.resolver_;
+    expect(dns && dns->lookups.size() == 1 && dns->lookups[0].host == "relay.harness.test" && dns->on_main == 0,
+           "the relay host name was looked up once, and never on the game's thread");
+    expect(dns && dns->lookups[0].done && dns->lookups[0].answered_us - dns->lookups[0].started_us >= 500000 && dns->pending_polls > 0,
+           "the lookup answered after 500 ms of harness time; the owner polled it meanwhile without blocking");
+    const auto st = mhnet_native_test_owner()->stats();
+    expect(st.resolve_started == 1 && st.resolve_resolved == 1 && st.resolve_failed == 0 && st.resolve_last_count == 1,
+           "owner counters: one lookup started and resolved");
+    bool pro_at_resolved = false;
+    for (const auto* s : run.relay()->live(run.hunter(0).mac)) pro_at_resolved = pro_at_resolved || s->kind == SimPostoffice::Kind::pdp;
+    expect(pro_at_resolved && run.world().pro.by_mac(run.hunter(0).mac), "PRO login and relay sessions reached the resolved public address");
+    connect_quest(run, "quest 1"); return_all(run, {1, 0}, "quest 1"); hall_resync(run, "after quest 1");
+    connect_quest(run, "quest 2"); return_all(run, {0, 1}, "quest 2"); hall_resync(run, "after quest 2");
+    expect(mhnet_native_test_owner()->stats().resolve_started == 1, "quests in the same session do not resolve again (one lookup per session)");
+    relay_health(run, "dns");
+}
+
 void scenario(const Images& img, GameCenterSupport* g, bool verbose, const std::string& name) {
+    if (name == "relay_mhnet_dns") return relay_mhnet_dns_scenario(img, g, verbose);
     if (name == "relay_mhnet") return relay_mhnet_scenario(img, g, verbose);
     if (name == "relay_mhnet_window") return relay_mhnet_window_scenario(img, g, verbose);
     if (name == "relay_mhnet_two") return relay_mhnet_two_scenario(img, g, verbose);
@@ -1192,7 +1256,7 @@ int main(int argc, char** argv) {
             if (only.empty()) only = "two";
             static const std::set<std::string> known{"two", "native", "three", "four", "psp_first", "ipad_first", "disconnect", "control",
                                                      "relay_protocol", "relay", "relay_window_master", "relay_window_120", "relay_p2p_nat",
-                                                     "relay_mhnet", "relay_mhnet_two", "relay_mhnet_three", "relay_mhnet_window"};
+                                                     "relay_mhnet", "relay_mhnet_two", "relay_mhnet_three", "relay_mhnet_window", "relay_mhnet_dns"};
             if (!known.count(only)) throw GuestError("unknown scenario: " + only);
             scenario(img, g, verbose, only);
         } catch (const std::exception& e) {
