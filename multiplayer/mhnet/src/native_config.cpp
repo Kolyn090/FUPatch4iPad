@@ -1,5 +1,6 @@
 #include "mhnet/native_config.hpp"
 #include "mhnet/identity.hpp"
+#include "json_subset.hpp"
 
 #include <algorithm>
 #include <cerrno>
@@ -10,104 +11,19 @@
 
 namespace mhnet::native {
 namespace {
-// Minimal strict JSON subset: objects, arrays, ASCII strings, non-negative integers and the
-// literals true/false/null. Depth-limited; duplicate keys rejected.
-struct Value {
-    enum class Kind : std::uint8_t { object, array, string, number, literal } kind{Kind::literal};
-    std::vector<std::pair<std::string, Value>> members{};
-    std::vector<Value> items{};
-    std::string text{};
-    std::uint64_t number{};
-};
+using Value = detail::JsonValue;
+using detail::json_member;
 
-class Parser {
-public:
-    explicit Parser(std::string_view s) : s_(s) {}
-    ConfigStatus document(Value& out) {
-        skip();
-        if (at_ >= s_.size() || s_[at_] != '{') return ConfigStatus::malformed;
-        auto st = value(out, 0); if (st != ConfigStatus::ok) return st;
-        skip();
-        return at_ == s_.size() ? ConfigStatus::ok : ConfigStatus::malformed;
-    }
-private:
-    static constexpr int kMaxDepth = 4;
-    std::string_view s_; std::size_t at_{};
-    void skip() { while (at_ < s_.size() && (s_[at_] == ' ' || s_[at_] == '\t' || s_[at_] == '\n' || s_[at_] == '\r')) ++at_; }
-    bool eat(char c) { skip(); if (at_ < s_.size() && s_[at_] == c) { ++at_; return true; } return false; }
-    ConfigStatus string(std::string& out) {
-        if (at_ >= s_.size() || s_[at_] != '"') return ConfigStatus::malformed;
-        ++at_; std::string r;
-        while (at_ < s_.size()) {
-            const auto c = static_cast<unsigned char>(s_[at_++]);
-            if (c == '"') { out = std::move(r); return ConfigStatus::ok; }
-            if (c == '\\') {
-                if (at_ >= s_.size()) return ConfigStatus::malformed;
-                const char e = s_[at_++];
-                if (e == '"' || e == '\\' || e == '/') { r.push_back(e); continue; }
-                return ConfigStatus::malformed;            // \u, \n, ... not accepted (ASCII only).
-            }
-            if (c < 0x20 || c > 0x7e) return ConfigStatus::malformed;
-            r.push_back(static_cast<char>(c));
-            if (r.size() > kMaxConfigBytes) return ConfigStatus::malformed;
-        }
-        return ConfigStatus::malformed;
-    }
-    ConfigStatus value(Value& out, int depth) {
-        if (depth > kMaxDepth) return ConfigStatus::malformed;
-        skip(); if (at_ >= s_.size()) return ConfigStatus::malformed;
-        const char c = s_[at_];
-        if (c == '{') {
-            ++at_; out.kind = Value::Kind::object;
-            if (eat('}')) return ConfigStatus::ok;
-            for (;;) {
-                skip(); std::string key; auto st = string(key); if (st != ConfigStatus::ok) return st;
-                for (const auto& m : out.members) if (m.first == key) return ConfigStatus::duplicate_key;
-                if (!eat(':')) return ConfigStatus::malformed;
-                Value v; st = value(v, depth + 1); if (st != ConfigStatus::ok) return st;
-                out.members.emplace_back(std::move(key), std::move(v));
-                if (eat(',')) continue;
-                return eat('}') ? ConfigStatus::ok : ConfigStatus::malformed;
-            }
-        }
-        if (c == '[') {
-            ++at_; out.kind = Value::Kind::array;
-            if (eat(']')) return ConfigStatus::ok;
-            for (;;) {
-                Value v; auto st = value(v, depth + 1); if (st != ConfigStatus::ok) return st;
-                out.items.push_back(std::move(v));
-                if (eat(',')) continue;
-                return eat(']') ? ConfigStatus::ok : ConfigStatus::malformed;
-            }
-        }
-        if (c == '"') { out.kind = Value::Kind::string; return string(out.text); }
-        if (c >= '0' && c <= '9') {
-            const std::size_t begin = at_; std::uint64_t n = 0;
-            while (at_ < s_.size() && s_[at_] >= '0' && s_[at_] <= '9') {
-                if (at_ - begin >= 10) return ConfigStatus::malformed;
-                n = n * 10U + static_cast<std::uint64_t>(s_[at_] - '0'); ++at_;
-            }
-            if (at_ - begin > 1 && s_[begin] == '0') return ConfigStatus::malformed;
-            if (at_ < s_.size() && (s_[at_] == '.' || s_[at_] == 'e' || s_[at_] == 'E')) return ConfigStatus::malformed;
-            out.kind = Value::Kind::number; out.number = n; return ConfigStatus::ok;
-        }
-        for (const char* lit : {"true", "false", "null"}) {
-            const std::string_view l(lit);
-            if (s_.substr(at_, l.size()) == l) { at_ += l.size(); out.kind = Value::Kind::literal; out.text = lit; return ConfigStatus::ok; }
-        }
-        return ConfigStatus::malformed;   // Signs, fractions, NaN, comments, BOM, ...
-    }
-};
-
-const Value* member(const Value& object, std::string_view key) {
-    for (const auto& m : object.members) if (m.first == key) return &m.second;
-    return nullptr;
-}
+const Value* member(const Value& object, std::string_view key) { return json_member(object, key); }
 
 ConfigStatus address(const Value* v, Ipv4Address& out) {
     if (!v) return ConfigStatus::missing_field;
     if (v->kind != Value::Kind::string) return ConfigStatus::wrong_type;
     return parse_ipv4(v->text, out) == Status::ok ? ConfigStatus::ok : ConfigStatus::invalid_address;
+}
+
+std::string ipv4_text(const Ipv4Address& ip) {
+    return std::to_string(ip[0]) + "." + std::to_string(ip[1]) + "." + std::to_string(ip[2]) + "." + std::to_string(ip[3]);
 }
 
 int hex(char c) {
@@ -129,6 +45,8 @@ const char* config_status_name(ConfigStatus s) noexcept {
         case ConfigStatus::invalid_address: return "invalid_address"; case ConfigStatus::invalid_policy: return "invalid_policy";
         case ConfigStatus::invalid_mac: return "invalid_mac"; case ConfigStatus::invalid_nickname: return "invalid_nickname";
         case ConfigStatus::invalid_hall: return "invalid_hall"; case ConfigStatus::ambiguous_hall: return "ambiguous_hall";
+        case ConfigStatus::invalid_profile: return "invalid_profile"; case ConfigStatus::unknown_profile: return "unknown_profile";
+        case ConfigStatus::invalid_server_list: return "invalid_server_list"; case ConfigStatus::no_profile: return "no_profile";
     }
     return "unknown";
 }
@@ -154,13 +72,15 @@ bool native_custom_descriptor(std::uint32_t hall, RoomSelection& out) noexcept {
 
 ConfigStatus parse_native_config(std::string_view text, NativeConfig& out) {
     if (text.size() > kMaxConfigBytes) return ConfigStatus::too_large;
-    Value root; Parser parser(text);
+    Value root; detail::JsonReader parser(text, detail::JsonMode{});
     auto st = parser.document(root); if (st != ConfigStatus::ok) return st;
     // Required: schema, server. Everything else has a default (automatic network configuration):
     // port 27312, local = route to the server (resolved per session), peers = PRO membership,
     // mac = persistent per installation (filled by the loader), nickname "MHNet", hall 24000.
-    static constexpr std::string_view kKeys[] = {"schema", "server"};
-    static constexpr std::string_view kOptional[] = {"port", "local", "peers", "mac", "nickname", "halls",
+    // I1: schema 2 is schema 1 with "server" optional. Without it there is no legacy LAN profile,
+    // and the server comes from the selected profile (servers.json, server_profile.hpp).
+    static constexpr std::string_view kKeys[] = {"schema"};
+    static constexpr std::string_view kOptional[] = {"server", "port", "local", "peers", "mac", "nickname", "halls",
         "lobby_udp", "lobby_capture", "lobby_receive_fidelity", "lobby_send_fidelity", "hunter_diagnostic", "questnet"};
     for (const auto& m : root.members) {
         if (std::find(std::begin(kKeys), std::end(kKeys), m.first) == std::end(kKeys) &&
@@ -169,11 +89,15 @@ ConfigStatus parse_native_config(std::string_view text, NativeConfig& out) {
     for (const auto key : kKeys) if (!member(root, key)) return ConfigStatus::missing_field;
 
     const Value* schema = member(root, "schema");
+    const bool has_server = member(root, "server") != nullptr;
+    // Without "server", only schema 2 continues; every other case keeps schema 1's missing_field.
+    if (!has_server && !(schema->kind == Value::Kind::number && schema->number == kConfigSchemaProfiles)) return ConfigStatus::missing_field;
     if (schema->kind != Value::Kind::number) return ConfigStatus::wrong_type;
-    if (schema->number != kConfigSchema) return ConfigStatus::unsupported_schema;
+    if (schema->number != kConfigSchema && schema->number != kConfigSchemaProfiles) return ConfigStatus::unsupported_schema;
+    if (!has_server && (member(root, "port") || member(root, "local") || member(root, "peers"))) return ConfigStatus::missing_field;
 
     NativeConfig cfg;
-    st = address(member(root, "server"), cfg.lan.server.ipv4); if (st != ConfigStatus::ok) return st;
+    if (has_server) { st = address(member(root, "server"), cfg.lan.server.ipv4); if (st != ConfigStatus::ok) return st; }
     const auto is_auto = [](const Value* v) { return v && v->kind == Value::Kind::string && v->text == "auto"; };
     if (const Value* local = member(root, "local"); local && !is_auto(local)) {
         st = address(local, cfg.lan.local); if (st != ConfigStatus::ok) return st;
@@ -192,7 +116,17 @@ ConfigStatus parse_native_config(std::string_view text, NativeConfig& out) {
         }
         cfg.lan.peer_count = peers->items.size();
     }
-    if (validate_lan_template(cfg.lan) != Status::ok) return ConfigStatus::invalid_policy;
+    if (has_server) {
+        if (validate_lan_template(cfg.lan) != Status::ok) return ConfigStatus::invalid_policy;
+        // The legacy LAN profile: exactly today's LAN behaviour (direct transport, offset 0).
+        cfg.has_lan_server = true;
+        cfg.profile = ServerProfile{};
+        cfg.profile.id = kLegacyLanProfileId; cfg.profile.name = "LAN";
+        cfg.profile.host = ipv4_text(cfg.lan.server.ipv4); cfg.profile.pro_port = cfg.lan.server.port;
+    } else {
+        cfg.lan.server.port = 0;                 // No LAN server; a profile must be selected.
+        cfg.profile = ServerProfile{}; cfg.profile.id.clear();
+    }
 
     if (const Value* mac = member(root, "mac"); mac && !is_auto(mac)) {
         if (mac->kind != Value::Kind::string) return ConfigStatus::wrong_type;

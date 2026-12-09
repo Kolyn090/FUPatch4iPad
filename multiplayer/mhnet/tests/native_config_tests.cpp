@@ -100,7 +100,8 @@ void hall_rules() {
 }
 
 void field_rules() {
-    CHECK(parse(with("\"schema\": 1", "\"schema\": 2")) == ConfigStatus::unsupported_schema);
+    CHECK(parse(with("\"schema\": 1", "\"schema\": 3")) == ConfigStatus::unsupported_schema);
+    CHECK(parse(with("\"schema\": 1", "\"schema\": 0")) == ConfigStatus::unsupported_schema);
     CHECK(parse(with("\"schema\": 1", "\"schema\": \"1\"")) == ConfigStatus::wrong_type);
     CHECK(parse(with("\"schema\": 1,", "")) == ConfigStatus::missing_field);
     CHECK(parse(with("\"schema\": 1,", "\"schema\": 1, \"extra\": 1,")) == ConfigStatus::unknown_key);
@@ -166,7 +167,7 @@ void file_loading() {
     auto write = [&](const std::string& text) { FILE* f = std::fopen(path.c_str(), "wb"); CHECK(f != nullptr); std::fwrite(text.data(), 1, text.size(), f); std::fclose(f); };
     write(kValid); CHECK(load_native_config(path.c_str(), c) == ConfigStatus::ok && c.hall.hall == 24000);
     write(std::string(kMaxConfigBytes + 10, ' ')); CHECK(load_native_config(path.c_str(), c) == ConfigStatus::too_large);
-    write("{\"schema\":2}"); NativeConfig keep; keep.nickname = "keep";
+    write("{\"schema\":3}"); NativeConfig keep; keep.nickname = "keep";
     CHECK(load_native_config(path.c_str(), keep) != ConfigStatus::ok && keep.nickname == "keep");
     std::remove(path.c_str()); rmdir(dir);
 }
@@ -208,6 +209,32 @@ void fidelity_fields() {
     for(const char* bad : {"1","\"true\"","null"}) CHECK(parse(with(at,at+" \"lobby_receive_fidelity\": "+bad+","))==ConfigStatus::wrong_type);
     CHECK(parse(with(at,at+" \"lobby_receive_fidelity\": true, \"lobby_receive_fidelity\": false,"))==ConfigStatus::duplicate_key);
 }
-void suite() { fidelity_fields(); lobby_fields(); valid(); descriptor_formula(); hall_rules(); field_rules(); syntax_and_bounds(); file_loading(); }
+// I1 backward compatibility: every schema 1 file yields the legacy LAN profile with exactly the
+// LAN values it always had; schema 2 is schema 1 with "server" optional.
+void server_profiles() {
+    NativeConfig c; CHECK(parse_native_config(kValid, c) == ConfigStatus::ok);
+    CHECK(c.has_lan_server && c.profile.id == kLegacyLanProfileId && c.profile.source == ProfileSource::legacy_lan);
+    CHECK(c.profile.transport == ServerTransport::lan && c.profile.host == "192.168.1.10" && c.profile.pro_port == 27312 && c.profile.port_offset == 0);
+    NativeConfig a; CHECK(parse_native_config("{\"schema\":1,\"server\":\"10.0.0.3\",\"port\":1}", a) == ConfigStatus::ok);
+    CHECK(a.profile.host == "10.0.0.3" && a.profile.pro_port == 1 && (a.lan.server.ipv4 == Ipv4Address{10,0,0,3}));
+    // The example shipped with the native integration still parses once filled in.
+    CHECK(parse("{\n  \"schema\": 1,\n  \"server\": \"192.168.0.2\"\n}") == ConfigStatus::ok);
+    // Schema 1 keeps "server" required, whatever else is wrong.
+    CHECK(parse("{\"schema\":1}") == ConfigStatus::missing_field && parse("{\"schema\":\"1\"}") == ConfigStatus::missing_field);
+    CHECK(parse("{\"schema\":3}") == ConfigStatus::missing_field);
+    // Profile keys are not mhnet.json keys (they live in servers.json).
+    CHECK(parse(with("\"schema\": 1,", "\"schema\": 1, \"selected\": \"lan\",")) == ConfigStatus::unknown_key);
+    CHECK(parse(with("\"schema\": 1,", "\"schema\": 1, \"relay_port\": 27313,")) == ConfigStatus::unknown_key);
+    // Schema 2: identical to schema 1 with a server; without one, no LAN profile and no LAN fields.
+    NativeConfig two; CHECK(parse_native_config(with("\"schema\": 1", "\"schema\": 2"), two) == ConfigStatus::ok);
+    CHECK(two.has_lan_server && two.profile == c.profile && two.lan.peer_count == c.lan.peer_count && two.nickname == c.nickname);
+    NativeConfig bare; CHECK(parse_native_config("{\"schema\":2,\"nickname\":\"Remote\"}", bare) == ConfigStatus::ok);
+    CHECK(!bare.has_lan_server && bare.profile.id.empty() && bare.nickname == "Remote" && bare.mac_auto && bare.lan.server.port == 0);
+    for (const char* lan_only : {"\"port\":27312", "\"local\":\"auto\"", "\"peers\":[]"})
+        CHECK(parse(std::string("{\"schema\":2,") + lan_only + "}") == ConfigStatus::missing_field);
+    CHECK(parse("{\"schema\":2,\"server\":\"8.8.8.8\"}") == ConfigStatus::invalid_policy);   // LAN rules unchanged.
+    CHECK(parse("{\"schema\":2,\"server\":\"socom.cc\"}") == ConfigStatus::invalid_address); // No host names in mhnet.json.
+}
+void suite() { server_profiles(); fidelity_fields(); lobby_fields(); valid(); descriptor_formula(); hall_rules(); field_rules(); syntax_and_bounds(); file_loading(); }
 }
 int main() { return test::run("native_config", suite); }

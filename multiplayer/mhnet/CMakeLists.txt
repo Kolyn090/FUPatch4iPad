@@ -4,7 +4,7 @@ project(mhnet VERSION 0.1.0 LANGUAGES CXX)
 add_library(mhnet STATIC src/identity.cpp src/registry.cpp src/room.cpp src/lobby_codec.cpp
     src/pro_protocol.cpp src/pro_control.cpp src/transport_types.cpp src/pdp_transport.cpp
     src/ptp_transport.cpp src/gameplay_framer.cpp src/gameplay_filter.cpp src/session.cpp src/lan_policy.cpp
-    src/hunter_diagnostic.cpp src/native_presence.cpp src/native_config.cpp src/native_adapter.cpp src/native_lobby.cpp src/native_receive_fidelity.cpp src/native_send_fidelity.cpp src/guild_card.cpp)
+    src/hunter_diagnostic.cpp src/native_presence.cpp src/native_config.cpp src/server_profile.cpp src/relay_codec.cpp src/native_adapter.cpp src/native_lobby.cpp src/native_receive_fidelity.cpp src/native_send_fidelity.cpp src/guild_card.cpp)
 target_include_directories(mhnet PUBLIC include)
 target_compile_features(mhnet PUBLIC cxx_std_17)
 set_target_properties(mhnet PROPERTIES CXX_EXTENSIONS OFF)
@@ -28,7 +28,7 @@ mhnet_warnings(mhnet_send_fidelity_check)
 
 include(CTest)
 if(BUILD_TESTING)
-    foreach(suite identity registry room lobby_codec hall_codec gameplay_filter pro_protocol pro_control pdp_transport ptp_transport session integration lan_policy hunter_diagnostic native_presence native_config native_adapter native_lobby native_receive_fidelity guild_card)
+    foreach(suite identity registry room lobby_codec hall_codec gameplay_filter pro_protocol pro_control pdp_transport ptp_transport session integration lan_policy hunter_diagnostic native_presence native_config server_profile relay_codec native_adapter native_lobby native_receive_fidelity guild_card)
         add_executable(mhnet_${suite}_tests tests/${suite}_tests.cpp)
         target_link_libraries(mhnet_${suite}_tests PRIVATE mhnet)
         set_target_properties(mhnet_${suite}_tests PROPERTIES CXX_EXTENSIONS OFF)
