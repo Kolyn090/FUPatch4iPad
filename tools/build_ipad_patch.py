@@ -1,5 +1,5 @@
 
-"""Build the experimental Phase 15-A MHFU iPad executable patch.
+"""Build the experimental MHFU iPad executable patch with lobby chat correction.
 
 This developer tool requires macOS and Xcode command-line tools.
 It does not modify the input executable or package an IPA.
@@ -27,13 +27,20 @@ SOURCE_SHA256 = (
 )
 
 RESULT_SHA256 = (
-    "6d7bab9083ed757ea71b2c454a48e2f1"
-    "3476804b71c0f4dc964ff5a72d3d738c"
+    "57ffbfe089f11d0691ad3ee950317431"
+    "810601b1de51879c2e8452d40e54918d"
 )
 
 UI_LAYOUT_HOOK = 0x1003A35D0
 UI_LAYOUT_CAVE = 0x10049E900
 UI_LAYOUT_SIZE = 200
+UI_CHAT_CAVE = 0x10049EB00
+UI_CHAT_SIZE = 120
+UI_CHAT_OFFSET = UI_CHAT_CAVE - UI_LAYOUT_CAVE
+UI_SHELL_CAVE = 0x10049EC00
+UI_SHELL_SIZE = 104
+UI_SHELL_OFFSET = UI_SHELL_CAVE - UI_LAYOUT_CAVE
+UI_LAYOUT_ASSEMBLED_SIZE = UI_SHELL_OFFSET + UI_SHELL_SIZE
 
 GESTURE_HOOK = 0x1003545D0
 GESTURE_CAVE = 0x10049EA00
@@ -204,13 +211,22 @@ def build_steps(
     ui_layout: bytes,
     gesture: bytes,
 ) -> list[dict]:
-    """Construct the seven verified binary patch steps."""
+    """Construct guarded steps, excluding the assembly gap around gesture code."""
 
-    if UI_LAYOUT_CAVE + len(ui_layout) > GESTURE_CAVE:
+    if UI_LAYOUT_CAVE + UI_LAYOUT_SIZE > GESTURE_CAVE:
         raise BuildError("UI layout helper overlaps gesture helper")
 
-    if len(ui_layout) != UI_LAYOUT_SIZE:
+    if len(ui_layout) != UI_LAYOUT_ASSEMBLED_SIZE:
         raise BuildError("Unexpected UI layout helper size")
+
+    if UI_CHAT_CAVE < GESTURE_CAVE + GESTURE_SIZE or UI_CHAT_CAVE + UI_CHAT_SIZE > 0x10049F000:
+        raise BuildError("Chat extension outside verified free region")
+
+    if UI_SHELL_CAVE < UI_CHAT_CAVE + UI_CHAT_SIZE or UI_SHELL_CAVE + UI_SHELL_SIZE > 0x10049ED00:
+        raise BuildError("Shell/bottle extension outside verified free region")
+
+    if any(ui_layout[UI_LAYOUT_SIZE:UI_CHAT_OFFSET]) or any(ui_layout[UI_CHAT_OFFSET + UI_CHAT_SIZE:UI_SHELL_OFFSET]):
+        raise BuildError("UI layout assembly gap must remain zero")
 
     if len(gesture) != GESTURE_SIZE:
         raise BuildError("Unexpected gesture helper size")
@@ -234,7 +250,7 @@ def build_steps(
             "ipad.ui_layout.cave",
             UI_LAYOUT_CAVE,
             bytes(UI_LAYOUT_SIZE),
-            ui_layout,
+            ui_layout[:UI_LAYOUT_SIZE],
         ),
         make_step(
             "ipad.gesture.hook",
@@ -262,6 +278,12 @@ def build_steps(
             "ipad.online_guild.lobi_view_attachment", 0x1003DF09C,
             bytes.fromhex("7ede0294"), bytes.fromhex("1f2003d5"),  # bl objc_msgSend -> nop
         ),
+        make_step(
+            "ipad.chat.cave", UI_CHAT_CAVE,
+            bytes(UI_CHAT_SIZE), ui_layout[UI_CHAT_OFFSET:UI_CHAT_OFFSET + UI_CHAT_SIZE],
+        ),
+        make_step("ipad.shell_bottle.cave", UI_SHELL_CAVE,
+                  bytes(UI_SHELL_SIZE), ui_layout[UI_SHELL_OFFSET:]),
     ]
 
 
@@ -317,7 +339,7 @@ def apply_steps(
 
 
 def build_patch(source: bytes) -> tuple[bytes, list[dict]]:
-    """Build the Phase 15-A executable from the verified common baseline."""
+    """Build the chat-corrected executable from the verified common baseline."""
 
     actual_sha = sha256(source)
 
@@ -338,7 +360,7 @@ def build_patch(source: bytes) -> tuple[bytes, list[dict]]:
 
     if actual_sha != RESULT_SHA256:
         raise BuildError(
-            "Result does not match the expected Phase 15-A executable\n"
+            "Result does not match the expected iPad executable\n"
             f"Expected: {RESULT_SHA256}\n"
             f"Actual:   {actual_sha}"
         )
@@ -419,6 +441,8 @@ def main():
     print()
     print("Combined patch reproduced successfully")
     print("UI layout helper:", UI_LAYOUT_SIZE, "bytes")
+    print("Chat extension:", UI_CHAT_SIZE, "bytes")
+    print("Shell/bottle extension:", UI_SHELL_SIZE, "bytes")
     print("Gesture helper:", GESTURE_SIZE, "bytes")
     print("Binary patch steps:", len(steps))
     print("Output SHA-256:", sha256(result))

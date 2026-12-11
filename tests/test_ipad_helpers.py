@@ -20,7 +20,9 @@ def trace_layout(code, compact, geometry):
     w8 = equal = None
     for _ in range(len(code) // 4):
         offset = pc - builder.UI_LAYOUT_CAVE
-        if not 0 <= offset <= len(code) - 4:
+        if not (0 <= offset < builder.UI_LAYOUT_SIZE or
+                builder.UI_CHAT_OFFSET <= offset < builder.UI_CHAT_OFFSET + builder.UI_CHAT_SIZE or
+                builder.UI_SHELL_OFFSET <= offset <= len(code) - 4):
             raise AssertionError(f"Branch outside layout helper: {pc:#x}")
         word, = struct.unpack_from("<I", code, offset)
         if word == 0xB9800088:  # ldrsw x8, [x4]
@@ -35,8 +37,15 @@ def trace_layout(code, compact, geometry):
         elif word & 0xFF8003FF == 0x7100011F:  # cmp w8, #imm
             imm = (word >> 10) & 0xfff
             equal = w8 == (imm << (12 if word & (1 << 22) else 0))
-        elif word & 0xFFE0001F == 0x52A00008:  # movz w8, #imm, lsl #16
-            w8 = ((word >> 5) & 0xffff) << 16
+        elif word & 0xFF80001F == 0x52800008:  # movz w8, #imm, lsl #shift
+            w8 = ((word >> 5) & 0xffff) << (((word >> 21) & 1) * 16)
+        elif word & 0xFF80001F == 0x72800008:  # movk w8, #imm, lsl #shift
+            shift = ((word >> 21) & 1) * 16
+            w8 = (w8 & ~(0xffff << shift)) | (((word >> 5) & 0xffff) << shift)
+        elif word & 0xFFC003FF == 0x51000108:  # sub w8, w8, #imm
+            w8 = (w8 - ((word >> 10) & 0xfff)) & 0xffffffff
+        elif word == 0x13887108:  # ror w8, w8, #28
+            w8 = ((w8 >> 28) | (w8 << 4)) & 0xffffffff
         elif word & 0xFF00001E == 0x54000000:  # b.eq / b.ne
             if equal == (word & 1 == 0):
                 pc += signed((word >> 5) & 0x7ffff, 19) * 4
@@ -58,11 +67,13 @@ class AssembledHelpersTest(unittest.TestCase):
     def setUpClass(cls):
         cls.layout = builder.assemble(builder.ASM_DIR / "ui_layout_hook.s")
 
-    def check_layout(self, signature, geometry_writes=(), compact_writes=()):
+    def check_layout(self, signature, geometry_writes=(), compact_writes=(), flags=None):
         compact = bytearray(range(0x40))
         geometry = bytearray(range(0x80))
         struct.pack_into("<4I", compact, 0, *signature[:4])
         struct.pack_into("<I", geometry, 0, signature[4])
+        if flags is not None:
+            struct.pack_into("<I", compact, 0x10, flags)
         expected_geometry = geometry.copy()
         expected_compact = compact.copy()
         for field, value in geometry_writes:
@@ -76,6 +87,39 @@ class AssembledHelpersTest(unittest.TestCase):
                              signed(signature[4], 32))
             self.assertEqual(geometry, expected_geometry)
             self.assertEqual(compact, expected_compact)
+
+    def test_chat(self):
+        dimensions = ((0x20, 76.5), (0x24, 121.5))
+        self.check_layout((0x800, 528, 528, 83, 99),
+                          ((0x10, 12.5), (0x14, 247.5), *dimensions),
+                          dimensions, flags=0x10001)
+
+    def test_chat_geometry84_unchanged(self):
+        self.check_layout((0x800, 528, 528, 84, 97), flags=0x10001)
+
+    def test_chat_signature_mismatches(self):
+        exact = (0x800, 528, 528, 83, 99)
+        for field in range(5):
+            miss = list(exact)
+            miss[field] ^= 1
+            with self.subTest(field=field):
+                self.check_layout(miss, flags=0x10001)
+        for flags in (0, 1, 0x10000, 0x10003, 0x80010001, 0xffffffff):
+            with self.subTest(flags=flags):
+                self.check_layout(exact, flags=flags)
+
+    def test_only_shared_identifier_mismatch_instruction_changed(self):
+        from mhfu_patch import manifest
+        # Pin the pre-chat Phase 15-A helper independently of the current manifest.
+        old_sha = '7f616d60c1102c0df069b0e30d398e1515ebd01efd33b82416013e0bbee38334'
+        old = bytearray(self.layout[:builder.UI_LAYOUT_SIZE])
+        # Original b.ne at 0x10049E968 -> 0x10049E95C.
+        struct.pack_into('<I', old, 0x68, 0x54FFFFA1)
+        self.assertEqual(hashlib.sha256(old).hexdigest(), old_sha)
+        # Manifest integration emits exactly this assembled main range.
+        profile = manifest.select_profile(manifest.load_set(), 'ipad-air-m2')
+        main = next(s for s in profile['steps'] if s['id'] == 'ipad.hamburger.cave')
+        self.assertEqual(bytes.fromhex(main['replace']), self.layout[:builder.UI_LAYOUT_SIZE])
 
     def test_hamburger(self):
         dimensions = ((0x20, 76.5), (0x24, 121.5))

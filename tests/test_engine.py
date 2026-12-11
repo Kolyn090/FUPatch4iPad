@@ -240,8 +240,7 @@ class LookAndPatchTest(unittest.TestCase):
             self.ipa, out, profile='ipad-air-m2')
 
         expected_sha = (
-            '6d7bab9083ed757ea71b2c454a48e2f1'
-            '3476804b71c0f4dc964ff5a72d3d738c'
+            '57ffbfe089f11d0691ad3ee950317431810601b1de51879c2e8452d40e54918d'
         )
 
         self.assertEqual(report['profile'], 'ipad-air-m2')

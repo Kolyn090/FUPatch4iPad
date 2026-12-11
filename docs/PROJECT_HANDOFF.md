@@ -1,3 +1,24 @@
+> **Phase17 shell/bottle correction — physical acceptance PASS (user report, December 11, 2026).**
+> Both buttons were physically tested on iPad Air M2 and confirmed fully working.
+> New physically verified UI baseline: `multiplayer/local/phase17/ipad-shell-bottle-r1/MHFU_mhnet_ipad_air_m2_shell_bottle_correction_r1_public_membership_r8.ipa`.
+> IPA SHA-256: `9f616ff38a942563aebe0087b4051b2c3940501ce5c6657f05d4988f8d907a42`.
+> Executable SHA-256: `379ffad6fa49a97552bdfb1cda28da6404074ae23c44a63d065d4615dc5ba6e1`.
+> Accepted chat and prior UI corrections retained. Existing MHNet r8 payload,
+> bundle identity and assets preserved; **MHNet acceptance status unchanged**.
+> Browser patcher rebuilt with automatic iPad Phase17 payloads. Vite-bundled engine
+> reproduces the accepted executable exactly; iPhone profiles and MHNet payloads retained.
+> Accepted IPA retained without rebuild; MHNet acceptance remains unchanged.
+> [Phase17 report](phases/research-phase17-shell-bottle.md).
+
+
+> **Gathering Hall chat UI correction — accepted; retained in the Phase17 baseline.**
+> Only layout23 slot19 / geometry83 (type99, ID800, atlas528/528, flags10001)
+> receives X12.5, Y247.5, dimensions76.5×121.5 and matching compact touch dimensions.
+> Geometry84, hamburger, shared buttons, gestures and visibility/action logic retained.
+> Main helper changes one mismatch branch; guarded120-byte extension at10049EB00.
+> Ordinary iPad manifest/builder hash and optional distribution hash metadata updated;
+> MHNet patch steps/runtime assets and iPhone profiles unchanged. No IPA, game, server,
+> physical experiment, commit or push. See [chat implementation report](phases/research-phase16-gathering-hall-chat.md).
 
 > **r8 distribution update — scoped manual PASS (operator report).** Hall-full presentation
 > now works in the observed r8 attempt. Both browser device profiles now include the

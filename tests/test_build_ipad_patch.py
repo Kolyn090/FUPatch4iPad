@@ -13,6 +13,8 @@ from tools.build_ipad_patch import (
     UI_LAYOUT_HOOK,
     UI_LAYOUT_CAVE,
     UI_LAYOUT_SIZE,
+    UI_LAYOUT_ASSEMBLED_SIZE,
+    UI_CHAT_CAVE, UI_CHAT_SIZE, UI_CHAT_OFFSET, UI_SHELL_SIZE, UI_SHELL_OFFSET,
     GESTURE_HOOK,
     GESTURE_CAVE,
     GESTURE_SIZE,
@@ -71,7 +73,11 @@ class TestMakeStep(unittest.TestCase):
 class TestBuildSteps(unittest.TestCase):
 
     def setUp(self):
-        self.ui_layout = bytes([0xAA]) * UI_LAYOUT_SIZE
+        self.ui_layout = (bytes([0xAA]) * UI_LAYOUT_SIZE
+                          + bytes(UI_CHAT_OFFSET - UI_LAYOUT_SIZE)
+                          + bytes([0xCC]) * UI_CHAT_SIZE
+                          + bytes(UI_SHELL_OFFSET - UI_CHAT_OFFSET - UI_CHAT_SIZE)
+                          + bytes([0xDD]) * UI_SHELL_SIZE)
         self.gesture = bytes([0xBB]) * GESTURE_SIZE
 
         self.steps = build_steps(
@@ -80,7 +86,7 @@ class TestBuildSteps(unittest.TestCase):
         )
 
     def test_step_count(self):
-        self.assertEqual(len(self.steps), 7)
+        self.assertEqual(len(self.steps), 9)
 
     def test_ui_layout_hook(self):
         step = self.steps[0]
@@ -105,7 +111,7 @@ class TestBuildSteps(unittest.TestCase):
         )
         self.assertEqual(
             bytes.fromhex(step["replace"]),
-            self.ui_layout,
+            self.ui_layout[:UI_LAYOUT_SIZE],
         )
 
     def test_gesture_hook(self):
@@ -140,7 +146,7 @@ class TestBuildSteps(unittest.TestCase):
             for step in self.steps
         )
 
-        self.assertEqual(total, 376)
+        self.assertEqual(total, 600)
 
     def test_online_guild_call_site(self):
         step = self.steps[6]
@@ -169,9 +175,11 @@ class TestBuildSteps(unittest.TestCase):
                     apply_steps(bad, [dimension, origin])
         self.assertEqual(self.steps, build_steps(self.ui_layout, self.gesture))
 
-    def test_layout_must_fit_before_gesture(self):
-        with self.assertRaisesRegex(BuildError, "overlaps gesture"):
-            build_steps(bytes(GESTURE_CAVE - UI_LAYOUT_CAVE + 4), self.gesture)
+    def test_assembly_gap_must_not_be_emitted(self):
+        bad = bytearray(self.ui_layout)
+        bad[GESTURE_CAVE - UI_LAYOUT_CAVE] = 1
+        with self.assertRaisesRegex(BuildError, "gap must remain zero"):
+            build_steps(bad, self.gesture)
 
     def test_invalid_ui_layout_size(self):
         with self.assertRaises(BuildError):
@@ -459,7 +467,7 @@ class TestBuildPatch(unittest.TestCase):
         ), patch(
             "tools.build_ipad_patch.assemble",
             side_effect=[
-                bytes(UI_LAYOUT_SIZE),
+                bytes(UI_LAYOUT_ASSEMBLED_SIZE),
                 bytes(GESTURE_SIZE),
             ],
         ), patch(
@@ -485,7 +493,7 @@ class TestBuildPatch(unittest.TestCase):
         ), patch(
             "tools.build_ipad_patch.assemble",
             side_effect=[
-                bytes(UI_LAYOUT_SIZE),
+                bytes(UI_LAYOUT_ASSEMBLED_SIZE),
                 bytes(GESTURE_SIZE),
             ],
         ), patch(
@@ -498,7 +506,7 @@ class TestBuildPatch(unittest.TestCase):
             )
 
         self.assertEqual(result, expected)
-        self.assertEqual(len(steps), 7)
+        self.assertEqual(len(steps), 9)
 
 
 if __name__ == "__main__":

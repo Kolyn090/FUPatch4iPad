@@ -10,6 +10,7 @@ ROOT=Path(__file__).resolve().parents[1]
 RUNTIME_SHA='2932e9eed64970be6a43d4c2bac355cee4b86361826ef4c2b864b86265a59037'
 R8_IPAD_SHA='33ef53b0348ceb295cc82bc2a89d9de962b23a1e38beab321f9dc3ac501918d6'
 R8_TARGETS={'ipad-air-m2':R8_IPAD_SHA,'iphone12-14':'1b1de4f3de1c040110277c1e1eee21ed3111160171380bacbcd4b55488a7f044'}
+CHAT_R8_IPAD_SHA='379ffad6fa49a97552bdfb1cda28da6404074ae23c44a63d065d4615dc5ba6e1'
 TARGETS={'ipad-air-m2':'25b49af0a1d88a699763e9ae3d7edb7eb0378454feaadd698957d36039b88f4d',
          'iphone12-14':'e21c20852fe8f06254ce5d5d0ce7c167c7e2ddec16ba65ce3d224e60b7c123f0'}
 def sha(b):return hashlib.sha256(b).hexdigest()
@@ -19,6 +20,19 @@ def executable(path):
         if len(names)!=1:raise ValueError('ambiguous executable')
         data=z.read(names[0])
     return macho.extract(data,macho.find_arm64(macho.analyze(data)))
+def add_ipad_chat(target):
+    """Carry guarded chat and shell/bottle UI deltas onto the historical r8 target."""
+    from tools import build_ipad_patch as ui
+    if sha(target)!=R8_IPAD_SHA:raise ValueError('unexpected pre-chat r8 executable')
+    helper=ui.assemble(ui.ASM_DIR/'ui_layout_hook.s')
+    steps=[ui.make_step('chat.dispatch',ui.UI_LAYOUT_CAVE+0x68,
+                        bytes.fromhex('a1ffff54'),helper[0x68:0x6c]),
+           ui.make_step('chat.extension',ui.UI_CHAT_CAVE,bytes(ui.UI_CHAT_SIZE),
+                        helper[ui.UI_CHAT_OFFSET:ui.UI_CHAT_OFFSET+ui.UI_CHAT_SIZE]),
+           ui.make_step('shell.extension',ui.UI_SHELL_CAVE,bytes(ui.UI_SHELL_SIZE),helper[ui.UI_SHELL_OFFSET:])]
+    result=ui.apply_steps(target,steps)
+    if sha(result)!=CHAT_R8_IPAD_SHA:raise ValueError('unexpected chat/r8 executable result')
+    return result
 def generate(args):
     raw=(ROOT/'patches/mhfu-ios.json').read_bytes(); m=json.loads(raw);source=executable(args.source_ipa)
     if sha(source) not in m['slice']['source_sha256']:raise ValueError('unrecognized original executable')
@@ -46,6 +60,7 @@ def generate(args):
             patched[offset]=replacement
         target=bytes(patched)
         if sha(target)!=R8_TARGETS[ident]:raise ValueError('unexpected r8 device result: '+ident)
+        if ident=='ipad-air-m2':target=add_ipad_chat(target)
         baseline,_,_=engine.apply_steps(source,m,profile=manifest.select_profile(m,ident))
         if sha(baseline)!=manifest.profile_result_sha(m,manifest.select_profile(m,ident)):raise ValueError('ordinary profile result mismatch')
         if len(baseline)!=len(target):raise ValueError('executable size changed')

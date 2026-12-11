@@ -70,8 +70,14 @@ Mach-O section inspection further identified the records as belonging to `__DATA
 | Record | Unslid address |
 |---|---|
 | Shared geometry record | `0x106100860` |
-| Closed-menu compact record | `0x1061037E0` |
+| Historical closed-menu candidate; actually layout 0, slot 0 | `0x1061037E0` |
 | Open-menu compact record | `0x1061089E0` |
+
+**Static correction, December 11, 2026:** the layout pointer table establishes
+`0x1061037E0` as layout 0, slot 0. The layout 23 closed-menu/lobby hamburger
+record is `0x106109120` (slot 18). The original investigation's address is
+retained above as historical evidence, not the current layout-23 attribution.
+The permanent signature-based hamburger correction is unchanged.
 
 Because these records are populated at runtime and do not have corresponding initialized file bytes, they cannot be modified directly through the existing fixed-size binary replacement mechanism.
 

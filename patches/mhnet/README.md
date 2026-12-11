@@ -8,6 +8,14 @@
 
 # Optional MHNet distribution assets
 
+December 11 Phase17 browser integration: the iPad ordinary/result hashes and
+manifest hash include accepted chat, shell and bottle corrections automatically.
+The browser patcher has been rebuilt. Vite-bundled browser patching code reproduces
+the physically accepted iPad executable byte-for-byte, including the existing r8
+MHNet payload. All MHNet overlay steps, iPhone profiles and runtime/configuration
+assets remain unchanged. UI acceptance is PASS; MHNet acceptance is unchanged.
+See [Phase17 report](../../docs/phases/research-phase17-shell-bottle.md).
+
 Supported profiles: `ipad-air-m2` and `iphone12-14` only. Current supported source is the exact
 ARM64 executable pinned by patches/mhfu-ios.json; Japanese development is deferred. Other
 device profiles keep their ordinary patch path and cannot enable MHNet.
