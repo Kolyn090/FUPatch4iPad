@@ -90,7 +90,7 @@ void registration_log(const mhnet::RegistrationObservation& o) noexcept {
 [[maybe_unused]] const bool registration_logging=[] {
     mhnet::registration_observer.store(registration_log); return true;
 }();
-constexpr const char* kVersion = "public-membership-diagnostic-7";
+constexpr const char* kVersion = "public-membership-diagnostic-8";
 constexpr const char* kExpectedBundleId = "local.fupatch.mhfu.mhnet";   // Compared only; never logged.
 
 // Diagnostic channels (rate limiting and call summaries); at most mhnet_probe::kChannels.
@@ -1324,6 +1324,7 @@ void h_setMatchProc(id self, SEL cmd, int proc) {
 #endif
     a->set_match_proc(proc);                                            // 1 entry, 18 refused, 29 cancel.
     mhnet_hunter::error_scope(a->generation());
+    if(proc==29)mhnet_hunter::error_cancel();
     kick();
     // Stage 4C.2.4B: one opt-in permission probe per accepted hall entry, on the probe's own queue.
     // It runs alongside, and never changes, the POSIX attempt; no retry.
@@ -1625,6 +1626,7 @@ void h_matchCancel(id self, SEL cmd) {
     COUNT(cMatchCancel);
     Adapter* a = mhnet_mode();
     if (!a) { o_matchCancel(self, cmd); return; }
+    mhnet_hunter::error_cancel();
     a->match_cancel();
     mhnet_probe::post("matchCancel");
     kick();
@@ -1864,10 +1866,10 @@ extern "C" MHNetNativeStatus mhnet_native_initialize(const char* documents) {
     // says nothing about later storage failures: those are already counted, non-blocking
     // drops in the writer (probe_log emit_line).
     const bool diagnostics = opened == mhnet_probe::OpenStatus::ok || opened == mhnet_probe::OpenStatus::already_open;
+    mhnet_hunter::configure_error_observer();
     if (diagnostics) {
         const Field f[] = {{"pid", getpid()}, {"main", mhnet_probe::is_main_thread() ? 1 : 0}};
         mhnet_probe::post("loaded", f, kVersion);
-        mhnet_hunter::configure_error_observer();
         @autoreleasepool { log_info_flags([[NSBundle mainBundle] infoDictionary]); }
     }
     if (!runtime()) {

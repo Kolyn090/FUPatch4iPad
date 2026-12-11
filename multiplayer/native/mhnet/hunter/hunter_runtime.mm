@@ -18,6 +18,7 @@
 #include <fcntl.h>
 #include <new>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -199,6 +200,10 @@ namespace {
 std::atomic<std::uint64_t> error_generation{0};
 std::atomic<bool> error_failed{false};
 std::uintptr_t error_slide{};
+struct AdmissionReason {std::uint64_t generation{},attempt{};std::uintptr_t owner{},dialog{},text{};unsigned result{};bool pending{};};
+std::mutex reason_mutex;
+AdmissionReason admission_reason;
+
 struct SelectedMessage { std::uintptr_t pointer{}; unsigned bank{},id{},kind{}; };
 thread_local SelectedMessage lookup[3],messages[16];
 thread_local unsigned message_cursor{};
@@ -215,19 +220,42 @@ void error_snapshot(const char* name,std::uintptr_t caller=0,std::uintptr_t text
         {"text",static_cast<long long>(text)},{"message",id},{"bank",bank},{"resource",kind}};
     mhnet_probe::post(name,f);
 }
-void error_callback(unsigned event,const HunterRegisters* regs) noexcept {
+void error_callback(unsigned event,HunterRegisters* regs) noexcept {
     struct ErrnoGuard {int value=errno;~ErrnoGuard(){errno=value;}} guard;
     if(!regs)return;
     const Site* site=nullptr;for(const auto& s:kErrorSites)if(s.event==event)site=&s;
     if(!site)return;
     Memory memory;std::uint32_t instruction=0;
     // Displaced STR encoding is recovered from the pinned metadata below.
+    if(event==120){
+        std::lock_guard<std::mutex> lock(reason_mutex);
+        auto& a=admission_reason;
+        a.generation=error_generation.load();a.owner=regs->x[19];a.result=0;a.dialog=0;a.text=0;
+        if(a.attempt!=UINT64_MAX)++a.attempt;else a.owner=0; // Fail closed on counter exhaustion.
+        a.pending=a.owner!=0;
+        error_failed.store(false);
+        return;
+    }
+    if(event==103){
+        bool consumed=false;std::uint64_t attempt=0;
+        {std::lock_guard<std::mutex> lock(reason_mutex);auto& a=admission_reason;
+         std::uintptr_t selected=0;
+         if(a.result==0x8072 && a.generation==error_generation.load() && a.dialog==regs->x[19] && a.text &&
+            memory.read(a.dialog+0x20,&selected,8) && selected==a.text){
+            attempt=a.attempt;a.result=0;a.dialog=0;a.text=0;consumed=true;}}
+        if(consumed){const mhnet_probe::Field f[]={{"native_gen",static_cast<long long>(error_generation.load())},
+            {"attempt",static_cast<long long>(attempt)}};mhnet_probe::post("admission.reason_presented",f);}
+        return;
+    }
     if(event<100){
         constexpr std::uint32_t originals[]={0xb921050a,0xb9210669,0xb9210669,0xb9210509,0xb9210669,0xb9210669,0xb92106c9,0xb9210697,0xb9210669,0xb9210669,0xb9210669,0xb9210669,0xb9210669,0xb9210669,0xb9210669,0xb9210669,0xb9210509,0xb9210669};
         instruction=originals[event-1];
         const auto object=regs->x[(instruction>>5)&31];
         const auto next=static_cast<unsigned>(regs->x[instruction&31]);
         if(event==5){
+            {std::lock_guard<std::mutex> lock(reason_mutex);auto& a=admission_reason;
+             if(a.generation==error_generation.load() && a.generation && a.attempt && a.owner==object && a.pending){
+                a.pending=false;a.result=(next&0x8000)?next:0;a.dialog=0;a.text=0;}}
             error_failed.store(next==0x8072);
             const mhnet_probe::Field f[]={{"native_gen",static_cast<long long>(error_generation.load())},
                 {"result",next},{"callback",0x10022B94CULL}};
@@ -250,11 +278,48 @@ void error_callback(unsigned event,const HunterRegisters* regs) noexcept {
         return;
     }
     std::uintptr_t caller=0;(void)memory.read(regs->sp-16,&caller,8);
+    // Only the two verified common hall-admission Dialog callers. The original
+    // result/error flags and callbacks are never edited, and all other errors fall through.
+    if(event==101 && (caller-error_slide==0x1002310FCULL || caller-error_slide==0x10042B8ECULL)){
+        AdmissionReason saved;
+        {std::lock_guard<std::mutex> lock(reason_mutex);saved=admission_reason;}
+        std::uintptr_t got=0,owner=0;unsigned char failure=0;
+        const bool active=saved.generation && saved.generation==error_generation.load() && saved.attempt && saved.result==0x8072 &&
+            memory.read(error_slide+0x1006183C0ULL,&got,8)&&memory.read(got,&owner,8)&&owner==saved.owner&&
+            memory.read(owner+0x2108,&failure,1)&&failure;
+        const SelectedMessage* selected=nullptr;
+        for(unsigned i=0;i<16;++i){const auto& m=messages[(message_cursor+15-i)%16];if(m.pointer==regs->x[2]){selected=&m;break;}}
+        const bool lobby=caller-error_slide==0x1002310FCULL;
+        const bool generic=selected && selected->bank==0 &&
+            (lobby?selected->kind==1&&selected->id==0x4F0:selected->kind==2&&selected->id==0x50);
+        const bool full=selected && selected->bank==0 &&
+            (lobby?selected->kind==0&&selected->id==0x25E:selected->kind==2&&selected->id==0x4D);
+        std::uintptr_t replacement=full?regs->x[2]:0;
+        if(active && generic){
+            if(lobby){std::uintptr_t lb=0;
+                if(memory.read(error_slide+0x100618400ULL,&got,8)&&memory.read(got,&lb,8)&&lb)
+                    replacement=reinterpret_cast<std::uintptr_t(*)(std::uintptr_t,unsigned)>(error_slide+0x10021EDC0ULL)(lb,0x25E);
+            }else replacement=reinterpret_cast<std::uintptr_t(*)(std::uintptr_t,unsigned,unsigned)>(error_slide+0x100435230ULL)(0,0,0x4D);
+        }
+        if(active && replacement && (generic||full)){
+            bool applied=false;
+            {std::lock_guard<std::mutex> lock(reason_mutex);auto& a=admission_reason;
+             if(a.generation==saved.generation && a.attempt==saved.attempt && a.owner==saved.owner && a.result==0x8072){
+                regs->x[2]=replacement;a.dialog=regs->x[0];a.text=replacement;applied=true;}}
+            if(applied){const mhnet_probe::Field f[]={{"native_gen",static_cast<long long>(saved.generation)},
+                {"attempt",static_cast<long long>(saved.attempt)},{"reason",saved.result},{"changed_text",generic}};
+                mhnet_probe::post("admission.reason_selected",f);}
+        }
+    }
     error_snapshot(event==101?"admission.dialog":"admission.message_dialog",caller,regs->x[event==101?2:1]);
 }
 }
 void error_scope(std::uint64_t generation) noexcept {
-    if(error_generation.exchange(generation)!=generation)error_failed.store(false);
+    std::lock_guard<std::mutex> lock(reason_mutex);
+    if(error_generation.exchange(generation)!=generation){error_failed.store(false);admission_reason={};admission_reason.generation=generation;}
+}
+void error_cancel() noexcept {
+    std::lock_guard<std::mutex> lock(reason_mutex);admission_reason.result=0;admission_reason.dialog=0;admission_reason.text=0;admission_reason.pending=false;
 }
 void error_teardown() noexcept {if(error_failed.load())error_snapshot("admission.matchEnd");}
 void configure_error_observer() noexcept {
@@ -270,6 +335,6 @@ void configure_error_observer() noexcept {
     for(const auto& s:kErrorSites){std::uint32_t v=0;if(!memory.read(error_slide+s.address,&v,4)||v!=s.instruction)return;}
     std::uintptr_t cell=1;if(!memory.read(error_slide+0x10074C998ULL,&cell,8)||cell!=0)return;
     __atomic_store_n(reinterpret_cast<std::uintptr_t*>(error_slide+0x10074C998ULL),reinterpret_cast<std::uintptr_t>(&error_callback),__ATOMIC_RELEASE);
-    mhnet_probe::post("admission.observer","installed; passive result and final-text observations");
+    mhnet_probe::post("admission.observer","installed; scoped admission reason and final-text observations");
 }
 } // namespace mhnet_hunter

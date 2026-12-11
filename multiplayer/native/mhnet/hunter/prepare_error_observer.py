@@ -4,8 +4,8 @@ from .prepare_hooks import text_section,branch,adrp,fnv,commands
 BASE=0x100000000;CAVE=BASE+0x30A0;CELL=0x10074C998
 TARGET='6da2e7259b692ccfed0af7a83b5ffe8b5384d03dcb10b033fee8a345b575ff54'
 WRITES=[0x10022a2f0,0x10022a4b4,0x10022a5f0,0x10022b934,0x10022b984,0x10022ba78,0x10022bb98,0x10022bd88,0x10022bfe0,0x10022c310,0x10022c360,0x10022c49c,0x10022c530,0x10022c7dc,0x10022c98c,0x10022cb18,0x10022cde0,0x10022cee8]
-EXTRA=[(101,0x100440050),(102,0x1003667dc),(110,0x10021f8a4),(111,0x10021f8e4),(112,0x1001fcc50),(113,0x1001fcc90),(114,0x100435230),(115,0x100435270)]
-def patch(original,out,header):
+EXTRA_R7=[(101,0x100440050),(102,0x1003667dc),(110,0x10021f8a4),(111,0x10021f8e4),(112,0x1001fcc50),(113,0x1001fcc90),(114,0x100435230),(115,0x100435270)]
+def patch(original,out,header,*,lifetime=False):
  if hashlib.sha256(original).hexdigest()!=TARGET:raise ValueError('unexpected executable')
  out.mkdir(parents=True,exist_ok=True)
  # Reuse only verified header padding and a separate cell in the existing bss/common gap.
@@ -31,12 +31,12 @@ def patch(original,out,header):
  asm=out/'error-common.s';obj=out/'error-common.o';asm.write_text('\n'.join(lines)+'\n')
  subprocess.run(['xcrun','-sdk','iphoneos','clang','-target','arm64-apple-ios12.0','-c',str(asm),'-o',str(obj)],check=True)
  code=bytearray(text_section(obj.read_bytes()));records=[];b=bytearray(original)
- for event,site in list(enumerate(WRITES,1))+EXTRA:
+ for event,site in list(enumerate(WRITES,1))+([(103,0x1004400B8),(120,0x10022A8AC)]+EXTRA_R7 if lifetime else EXTRA_R7):
   while len(code)%16:code.append(0)
   stub=CAVE+len(code);ins=struct.unpack_from('<I',original,site-BASE)[0]
   # Only known STR, prologue, or RET instructions; no PC-relative displacement.
   if event<100:assert ins&0xFFC00000==0xB9000000 and ((ins>>10)&4095)*4==0x2104
-  else:assert ins in [0x6DB923E9,0xA9BA6FFC,0xA9BE4FF4,0xD65F03C0]
+  else:assert ins in [0x6DB923E9,0xA9BA6FFC,0xA9BE4FF4,0xD65F03C0,0x39003A63,0xAA1303E1]
   words=[0xA9BE47F0,0xA9017FFE,0x52800010|(event<<5),0x94000000|((branch(stub+12,CAVE))&0x3ffffff),0xA9417FFE,0xA8C247F0,ins,branch(stub+28,site+4)]
   code.extend(struct.pack('<8I',*words));replacement=branch(site,stub);struct.pack_into('<I',b,site-BASE,replacement)
   records.append({'event':event,'site':site,'original':ins,'replacement':replacement,'stub':stub})
