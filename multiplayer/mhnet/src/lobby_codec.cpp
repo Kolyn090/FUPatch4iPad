@@ -198,6 +198,10 @@ bool same_policy(const LobbyContext& a, const LobbyContext& b) noexcept {
         const auto& y = b.retiring_permits[i];
         if (x.key != y.key || x.identity_slot != y.identity_slot || x.mac != y.mac) return false;
     }
+    if(a.room_owner_generation!=b.room_owner_generation || a.room_owner_count!=b.room_owner_count ||
+       a.room_owner_count>a.room_owner_identities.size())return false;
+    for(std::size_t i=0;i<a.room_owner_count;++i)
+        if(a.room_owner_identities[i]!=b.room_owner_identities[i])return false;
     return true;
 }
 struct RecordInfo {
@@ -455,6 +459,31 @@ constexpr bool offer_byte(const OfferLayout& o, std::size_t i) noexcept {
            (i >= o.item && i < o.item + 2) || (i >= o.qty && i < o.qty + 2);
 }
 
+// Resolve metadata references, not packet senders or header destinations. Only a
+// generation-bound, caller-attested PRO catalog can supplement the active registry.
+Status map_room_owner(const PeerRegistry& registry,const LobbyContext& context,
+                      const std::uint8_t* source,std::uint8_t* target) noexcept {
+    const auto status=map_header_identity(registry,context,source,target);
+    if(status!=Status::missing_membership)return status;
+    if(context.room_owner_generation!=context.generation ||
+       context.room_owner_count>context.room_owner_identities.size())return status;
+    MacAddress mac{};
+    if(from_psp(context))std::copy_n(source,mac.size(),mac.begin());
+    else {
+        const auto decoded=decode_unicast(source,16,mac);
+        if(decoded!=Status::ok)return decoded;
+    }
+    if(!is_valid_unicast(mac))return Status::invalid_mac;
+    const auto end=context.room_owner_identities.begin()+static_cast<std::ptrdiff_t>(context.room_owner_count);
+    if(std::find(context.room_owner_identities.begin(),end,mac)==end)return status;
+    if(from_psp(context)) {
+        NativePeerAlias alias{};const auto encoded=encode_unicast(mac,alias);
+        if(encoded!=Status::ok)return encoded;
+        std::copy(alias.begin(),alias.end(),target);
+    } else std::copy(mac.begin(),mac.end(),target);
+    return Status::ok;
+}
+
 // Shared 0x6101/participant minidata conversion; source points at the BE16 length.
 Status convert_minidata(const PeerRegistry& registry, const LobbyContext& context,
                         const std::uint8_t* source, std::uint8_t* target) noexcept {
@@ -483,11 +512,11 @@ Status convert_minidata(const PeerRegistry& registry, const LobbyContext& contex
     std::copy_n(in, kMinidataGame, out);                 // Game fields incl. the 64-bit save ID at 0x71.
     out[psp ? kNativeSeat : kPspSeat] = in[psp ? kPspSeat : kNativeSeat];
     out[psp ? 0xA3 : 0x93] = in[room_byte];
-    // An unset room is all zero. A set room must reference a current unicast member;
+    // An unset room is all zero. A set room references an active or verified PRO-discovered identity;
     // never treat this nested reference as a routing destination or a presence source.
     if (std::any_of(in + room_id, in + room_id + room_width, [](std::uint8_t b) { return b != 0; })) {
         if (is_broadcast_destination(context, in + room_id)) return Status::malformed_record;
-        const auto mapped = map_header_identity(registry, context, in + room_id, out + (psp ? 0xA8 : 0x98));
+        const auto mapped = map_room_owner(registry, context, in + room_id, out + (psp ? 0xA8 : 0x98));
         if (mapped != Status::ok) return mapped;
     }
     // Felyne token: identical 16 comrade bytes on both builds; copied even with no partner

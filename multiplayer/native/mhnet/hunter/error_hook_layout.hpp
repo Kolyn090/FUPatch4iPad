@@ -1,0 +1,33 @@
+#pragma once
+namespace mhnet_hunter {
+inline constexpr unsigned kErrorCodeSize=1184;
+inline constexpr unsigned long long kErrorCodeHash=0xaac020acbd77b482ULL;
+inline constexpr Site kErrorSites[]={
+{1,0x10022a2f0ULL,0x17f763c4},
+{2,0x10022a4b4ULL,0x17f7635b},
+{3,0x10022a5f0ULL,0x17f76314},
+{4,0x10022b934ULL,0x17f75e4b},
+{5,0x10022b984ULL,0x17f75e3f},
+{6,0x10022ba78ULL,0x17f75e0a},
+{7,0x10022bb98ULL,0x17f75dca},
+{8,0x10022bd88ULL,0x17f75d56},
+{9,0x10022bfe0ULL,0x17f75cc8},
+{10,0x10022c310ULL,0x17f75c04},
+{11,0x10022c360ULL,0x17f75bf8},
+{12,0x10022c49cULL,0x17f75bb1},
+{13,0x10022c530ULL,0x17f75b94},
+{14,0x10022c7dcULL,0x17f75af1},
+{15,0x10022c98cULL,0x17f75a8d},
+{16,0x10022cb18ULL,0x17f75a32},
+{17,0x10022cde0ULL,0x17f75988},
+{18,0x10022cee8ULL,0x17f7594e},
+{101,0x100440050ULL,0x17ef0cfc},
+{102,0x1003667dcULL,0x17f27321},
+{110,0x10021f8a4ULL,0x17f78ef7},
+{111,0x10021f8e4ULL,0x17f78eef},
+{112,0x1001fcc50ULL,0x17f81a1c},
+{113,0x1001fcc90ULL,0x17f81a14},
+{114,0x100435230ULL,0x17ef38b4},
+{115,0x100435270ULL,0x17ef38ac},
+};
+}

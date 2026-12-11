@@ -1,3 +1,4 @@
+#include "mhnet/registration_diagnostic.hpp"
 #include "mhnet/native_owner.hpp"
 #include "mhnet/server_profile.hpp"
 #include "mhnet/native_receive_fidelity.hpp"
@@ -180,7 +181,7 @@ void BackendOwner::pump_receive(std::uint64_t t) noexcept {
         // Control publication has priority; do not spend receive work while it is backlogged.
         if (h.events != 0 || h.pending_control_events != 0) return;
         const auto before = barrier_;
-        const auto s = lobby_bridge_->discard_receive_step(barrier_, barrier_remaining_);
+        const auto s = lobby_bridge_->discard_receive_step(barrier_, barrier_remaining_, &receive_context_);
         stats_.barrier_socket_calls += barrier_.socket_calls - before.socket_calls;
         stats_.barrier_socket_discarded += barrier_.socket_discarded - before.socket_discarded;
         stats_.barrier_staged_discarded += barrier_.staged_discarded - before.staged_discarded;
@@ -227,15 +228,18 @@ void BackendOwner::pump_receive(std::uint64_t t) noexcept {
         }
         ++stats_.lobby_rx_bridge;
         if (s != Status::ok) { ++stats_.lobby_rx_rejected; continue; }
+        const auto diag=[&](const char* stage,int status=0,std::uint64_t inc=0) {
+            registration_note(stage,d.bytes.data(),d.bytes.size(),true,context.token.generation,d.source,inc,status,
+                0,context.token.epoch,context.token.revision,0,d.source_port,d.destination_port); };
         const auto health = socket_->health();
         if (d.generation != core_generation || health.generation != core_generation || health.events ||
             health.pending_control_events || !health.backend_joined || health.requires_control_closure) {
-            ++stats_.lobby_rx_udp_closed; continue;
+            diag("registration.receive_closed"); ++stats_.lobby_rx_udp_closed; continue;
         }
         const PeerTicket* ticket = nullptr;
         for (std::size_t i = 0; i < context.count; ++i)
             if (context.peers[i].mac == d.source) ticket = &context.peers[i];
-        if (!ticket) { ++stats_.lobby_rx_no_peer; continue; }
+        if (!ticket) { diag("registration.no_peer"); ++stats_.lobby_rx_no_peer; continue; }
         if (lobby_mode_ == LobbyUdpMode::bidirectional && d.source_port == kLobbyPort) {
             card_actions_.clear();
             const auto card = card_relay_.inbound(*ticket, d.bytes.data(), d.bytes.size(), now(), card_actions_);
@@ -245,6 +249,7 @@ void BackendOwner::pump_receive(std::uint64_t t) noexcept {
         }
         const auto pushed = adapter_.admit_receive(context, *ticket, d.source_port,
             native_lobby_critical(d.bytes.data(), d.bytes.size()), d.bytes.data(), d.bytes.size(), evidence, evidence ? now() : 0);
+        diag("registration.queue",static_cast<int>(pushed),ticket->incarnation);
         if (pushed == InboundLobbyQueue::Push::too_large) { ++stats_.lobby_rx_rejected; continue; }
         if (pushed == InboundLobbyQueue::Push::dropped_full_critical) { ++stats_.lobby_rx_queue_full; continue; }
         if (pushed == InboundLobbyQueue::Push::udp_closed_epoch || pushed == InboundLobbyQueue::Push::closed) {
@@ -305,9 +310,13 @@ void BackendOwner::process_lobby() noexcept {
     for (std::size_t n = 0; n < options_.lobby_per_step && active_; ++n) {
         if (!lobby_outbound_->pop(entry)) break;
         ++stats_.lobby_dequeued;
-        if (entry.destination.generation != active_->generation) { ++stats_.lobby_stale_generation; continue; }
-        if (!adapter_.ticket_valid(entry.destination) || (transmit && !adapter_.outbound_valid(entry.stamp))) { ++stats_.lobby_stale_peer; continue; }
-        if (transmit && now() - entry.enqueued_ms >= 5000) { ++stats_.lobby_expired; continue; }
+        const auto diag=[&](const char* stage,int status=0) { registration_note(stage,entry.bytes.data(),entry.size,true,
+            entry.destination.generation,entry.destination.mac,entry.destination.incarnation,status,entry.sequence,
+            entry.stamp.lifetime.epoch,entry.stamp.lifetime.revision); };
+        diag("registration.dequeued");
+        if (entry.destination.generation != active_->generation) { diag("registration.stale_generation"); ++stats_.lobby_stale_generation; continue; }
+        if (!adapter_.ticket_valid(entry.destination) || (transmit && !adapter_.outbound_valid(entry.stamp))) { diag("registration.stale_peer"); ++stats_.lobby_stale_peer; continue; }
+        if (transmit && now() - entry.enqueued_ms >= 5000) { diag("registration.expired"); ++stats_.lobby_expired; continue; }
         if (transmit) {
             card_actions_.clear();
             const auto card = card_relay_.outbound({entry.destination, entry.stamp}, receive_context_.peers.data(),
@@ -334,18 +343,22 @@ void BackendOwner::submit_lobby(const OutboundLobbyEntry& entry, bool transmit) 
         if (s == Status::ok) { t.psp = psp.data(); t.psp_size = psp.size(); }
         lobby_tap_->outbound(t);
     }
+    const auto diag=[&](const char* stage,int status=0) { registration_note(stage,entry.bytes.data(),entry.size,true,
+        entry.destination.generation,entry.destination.mac,entry.destination.incarnation,status,entry.sequence); };
+    diag("registration.translation",static_cast<int>(s));
     if (s != Status::ok) return;
-    if (!transmit) { ++stats_.lobby_mode_suppressed; return; }
-    if (!outbound_lobby_eligible(entry.bytes.data(), entry.size)) { ++stats_.lobby_eligibility_suppressed; return; }
+    if (!transmit) { diag("registration.mode_suppressed"); ++stats_.lobby_mode_suppressed; return; }
+    if (!outbound_lobby_eligible(entry.bytes.data(), entry.size)) { diag("registration.ineligible"); ++stats_.lobby_eligibility_suppressed; return; }
     // Stage 4E.3 (section 36): before the local 0x6201, a 0x6005 goes out only as a reply to its
     // addressee's 0x6004; the game's unsolicited announcement would make a PSP count the joiner twice.
     const bool permitted = identify_gate_.outbound(entry.destination.generation, receive_context_.peers.data(),
                                                    receive_context_.count, entry.bytes.data(), entry.size);
     sync_identify_stats();
+    diag(permitted?"registration.eligible":"registration.identify_suppressed");
     if (!permitted) return;
     PdpBridgeSubmit submitted;
-    if (!lobby_bridge_ || lobby_bridge_->submit_native_lobby(entry, submitted) != Status::ok) ++stats_.lobby_routing_refused;
-    else { ++stats_.lobby_submitted; identify_gate_.transmitted(entry.destination.generation, entry.bytes.data(), entry.size); }
+    if (!lobby_bridge_ || lobby_bridge_->submit_native_lobby(entry, submitted) != Status::ok) { diag("registration.routing_refused"); ++stats_.lobby_routing_refused; }
+    else { diag("registration.submitted"); ++stats_.lobby_submitted; identify_gate_.transmitted(entry.destination.generation, entry.bytes.data(), entry.size); }
 }
 
 void BackendOwner::sync_identify_stats() noexcept {

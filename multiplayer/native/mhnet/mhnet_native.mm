@@ -1,3 +1,4 @@
+#include "mhnet/registration_diagnostic.hpp"
 // Stage 4C.2.3 native MHNet integration for MHFU iOS 1.00.11.
 //
 // Hooks the GameCenterSupport selector surface (37 selectors, encodings verified against the
@@ -18,6 +19,7 @@
 // sockets live on the owner's worker thread. Built with -fno-objc-arc.
 #import <Foundation/Foundation.h>
 #include "settings_panel.hpp"
+#include "provision.hpp"
 #include <objc/runtime.h>
 #include <mach-o/dyld.h>
 #include <mach/mach.h>
@@ -66,7 +68,29 @@ using namespace mhnet::native;
 
 namespace {
 
-constexpr const char* kVersion = "i8-seat-compatibility-2";
+// Uses the existing asynchronous probe directly, never its sampling buckets.
+void registration_log(const mhnet::RegistrationObservation& o) noexcept {
+    auto mac=[](const mhnet::MacAddress& a) { unsigned long long v=0; for(auto b:a)v=(v<<8)|b; return static_cast<long long>(v); };
+    const bool core=std::strcmp(o.stage,"registration.transport_read")==0 ||
+        std::strcmp(o.stage,"registration.transport_admit")==0 || std::strcmp(o.stage,"registration.codec")==0 ||
+        std::strcmp(o.stage,"registration.recipient_rejected")==0 || std::strcmp(o.stage,"registration.recipient_accepted")==0;
+    const char* generation_key=core?"core_gen":"native_gen";
+    const mhnet_probe::Field f[]={{generation_key,static_cast<long long>(o.generation)},
+        {"inc",static_cast<long long>(o.incarnation)},{"op",static_cast<long long>(o.operation)},
+        {"epoch",static_cast<long long>(o.epoch)},{"revision",static_cast<long long>(o.revision)},
+        {"peer",mac(o.peer)},{"dest",mac(o.destination)},{"key",o.key},
+        {"offset",static_cast<long long>(o.offset)},{"bytes",static_cast<long long>(o.bytes)},
+        {"status",o.status},{"errno",o.error}};
+    mhnet_probe::post(o.stage,f);
+    const mhnet_probe::Field ports[]={{generation_key,static_cast<long long>(o.generation)},
+        {"op",static_cast<long long>(o.operation)},{"key",o.key},{"peer",mac(o.peer)},
+        {"source_port",o.source_port},{"destination_port",o.destination_port},{"wire_seq",o.sequence}};
+    mhnet_probe::post("registration.ports",ports,o.stage);
+}
+[[maybe_unused]] const bool registration_logging=[] {
+    mhnet::registration_observer.store(registration_log); return true;
+}();
+constexpr const char* kVersion = "public-membership-diagnostic-7";
 constexpr const char* kExpectedBundleId = "local.fupatch.mhfu.mhnet";   // Compared only; never logged.
 
 // Diagnostic channels (rate limiting and call summaries); at most mhnet_probe::kChannels.
@@ -329,7 +353,7 @@ public:
 #ifdef MHNET_NATIVE_TESTING
         if (test_hook) test_hook();
 #endif
-        if ((t.key >> 8) == 0x66 || (t.key >> 8) == 0x67 || mhnet_probe::allow(cSend)) {
+        if (mhnet::registration_key(t.key) || (t.key >> 8) == 0x66 || (t.key >> 8) == 0x67 || mhnet_probe::allow(cSend)) {
             const Field f[] = {{"gen", static_cast<long long>(t.generation)}, {"seq", static_cast<long long>(t.sequence)},
                                {"key", t.key}, {"records", static_cast<long long>(t.records)},
                                {"in", static_cast<long long>(t.native_size)}, {"out", static_cast<long long>(t.psp_size)},
@@ -939,6 +963,19 @@ void monitor() noexcept {
             {"uncertain", static_cast<long long>(rs.uncertain_closes)}};
         if (lobby_changed(m.relay_links_state, m.relay_links_recorded, links)) mhnet_probe::post("relay.links", links);
     }
+    // Separate PRO discovery from game-roster projection; names/MACs never logged.
+    {
+        const auto& health = v.socket_present ? v.health : s.terminal_health;
+        const std::array<long long, 6> current{{static_cast<long long>(health.pro_known),
+            static_cast<long long>(health.pro_overflow), static_cast<long long>(health.pro_limit),
+            static_cast<long long>(health.pro_promotions), static_cast<long long>(health.pro_opaque_names), gen}};
+        static std::array<long long, 6> previous{};
+        if (current != previous) {
+            const Field f[] = {{"known", current[0]}, {"waiting_announcements", current[1]}, {"catalog_limit", current[2]},
+                {"promotions", current[3]}, {"opaque_names", current[4]}, {"gen", gen}};
+            mhnet_probe::post("pro.membership", f); previous=current;
+        }
+    }
     // Terminal snapshots survive socket destruction and bypass shared counter sampling.
     static std::uint64_t terminal_logged = 0;
     if (s.terminal_records != terminal_logged) {
@@ -1286,6 +1323,7 @@ void h_setMatchProc(id self, SEL cmd, int proc) {
     }
 #endif
     a->set_match_proc(proc);                                            // 1 entry, 18 refused, 29 cancel.
+    mhnet_hunter::error_scope(a->generation());
     kick();
     // Stage 4C.2.4B: one opt-in permission probe per accepted hall entry, on the probe's own queue.
     // It runs alongside, and never changes, the POSIX attempt; no retry.
@@ -1538,12 +1576,20 @@ int h_receiveUDP(id self, SEL cmd, void* buffer, int max_length, char* sender, u
         FidelityReceipt receipt;
         const bool fidelity = r->fidelity_writer != nullptr;
         int result = a->deliver_receive(*r->lobby_in, buffer, max_length, sender, port, r->lobby_rx, fidelity ? &receipt : nullptr);
+        if(result>0) mhnet::registration_note("registration.delivered",static_cast<const std::uint8_t*>(buffer),
+            static_cast<std::size_t>(result),true,a->generation(),{},0,0,0,0,0,0,port?*port:0,port?*port:0);
         if (result >= 8 && buffer && port && *port == 10000) {
             const auto* b = static_cast<const unsigned char*>(buffer);
-            for (std::size_t off = 4; off + 4 <= static_cast<std::size_t>(result);) {
-                const unsigned length = (static_cast<unsigned>(b[off]) << 8) | b[off+1];
-                if (length < 4 || length > static_cast<std::size_t>(result) - off) break;
+            for (std::size_t off = 4; off + 30 <= static_cast<std::size_t>(result);) {
+                const unsigned length = 30 + ((static_cast<unsigned>(b[off+4]) << 8) | b[off+5]);
+                if (length > static_cast<std::size_t>(result) - off) break;
                 const unsigned key = (static_cast<unsigned>(b[off+2]) << 8) | b[off+3];
+                if (key == 0x6202 && length >= 30) {
+                    const unsigned status = (static_cast<unsigned>(b[off+8]) << 8) | b[off+9];
+                    const Field f[] = {{"gen", static_cast<long long>(a->generation())}, {"status", status},
+                        {"bytes", length}, {"offset", static_cast<long long>(off)}, {"hall_full", status == 0x8072 ? 1 : 0}};
+                    mhnet_probe::post("hall.admission_response", f, "native delivery; original game decides admission");
+                }
                 if ((key >> 8) == 0x66 || (key >> 8) == 0x67) {
                     const Field f[] = {{"key", key}, {"bytes", length}, {"offset", static_cast<long long>(off)}};
                     mhnet_probe::post("questboard.in", f, "native delivery");
@@ -1568,6 +1614,7 @@ void h_matchEnd(id self, SEL cmd) {
     COUNT(cMatchEnd);
     Adapter* a = mhnet_mode();
     if (!a) { o_matchEnd(self, cmd); return; }
+    mhnet_hunter::error_teardown();
     a->match_end();
     mhnet_probe::post("matchEnd");
     kick();
@@ -1820,10 +1867,14 @@ extern "C" MHNetNativeStatus mhnet_native_initialize(const char* documents) {
     if (diagnostics) {
         const Field f[] = {{"pid", getpid()}, {"main", mhnet_probe::is_main_thread() ? 1 : 0}};
         mhnet_probe::post("loaded", f, kVersion);
+        mhnet_hunter::configure_error_observer();
         @autoreleasepool { log_info_flags([[NSBundle mainBundle] infoDictionary]); }
     }
     if (!runtime()) {
         try {
+#ifndef MHNET_NATIVE_TESTING
+            mhnet_provision_missing(base);
+#endif
             g_steady = new SteadyClock();
             auto* r = new Runtime(base + "/MHNetConfig/mhnet.json", *g_steady);
             r->capture_directory = base + "/MHNetCapture";

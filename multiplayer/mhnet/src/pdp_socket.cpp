@@ -1,3 +1,4 @@
+#include "mhnet/registration_diagnostic.hpp"
 #include "mhnet/pdp_socket.hpp"
 #include "mhnet/identity.hpp"
 
@@ -205,6 +206,17 @@ std::size_t PdpBridge::pending_count() const noexcept {
 void PdpBridge::finalize(std::size_t slot, Status status, std::int32_t error, Status bookkeeping) noexcept {
     if (!pending_[slot]) return;
     const auto p = *pending_[slot]; pending_[slot].reset();
+    if(p.registration_mask) {
+        const auto observer=registration_observer.load(std::memory_order_relaxed);
+        if(observer) for(unsigned bit=0;bit<6;++bit) if(p.registration_mask&(1U<<bit)) {
+            const unsigned key=bit<3?0x6003+bit:bit==3?0x6101:bit==4?0x6201:0x6202;
+            std::uint64_t inc=0;
+            for(std::size_t i=0;i<p.stamp.count;++i)if(p.stamp.peers[i].mac==p.destination)inc=p.stamp.peers[i].incarnation;
+            observer({"registration.tx_final",p.stamp.lifetime.generation,inc,p.operation.id,
+                p.stamp.lifetime.epoch,p.stamp.lifetime.revision,p.destination,p.destination,key,0,p.registration_bytes,
+                static_cast<int>(status),error,10000,p.remote.port});
+        }
+    }
     if (p.native) {
         if (status == Status::cancelled) ++stats_.native_flushed;
         else if (status == Status::timeout) ++stats_.native_expired;
@@ -330,6 +342,9 @@ Status PdpBridge::submit_native_lobby(const native::OutboundLobbyEntry& entry, P
     if (status != Status::ok) return status;
     for (std::size_t n = 0; n < submitted.operations.size(); ++n) {
         Pending p{submitted.operations[n], route.peers[n], {route.ipv4[n], 10000}, entry.enqueued_ms, stamp, true};
+        p.registration_mask=registration_mask(entry.bytes.data(),entry.size,true);p.registration_bytes=entry.size;
+        registration_note("registration.destination",entry.bytes.data(),entry.size,true,stamp.lifetime.generation,
+            route.peers[n],stamp.peers[n].incarnation,0,p.operation.id,stamp.lifetime.epoch,stamp.lifetime.revision);
         for (std::size_t i = 0; i < options_.pending_sends; ++i) if (!pending_[i]) { pending_[i] = p; break; }
     }
     if(send_fidelity_ && send_fidelity_->clock) {
@@ -406,6 +421,9 @@ Status PdpBridge::finish_native_send(native::SendPermit& p, bool authorized) noe
         ++stats_.permits_committed; stats_.in_flight = 1;
         TransportWriteResult w;
         const auto sent = io_.send_permitted(p, w);
+        registration_note("registration.tx_call",p.bytes_.data(),p.size_,false,p.stamp_.lifetime.generation,
+            p.peer_.mac,p.peer_.incarnation,static_cast<int>(w.disposition),p.operation_.id,
+            p.stamp_.lifetime.epoch,p.stamp_.lifetime.revision,w.error,10000,p.remote_.port);
         // In-flight physical ownership settles before any Session call can invalidate or
         // release resources. This short Adapter transaction performs no I/O or callbacks.
         p.issuer_->settle_send(p);
@@ -471,12 +489,17 @@ Status PdpBridge::read_endpoint(TransportHandle handle, std::uint16_t port, bool
         }
         ++stats_.received;
         const auto size = static_cast<std::size_t>(r.call.value);
+        if(port==10000) registration_note("registration.transport_read",buffer_.data(),std::min(size,buffer_.size()),false,
+            session_.health().generation,r.source_mac?*r.source_mac:MacAddress{},0,
+            !r.source_valid?1:r.source.port!=port?2:r.truncated?3:0,0,0,0,0,r.source.port,port);
         if (!r.source_valid) { ++stats_.rejected_source; continue; }
         if (r.source.port != port) { ++stats_.rejected_endpoint; continue; } // Logical source must match (offset 0).
         if (r.truncated || size > kMaxPdpDatagram) { ++stats_.rejected_truncated; continue; }
         if (r.source_mac) ++stats_.received_by_mac;
         const auto s = r.source_mac ? session_.pdp_incoming_from(handle, *r.source_mac, r.source.port, port, {buffer_.data(), size})
                                     : session_.pdp_incoming(handle, r.source, port, {buffer_.data(), size}, false);
+        if(port==10000) registration_note("registration.transport_admit",buffer_.data(),size,false,
+            session_.health().generation,r.source_mac?*r.source_mac:MacAddress{},0,static_cast<int>(s),0,0,0,0,r.source.port,port);
         if (s == Status::not_found || s == Status::missing_membership || s == Status::local_identity ||
             s == Status::retiring_identity || s == Status::identity_conflict) { ++stats_.rejected_source; continue; }
         if (s != Status::ok) { ++stats_.rejected_other; continue; }
@@ -557,7 +580,8 @@ SessionLobbyReceiveResult PdpBridge::receive_lobby_result(NativeLobbyDatagram& o
     if (!broadcast_mac(d.source)) encode_unicast(d.source, native.source_alias);
     out = std::move(native); ++stats_.lobby_translated; return {Status::ok, true};
 }
-Status PdpBridge::discard_receive_step(PdpReceiveBarrier& p, std::size_t& remaining) noexcept {
+Status PdpBridge::discard_receive_step(PdpReceiveBarrier& p, std::size_t& remaining, const native::ReceiveContext* diagnostic_context) noexcept {
+    const auto token=diagnostic_context?diagnostic_context->token:native::ReceiveToken{};
     if (!healthy() || (options_.transmit && !options_.native_permits)) return Status::invalid_state;
     if (!p.staging_cleared) {
         // The transport owns at most 32 staged records total. No physical reads or other
@@ -569,6 +593,8 @@ Status PdpBridge::discard_receive_step(PdpReceiveBarrier& p, std::size_t& remain
                 const auto r = session_.pdp_receive(h, kMaxPdpDatagram, d, true);
                 if (r.status == Status::would_block) { empty = true; break; }
                 if (r.status != Status::ok) return r.status;
+                registration_note("registration.barrier_staged",d.bytes.data(),d.bytes.size(),false,
+                    token.generation,d.source,0,0,0,token.epoch,token.revision,0,d.source_port,d.destination_port);
                 ++p.staged_discarded;
             }
             if (!empty) return Status::capacity_reached;
@@ -582,7 +608,11 @@ Status PdpBridge::discard_receive_step(PdpReceiveBarrier& p, std::size_t& remain
             --remaining; ++p.socket_calls;
             const auto s = io_.receive(ports[i], buffer_, r);
             if (s != Status::ok) return s;
-            if (r.call.value >= 0) { ++p.socket_discarded; continue; } // Includes empty/malformed/truncated datagrams.
+            if (r.call.value >= 0) {
+                if(ports[i]==10000) registration_note("registration.barrier_socket",buffer_.data(),
+                    std::min(static_cast<std::size_t>(r.call.value),buffer_.size()),false,token.generation,
+                    r.source_mac?*r.source_mac:MacAddress{},0,0,0,token.epoch,token.revision,0,r.source.port,ports[i]);
+                ++p.socket_discarded; continue; } // Includes empty/malformed/truncated datagrams.
             if (would_block(r.call.error)) { p.empty[i] = true; break; }
             if (r.call.error == EINTR) continue; // Budget consumed; no emptiness proof.
             session_.pdp_failed(i == 0 ? lobby_ : gameplay_, r.call.error);

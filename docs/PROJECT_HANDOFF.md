@@ -1,5 +1,68 @@
 # FUPatch4iPad / MHPatch — Project Handoff
 
+> **Current manual result: scoped PASS — hall-full rejection and correct localized message.**
+> Operator-reported only; broad r7 diagnostics and r6 owner-reference acceptance remain pending.
+> Native source: public-membership-diagnostic-7. Browser distribution remains frozen at
+> I8 r2 + provisioning (i8-seat-compatibility-2), without subsequent public-membership changes.
+> Earlier PENDING presentation notes below are historical. See PUBLIC_MEMBERSHIP_ADMISSION.md
+> checkpoint section for unresolved issues. No new tests/builds/gameplay for checkpoint.
+
+> **Public membership r7: passive error-flow diagnostic, manual acceptance PENDING.**
+> Original admission completion,18 shared-result writes, matchEnd state, and final
+> Dialog/MessageDialog caller/text ID observed through guarded static observer hooks.
+> Runtime public-membership-diagnostic-7. r6 behavior and diagnostics preserved; no new
+> result/text/network change. Browser assets unchanged. No tests/gameplay/server launches.
+
+> **Public membership r6: manual acceptance PENDING.** Minidata room-owner references
+> can use validated PRO discovery identities independently of routing admission. Only this
+> field gains generation-bound relay catalog fallback; source/header identities and status16
+> filtering remain unchanged. Capacity, Phase2, promotion, timers and solo entry preserved.
+> Runtime public-membership-diagnostic-6; r5 patches/diagnostics retained. Browser assets
+> unchanged. No tests/gameplay/server launch.
+
+> **Public membership r5: manual acceptance PENDING.** LobbyTask common-error selector
+>10023108C now handles8072 with existing localized25E, preserving result/flags/cleanup.
+> Five direct2108 consumers audited; both common EnterLobby failure consumers covered.
+> r4 diagnostics retained with explicit core_gen/native_gen fields. Runtime
+> public-membership-diagnostic-5. Browser assets unchanged. No tests/gameplay.
+
+> **Public membership r4 diagnostics: manual acceptance PENDING.** Unsampled registration
+> observations cover6003/6004/6005/6101/6201/6202 at policy, destination, physical send,
+> transport/codec/recipient/queue/native-copy and activation discard stages. Existing logger
+> retention and bounded-buffer failure accounting retained. Runtime public-membership-diagnostic-4.
+> All r3 behavior/presentation retained; browser assets unchanged. No tests or gameplay.
+
+> **Public membership r3: manual acceptance PENDING.** Arcade selector10042B89C now
+> selects existing hall-full index4C for preserved result8072. Retains r2 EnterHall
+> presentation patches, membership corrections and diagnostics. Browser assets unchanged.
+> Runtime public-membership-diagnostic-3. No tests or gameplay executed.
+
+> **Public-membership r2 hall-full presentation: manual acceptance PENDING.** Runtime
+> public-membership-diagnostic-2. Scoped static iPad selector branches let8072 reuse localized
+> lobby message0x25E through the original Dialog API; original result/predicates/cleanup stay.
+> Passive hall.admission_response logs actual delivered6202 statuses. PID43073 supports
+> continued PRO membership with overflow/opaque metadata but does not expose its rejection
+> status. Browser assets unchanged. See PUBLIC_MEMBERSHIP_ADMISSION.md r2 for exact evidence.
+> No tests, gameplay or server launches.
+
+> **Public membership admission correction implemented; diagnostic manual acceptance PENDING.**
+> Runtime public-membership-diagnostic-1. PRO discovery catalog256 is separate from the
+> unchanged four-hunter projection; waiting peers do not evict admitted hunters. Genuine PRO
+> removal can promote an oldest waiting peer. Remote names are bounded128-byte metadata,
+> with strict identity/collision checks retained. pro.membership counters added. Browser assets
+> deliberately NOT updated. See multiplayer/docs/PUBLIC_MEMBERSHIP_ADMISSION.md for bounds,
+> shared-token limitations and verification scope. No tests or gameplay executed.
+
+> **Browser MHNet distribution integration implemented; manual acceptance PENDING.** Optional
+> checkbox for ipad-air-m2 / iphone12-14 only; other profiles preserve ordinary behavior.
+> Sparse executable deltas and runtime/config/list hashes are in patches/mhnet; accepted UUID,
+> observer hooks and device patches reused. First-launch bootstrap seeds only missing configs;
+> existing config/MAC/saves/diagnostics preserved. Existing config without servers.json retains
+> legacy LAN. Browser explicitly replaces bundled MHNet assets and preserves input bundle ID.
+> ARM64 compilation and TypeScript/Vite build PASS; no tests, full IPA build or gameplay.
+> I8 r2 source runtime plus provisioning retains its runtime label; identify this distribution
+> dylib by its pinned asset SHA256. See patches/mhnet/README.md for reproduction and scope.
+
 > **Current I8 r2: scoped manual physical PASS.** Operator confirms the UIKit panel, hall
 > selection and seat interaction work. Runtime i8-seat-compatibility-2. No new log reviewed;
 > unexercised settings, hall values and platform combinations remain unverified. Previous

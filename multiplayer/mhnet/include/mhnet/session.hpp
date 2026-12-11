@@ -72,6 +72,8 @@ struct SessionHealth {
     std::uint64_t diagnostic_drops{}; bool diagnostic_counter_exhausted{};
     std::uint64_t rejected_peers{}; // LAN mode: PRO peer records refused by the peer allowlist.
     std::uint64_t released_retiring{}; // Stage 4D.3C: obsolete retiring entries released (rejoin, IP reuse, capacity).
+    std::size_t pro_known{};
+    std::uint64_t pro_overflow{}, pro_limit{}, pro_promotions{}, pro_opaque_names{};
     std::uint64_t shared_token_departures{}; // I4 relay: PRO departures whose token several members shared.
 };
 struct SessionPendingOperation { SessionLayer layer{}; TransportOperation operation{}; };
@@ -193,6 +195,11 @@ private:
     void track(SessionLayer layer, TransportOperation operation) noexcept;
     void untrack(SessionLayer layer, TransportOperation operation) noexcept;
     GameplayDiagnosticFramer* diagnostic(TransportHandle handle, bool create, Status& status) noexcept;
+    Status promote_pro_peer();
+    bool pro_promotion_pending_{};
+    static constexpr std::size_t kMaxProPeers = LobbyContext::kMaxRoomOwnerIdentities; // PPSSPP MAX_ADHOC_FRIENDS, not game capacity.
+    std::vector<PeerConfig> pro_peers_; // Includes admitted and waiting peers, announcement order.
+    std::uint64_t pro_overflow_{}, pro_limit_{}, pro_promotions_{}, pro_opaque_names_{};
     SessionConfiguration config_;
     std::unique_ptr<PeerRegistry> registry_; // Declared first: destroyed after reference consumers.
     ProControl control_; PdpTransport pdp_; PtpTransport ptp_; SyntheticLobbyRecordStream lobby_stream_;

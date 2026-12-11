@@ -28,6 +28,7 @@ public:
     Status begin_membership(MembershipGeneration& out) noexcept;
     Status leave(MembershipGeneration expected) noexcept;
     Status reset(MembershipGeneration expected) noexcept;
+    Status check_candidate(MembershipGeneration expected, const PeerConfig& peer) const;
     Status connect(MembershipGeneration expected, const PeerConfig& peer);
     Status remove(MembershipGeneration expected, const MacAddress& mac) noexcept;
     // Caller confirms all uses of this retiring identity are finished. No I/O occurs.

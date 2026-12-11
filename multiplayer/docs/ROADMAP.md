@@ -654,3 +654,33 @@ Operator reports r3 internet gameplay over Wi-Fi and cellular; transport retaine
 ## I8 r2 manual acceptance
 
 Operator reports manual I8 r2 PASS for UIKit settings panel, hall selection and seat interaction. This is observed acceptance for the exercised session; all24 halls, every profile operation, occupied-seat contention and all platform/host-role combinations are not individually established. No new diagnostic log was reviewed for this acceptance. No tests or rebuild were performed during checkpoint preparation.
+
+## Browser distribution integration
+
+Optional MHNet integration implemented for iPad Air M2 / iPhone12–14. First-install provisioning
+and hash-pinned assets added; ordinary profiles preserved. Compilation/static web build PASS;
+manual distribution acceptance PENDING. No tests or IPA built. Japanese development deferred.
+See patches/mhnet/README.md.
+
+
+## Checkpoint through public-membership-diagnostic-7
+
+Operator reports scoped manual PASS for hall-full admission rejection and correct localized
+message presentation. This does not establish acceptance of every r7 diagnostic hook or
+all public-server, role or device combinations. Earlier PENDING presentation entries are
+historical; compile/package PASS is separate from physical acceptance.
+
+Unresolved: public discovery can exceed actual game occupancy; no hall-full inference from
+peer count. PID43385 room-owner dependency correction r6 awaits targeted manual confirmation.
+The promoted peer's status16 records all preceded promotion; post-promotion selected inbound
+traffic was absent, so no promotion defect is established. Shared result2104 can be overwritten
+by later callbacks; r7 observer awaits evidence to establish the exact dialog/result lifetime.
+No additional fixes or validation runs performed for this checkpoint.
+
+Distribution difference: browser assets intentionally remain the frozen I8 r2 + missing-only
+provisioning build, runtime label i8-seat-compatibility-2, with hashes pinned in overlay.json.
+They do NOT contain public-membership-diagnostic-1 through7 corrections/diagnostics. Native
+source checkpoint is public-membership-diagnostic-7. Do not regenerate/promote browser assets
+until separately authorized and accepted. Bundled template JSON and distributable MHNet dylibs
+are deliberate public patch assets; private configurations, game binaries, captures, IPAs and
+all multiplayer/local artifacts are excluded from Git.

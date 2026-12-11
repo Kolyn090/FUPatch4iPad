@@ -4148,3 +4148,126 @@ in the exercised platform directions; source symmetry alone does not prove physi
 ## I8 r2 manual acceptance
 
 Operator reports manual I8 r2 PASS for UIKit settings panel, hall selection and seat interaction. This is observed acceptance for the exercised session; all24 halls, every profile operation, occupied-seat contention and all platform/host-role combinations are not individually established. No new diagnostic log was reviewed for this acceptance. No tests or rebuild were performed during checkpoint preparation.
+
+## Public hall-full presentation correction
+
+Localized lobby bank0/message0x25E and its existing8052 Dialog callers are verified. The
+pinned iPad r2 patch adds8072 equality to1002324AC/100232F24 only; result/admission/cleanup
+are unchanged. See PUBLIC_MEMBERSHIP_ADMISSION.md r2 for resource offsets and passive6202
+status diagnostics. Physical acceptance pending; PRO peer count is not game hall occupancy.
+
+
+## Public membership r3 — Arcade hall-full presentation
+
+PID43109 confirms delivered6202 status8072,6205 and graceful matchEnd without update10000.
+The r2 EnterHall selectors were correctly packaged but missed rCallbackEnterLobby
+(10022B94C), which preserves result8072 at LobbyNet+2104 and sets failure flag+2108.
+Arcade common error handler10042B87C selected index4F/message50 (communications error).
+The guarded r3 patch at10042B89C selects existing index4C/message4D for8072 only,
+without changing result, failure flag, bit15, admission or cleanup. Existing EnterHall
+presentation patches are retained for their separate paths. Other Arcade errors preserve
+the original bit15 selector. Runtime public-membership-diagnostic-3; manual acceptance
+PENDING. No tests or gameplay executed. Browser assets remain unchanged.
+
+
+## r5 LobbyTask common-error presentation and coverage audit
+
+PID43337 gen2 delivers8072 twice; graceful rejection persists but generic text is observed.
+Packaged r4 contains all r2/r3 branches. Earlier Arcade-only coverage was incomplete.
+
+Cached native disassembly direct reads of LobbyNet+2108 (five):
+
+| Read | Role | Coverage |
+|---|---|---|
+|100231084|LobbyTask common-error path in100230FC0|r5 result8072 selector at10023108C|
+|100231EA0|EnterHall state-machine error precheck|Separate EnterHall/setup path; retained result selector1002324AC|
+|1002328CC|Alternate EnterHall state-machine error precheck|Separate EnterHall/setup path; retained result selector100232F24|
+|100232BD4|Initialization step after1002289CC/reset and10022A1D0|Setup failure path before EnterHall request; unchanged|
+|10042B890|Arcade common-error handler|Retained r3 selector10042B89C|
+
+For original6202 rejection,10000F94C completes through10001498C to rCallbackEnterLobby
+10022B94C, which stores the result at2104 and sets2108. LobbyTask's caller10022FDA8
+executes100230FC0 for its active state before further state processing. At10023108C the
+r5 guarded branch reads2104 and selects the existing localized lobby25E caller10023109C
+for8072. Otherwise it executes original LDR and returns to original TBZ100231090. The
+success text branch bypasses bit15 clearing, preserving flags and cleanup. Scratch x10/x11,
+SP and NZCV restored on both branches. No callback result or game-owned state is written.
+This audits direct accesses in the cached executable, not a proof of arbitrary indirect aliases
+or runtime UI execution. Both known common consumers of the EnterLobby failure now covered.
+
+Private assembler/disassembler evidence: multiplayer/local/public-admission/ipad-r5/
+lobby-selector.s/.o. Static encoding comparison and packaged byte/branch verification are
+artifact inspection, not execution tests. Runtime public-membership-diagnostic-5; manual
+acceptance PENDING. r4 diagnostics retained. registration.* fields now explicitly core_gen
+for transport/codec/recipient stages and native_gen for owner/permit/barrier/copy stages.
+Zero unavailable epoch/incarnation fields retain their previous meaning. No networking,
+capacity, timer, solo entry or retention changes. Browser assets unchanged.
+
+
+## r6 minidata room-owner discovery reference
+
+PID43385 independently confirmed A8:D8:F2:0F:E7:00: ten6005 and24/25 of6101 fail
+codec status22 missing_membership while header-only6003/6004 pass. The nonzero room-owner
+reference is a strict dependency in convert_minidata: PSP B+98 MAC6 → native B+A8 alias16.
+The packet sender itself is actively admitted; unrelated referenced owners may be waiting
+in the separately validated PRO discovery catalog. The exact referenced MAC was not captured.
+
+The shared minidata converter now tries active registry mapping first, then supplements
+ONLY this room-owner field from a bounded, owned, generation-bound snapshot of existing
+PRO catalog MACs. Session supplies it only for a joined relay membership with matching
+registry generation. Existing canonical encode_unicast/decode_unicast define both directions;
+no owner is cleared, guessed or inserted into any registry. Unknown/disconnected identities,
+broadcast/invalid aliases and other validation failures remain rejected. Retiring-identity
+errors remain errors; fallback applies only to missing_membership. No room byte/state edits.
+
+This is metadata reference resolution, not a new participant, routing destination, transport
+source or presence source. All source/header/roster identities still use the active registry.
+Waiting traffic still receives status16; four-hunter projection, Phase2 membership, capacity,
+solo admission and timers are unchanged. Promotion is unchanged: PID43385's32 status16
+records all preceded promotion; no selected inbound records after promotion were captured.
+
+LobbyContext owns up to256 MACs (same bound as existing PRO catalog), avoiding dangling
+references during catalog mutation. Stream policy equality compares the snapshot so pending
+streams cannot silently cross a changed discovery-reference context. LAN retains prior mapping
+behavior (no discovery fallback). r5 presentation patches, passive diagnostics, explicit
+core_gen/native_gen and retention preserved. Browser assets unchanged.
+
+Runtime public-membership-diagnostic-6. ARM64 compile/package inspection only; no tests,
+gameplay or servers. Manual acceptance PENDING. Local artifact report: ipad-r6/delivery-report.json.
+
+
+## r7 passive hall-admission error propagation observer
+
+Runtime public-membership-diagnostic-7; manual acceptance PENDING. No presentation or
+networking correction in this increment. r6 room-owner mapping and r5 presentation patches
+remain byte-identical; browser assets unchanged.
+
+Existing hunter observer assembly helpers, HunterRegisters/Memory reader, exact-target
+validation and asynchronous probe reused. Separate callback cell10074C998 occupies verified
+unused bss/common alignment padding; existing hunter cell10074C990 unchanged. Shared
+state-saving trampoline at1000030A0 saves SIMD, GPR, NZCV/FPCR/FPSR and errno, invokes an
+optional diagnostic callback, restores state, then executes each original instruction.
+Sites are original non-PC-relative STR/prologue/RET instructions. No game storage, result,
+text or predicate is written by the callback. Only diagnostic state and callback cell change.
+
+Original admission completion is observed at10022B984 (rCallbackEnterLobby, incoming w9).
+admission.complete always logs this result;8072 enables a diagnostic-only session marker.
+All18 direct STR writes to LobbyNet+2104 are observed while that marker is active, including
+successful callbacks overwriting a prior error. admission.result_write records old/next
+values, site/object, error flag and read validity immediately BEFORE the displaced original
+STR. It is not a second game write. The marker survives matchEnd/teardown and is reset
+when native session generation changes; it never controls game admission or dialog selection.
+
+admission.matchEnd snapshots result/error flag before the existing adapter match_end call.
+Final Dialog100440050 and MessageDialog1003667DC entries log original caller, text pointer,
+current result/error/room flags and resource/bank/message ID. Getter entry/return pairs
+10021F8A4/10021F8E4,1001FCC50/1001FCC90,100435230/100435270 correlate exact returned
+text pointers with IDs in a per-thread16-entry cache. resource0=Lobby,1=GameSys,2=Arcade.
+Unmatched pointer is explicitly message/bank/resource=-1, never guessed from text or the
+last lookup. A static cache match is message provenance, not proof the operator saw that UI.
+
+All error-flow probe events bypass sampling/token buckets. Existing logger queue/write-failure
+accounting and unlimited unique-file retention unchanged. Require admission.observer installed
+before interpreting absence. Validation failure leaves the observer cell null and never gates
+multiplayer. Private hook manifest/assembly under multiplayer/local/public-admission/ipad-r7/observer/.
+Compile and static/archive inspection only; no tests, gameplay, servers, commits or pushes.

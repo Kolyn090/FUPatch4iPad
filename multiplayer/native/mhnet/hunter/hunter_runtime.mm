@@ -1,5 +1,6 @@
 #include "hunter_runtime.hpp"
 #include "hook_layout.hpp"
+#include "error_hook_layout.hpp"
 #include "mhnet/hunter_diagnostic.hpp"
 #include "../../probe/probe_log.h"
 #include <mach-o/dyld.h>
@@ -67,7 +68,7 @@ private:
     auto append=[&](const char* line,int length){if(length<0||static_cast<std::size_t>(length)>=2048||size+static_cast<std::size_t>(length)>byte_limit)return false;
         std::memcpy(bytes.get()+size,line,static_cast<std::size_t>(length));size+=static_cast<std::size_t>(length);return true;};
     char line[2048];
-    n=std::snprintf(line,sizeof line,"{\"format\":\"MHNHUNT1\",\"version\":\"i8-seat-compatibility-2\",\"generation\":%llu,\"start_ms\":%llu,\"records\":%zu,\"finish_reason\":%u,\"collisions\":%u,\"read_failures\":%u}\n",
+    n=std::snprintf(line,sizeof line,"{\"format\":\"MHNHUNT1\",\"version\":\"public-membership-diagnostic-2\",\"generation\":%llu,\"start_ms\":%llu,\"records\":%zu,\"finish_reason\":%u,\"collisions\":%u,\"read_failures\":%u}\n",
         static_cast<unsigned long long>(capture.generation),static_cast<unsigned long long>(capture.start),capture.count,capture.finish_reason,capture.collisions.load(),capture.read_failures.load());
     bool ok=append(line,n);
     for(std::size_t i=0;ok&&i<capture.count;++i){const auto& r=capture.records[i];
@@ -194,4 +195,81 @@ bool test_wait(unsigned milliseconds){if(!test_writer)return false;
  while(!test_writer->done.load(std::memory_order_acquire)&&std::chrono::steady_clock::now()<deadline)usleep(1000);
  return test_writer->done.load(std::memory_order_acquire);}
 #endif
+namespace {
+std::atomic<std::uint64_t> error_generation{0};
+std::atomic<bool> error_failed{false};
+std::uintptr_t error_slide{};
+struct SelectedMessage { std::uintptr_t pointer{}; unsigned bank{},id{},kind{}; };
+thread_local SelectedMessage lookup[3],messages[16];
+thread_local unsigned message_cursor{};
+void error_snapshot(const char* name,std::uintptr_t caller=0,std::uintptr_t text=0) noexcept {
+    Memory memory;std::uintptr_t cell=0,object=0;unsigned result=0,flags=0;unsigned char failure=0;
+    const bool ok=memory.read(error_slide+0x1006183C0ULL,&cell,8)&&memory.read(cell,&object,8)&&
+        memory.read(object+0x2104,&result,4)&&memory.read(object+0x2108,&failure,1)&&memory.read(object+0x1858,&flags,4);
+    int id=-1,bank=-1,kind=-1;
+    for(unsigned i=0;i<16;++i){const auto& m=messages[(message_cursor+15-i)%16];
+        if(text&&m.pointer==text){id=static_cast<int>(m.id);bank=static_cast<int>(m.bank);kind=static_cast<int>(m.kind);break;}}
+    const mhnet_probe::Field f[]={{"native_gen",static_cast<long long>(error_generation.load())},
+        {"result",result},{"error_flag",failure},{"room_flags",flags},{"reads_ok",ok},
+        {"caller",static_cast<long long>(caller?caller-error_slide:0)},
+        {"text",static_cast<long long>(text)},{"message",id},{"bank",bank},{"resource",kind}};
+    mhnet_probe::post(name,f);
+}
+void error_callback(unsigned event,const HunterRegisters* regs) noexcept {
+    struct ErrnoGuard {int value=errno;~ErrnoGuard(){errno=value;}} guard;
+    if(!regs)return;
+    const Site* site=nullptr;for(const auto& s:kErrorSites)if(s.event==event)site=&s;
+    if(!site)return;
+    Memory memory;std::uint32_t instruction=0;
+    // Displaced STR encoding is recovered from the pinned metadata below.
+    if(event<100){
+        constexpr std::uint32_t originals[]={0xb921050a,0xb9210669,0xb9210669,0xb9210509,0xb9210669,0xb9210669,0xb92106c9,0xb9210697,0xb9210669,0xb9210669,0xb9210669,0xb9210669,0xb9210669,0xb9210669,0xb9210669,0xb9210669,0xb9210509,0xb9210669};
+        instruction=originals[event-1];
+        const auto object=regs->x[(instruction>>5)&31];
+        const auto next=static_cast<unsigned>(regs->x[instruction&31]);
+        if(event==5){
+            error_failed.store(next==0x8072);
+            const mhnet_probe::Field f[]={{"native_gen",static_cast<long long>(error_generation.load())},
+                {"result",next},{"callback",0x10022B94CULL}};
+            mhnet_probe::post("admission.complete",f);
+        }
+        if(!error_failed.load())return;
+        unsigned old=0;unsigned char failure=0;
+        const bool ok=memory.read(object+0x2104,&old,4)&&memory.read(object+0x2108,&failure,1);
+        const mhnet_probe::Field f[]={{"native_gen",static_cast<long long>(error_generation.load())},
+            {"site",static_cast<long long>(site->address)},{"object",static_cast<long long>(object)},
+            {"old",old},{"next",next},{"error_flag",failure},{"reads_ok",ok}};
+        mhnet_probe::post("admission.result_write",f,"before displaced STR; original instruction follows");
+        return;
+    }
+    if(!error_failed.load())return;
+    if(event>=110){
+        const unsigned kind=(event-110)/2;
+        if((event&1)==0){lookup[kind]={0,static_cast<unsigned>(regs->x[1]),static_cast<unsigned>(regs->x[2]),kind};}
+        else {auto m=lookup[kind];m.pointer=regs->x[0];messages[message_cursor++%16]=m;}
+        return;
+    }
+    std::uintptr_t caller=0;(void)memory.read(regs->sp-16,&caller,8);
+    error_snapshot(event==101?"admission.dialog":"admission.message_dialog",caller,regs->x[event==101?2:1]);
+}
+}
+void error_scope(std::uint64_t generation) noexcept {
+    if(error_generation.exchange(generation)!=generation)error_failed.store(false);
+}
+void error_teardown() noexcept {if(error_failed.load())error_snapshot("admission.matchEnd");}
+void configure_error_observer() noexcept {
+    static bool attempted=false;if(attempted)return;attempted=true;
+    Writer validation("");
+    if(!validate(validation)){mhnet_probe::post("admission.observer","target validation failed; no diagnostic cell written");return;}
+    error_slide=validation.slide;Memory memory;std::uint64_t hash=14695981039346656037ULL;
+    std::array<unsigned char,64> bytes{};
+    for(unsigned i=0;i<kErrorCodeSize;i+=64){auto n=std::min<unsigned>(64,kErrorCodeSize-i);
+        if(!memory.read(error_slide+0x1000030A0ULL+i,bytes.data(),n))return;
+        for(unsigned j=0;j<n;++j)hash=(hash^bytes[j])*1099511628211ULL;}
+    if(hash!=kErrorCodeHash){mhnet_probe::post("admission.observer","observer code hash mismatch");return;}
+    for(const auto& s:kErrorSites){std::uint32_t v=0;if(!memory.read(error_slide+s.address,&v,4)||v!=s.instruction)return;}
+    std::uintptr_t cell=1;if(!memory.read(error_slide+0x10074C998ULL,&cell,8)||cell!=0)return;
+    __atomic_store_n(reinterpret_cast<std::uintptr_t*>(error_slide+0x10074C998ULL),reinterpret_cast<std::uintptr_t>(&error_callback),__ATOMIC_RELEASE);
+    mhnet_probe::post("admission.observer","installed; passive result and final-text observations");
+}
 } // namespace mhnet_hunter

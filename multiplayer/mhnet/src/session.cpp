@@ -1,3 +1,4 @@
+#include "mhnet/registration_diagnostic.hpp"
 #include "mhnet/session.hpp"
 #include "mhnet/identity.hpp"
 #include "mhnet/room.hpp"
@@ -84,7 +85,7 @@ void Session::cleanup(Status reason, SessionLayer layer, bool stop) noexcept {
         const auto status = registry_->reset(registry_->generation());
         if (status != Status::ok) { fatal_counter_ = true; failure_ = status; failure_layer_ = SessionLayer::membership; }
     }
-    membership_ = 0;
+    membership_ = 0; pro_peers_.clear(); pro_promotion_pending_=false;
     pdp_.reset(reason); ptp_.reset(reason);
     for (auto& h : pdp_owners_) h.reset(); for (auto& h : ptp_handles_) h.reset(); clear_framing();
     if (stop && connection_ != 0) stop_control_ = true;
@@ -105,7 +106,21 @@ SessionHealth Session::health() const noexcept {
     return {joined_, control_blocked_, clock_pending_, fatal_counter_, registry_->generation(), connection_, now_, failure_, failure_layer_,
             event_count_, control_batch_.size() - control_cursor_, pdp_batch_.size() - pdp_cursor_ + pdp_.stats().completions,
             ptp_batch_.size() - ptp_cursor_ + ptp_.stats().completions, diagnostic_drops_, diagnostic_exhausted_, rejected_peers_, released_retiring_,
-            shared_token_departures_};
+            pro_peers_.size(), pro_overflow_, pro_limit_, pro_promotions_, pro_opaque_names_, shared_token_departures_};
+}
+Status Session::promote_pro_peer() {
+    // Only after genuine PRO removal; existing admitted identities are never evicted.
+    PeerSnapshot snapshot; auto status=registry_->snapshot(snapshot); if (status != Status::ok) return status;
+    for (const auto& peer : pro_peers_) {
+        if (std::any_of(snapshot.peers.begin(),snapshot.peers.end(),[&](const PeerEntry& e) { return e.peer.mac == peer.mac; })) continue;
+        for (const auto& retired : snapshot.retiring) if (retired.peer.mac == peer.mac || same_last_five(retired.peer.mac,peer.mac) || (registry_->identity() == PeerIdentity::ipv4 && retired.peer.ipv4 == peer.ipv4)) {
+            status=registry_->release_retiring(membership_,retired.peer.mac); if (status != Status::ok) return status;
+        }
+        status=registry_->connect(membership_,peer);
+        if (status == Status::ok) ++pro_promotions_;
+        return status;
+    }
+    return Status::ok;
 }
 Status Session::refresh_transports() noexcept {
     auto status = pdp_.synchronize(); if (status != Status::ok && status != Status::missing_membership) return status;
@@ -131,6 +146,7 @@ Status Session::process_control(ProControlEvent& event) noexcept {
             if (const auto* p = std::get_if<ProPeerConnect>(&m->record)) {
                 bool known_mac = false;
                 for (const auto* list : {&before.peers, &before.retiring}) for (const auto& old : *list) if (old.peer.mac == p->peer.mac) known_mac = true;
+                for (const auto& known : pro_peers_) if (known.mac == p->peer.mac) known_mac = true;
                 // I4 relay: admission is PRO membership plus MAC (the address is an opaque token).
                 const bool by_ipv4 = !config_.relay;
                 if (by_ipv4 && config_.lan && !lan_peer_allowed(*config_.lan, p->peer.ipv4) && !known_mac) {
@@ -161,25 +177,40 @@ Status Session::process_control(ProControlEvent& event) noexcept {
                             if (released_retiring_ != max_counter) ++released_retiring_;
                         }
                 }
+                // The bounded PRO catalog is separate from the three remote game slots.
+                status = registry_->check_candidate(membership_, p->peer);
+                if (status != Status::ok) { cleanup(status, SessionLayer::membership, true); return Status::ok; }
+                auto known = std::find_if(pro_peers_.begin(), pro_peers_.end(), [&](const PeerConfig& old) { return old.mac == p->peer.mac; });
+                for (const auto& old : pro_peers_) {
+                    if (old.mac == p->peer.mac) {
+                        if (old.ipv4 != p->peer.ipv4) { cleanup(Status::identity_conflict, SessionLayer::membership, true); return Status::ok; }
+                    } else if (same_last_five(old.mac,p->peer.mac) || (by_ipv4 && old.ipv4 == p->peer.ipv4)) {
+                        cleanup(same_last_five(old.mac,p->peer.mac) ? Status::mac_collision : Status::endpoint_conflict, SessionLayer::membership, true); return Status::ok;
+                    }
+                }
+                if (known == pro_peers_.end()) {
+                    if (pro_peers_.size() == kMaxProPeers) { ++pro_limit_; return Status::ok; } // PPSSPP's bounded-ignore policy.
+                    pro_peers_.push_back(p->peer); // Before registry mutation: allocation failure is safely retryable.
+                } else known->nickname = p->peer.nickname;
+                if (p->peer.nickname.empty() || p->peer.nickname.size() > kMaxNicknameBytes || std::any_of(p->peer.nickname.begin(),p->peer.nickname.end(),[](unsigned char c) { return c < 0x20 || c > 0x7e; })) ++pro_opaque_names_;
                 status = registry_->connect(membership_, p->peer);
+                if (status == Status::capacity_reached) { ++pro_overflow_; trace(SessionLayer::membership,status); return Status::ok; }
+
                 if (status == Status::resource_exhausted) return status;
                 if (status != Status::ok) { cleanup(status, SessionLayer::membership, true); return Status::ok; }
                 changed_peer_ = p->peer.mac; change_ = SessionPeerChange::connected; publish_member_ = joined_ && !existed;
             } else {
                 const auto& disconnected = std::get<ProPeerDisconnect>(m->record); PeerEntry found;
-                if (!config_.relay) status = resolve_transport_ipv4(before, disconnected.ipv4, found);
+                // PRO only supplies a token on disconnect. Like PPSSPP's prepended friend
+                // list, resolve the most recent known match, including waiting peers.
+                auto leaving = pro_peers_.end();
+                for (auto it=pro_peers_.begin(); it!=pro_peers_.end(); ++it) if (it->ipv4 == disconnected.ipv4) leaving=it;
+                if (leaving == pro_peers_.end()) status = Status::not_found;
                 else {
-                    // I4 relay: the token names a remote member. Members behind one NAT on a server
-                    // without relay_only share it; PRO's DISCONNECT then does not say which one left.
-                    // MHNet resolves it as PPSSPP does (proAdhoc.cpp deleteFriendByIP removes the
-                    // first match of its friend list, which addFriend prepends): the most recently
-                    // admitted member with that token. Never the local entry (its token is not PRO's).
-                    status = Status::not_found; std::size_t matches = 0;
-                    for (const auto& p : before.peers) if (!p.local && p.peer.ipv4 == disconnected.ipv4) {
-                        ++matches; status = Status::ok;
-                        try { found = p; } catch (const std::bad_alloc&) { return Status::resource_exhausted; }
-                    }
-                    if (matches > 1 && shared_token_departures_ != max_counter) ++shared_token_departures_;
+                    const auto mac = leaving->mac;
+                    if (config_.relay && std::count_if(pro_peers_.begin(),pro_peers_.end(),[&](const PeerConfig& peer) { return peer.ipv4 == disconnected.ipv4; }) > 1) ++shared_token_departures_;
+                    status = registry_->lookup_active(membership_, mac, found);
+                    if (status != Status::resource_exhausted) pro_peers_.erase(leaving);
                 }
                 if (status == Status::resource_exhausted) return status;
                 if (status == Status::not_found) { trace(SessionLayer::membership, status); return Status::ok; }
@@ -193,9 +224,16 @@ Status Session::process_control(ProControlEvent& event) noexcept {
                 }
                 status = registry_->remove(membership_, found.peer.mac);
                 if (status != Status::ok) { cleanup(status, SessionLayer::membership, true); return Status::ok; }
+                pro_promotion_pending_ = true;
                 changed_peer_ = found.peer.mac; change_ = SessionPeerChange::removed; publish_member_ = joined_; clear_framing();
             }
             membership_stage_ = 1;
+        }
+        if (membership_stage_ == 1 && pro_promotion_pending_) {
+            const auto status = promote_pro_peer();
+            if (status == Status::resource_exhausted) return status;
+            if (status != Status::ok) { cleanup(status, SessionLayer::membership, true); return Status::ok; }
+            pro_promotion_pending_ = false;
         }
         if (membership_stage_ == 1) { const auto status = refresh_transports(); if (status != Status::ok) return status; membership_stage_ = 2; }
         if (publish_member_) {
@@ -547,7 +585,17 @@ Status Session::ptp_close(TransportHandle h) noexcept {
 LobbyContext Session::lobby_context(const MacAddress& source, LobbyDirection direction) const noexcept {
     LobbyContext c; c.source = source; c.direction = direction; c.generation = membership_;
     c.allow_local_source = source == config_.local.mac && direction == LobbyDirection::native_to_psp;
-    c.experimental_hall = config_.experimental_hall; return c;
+    c.experimental_hall = config_.experimental_hall;
+    // Catalog entries have already passed PRO identity/collision validation. This view is
+    // metadata-only; registry, PDP source lookup and the four-hunter projection are unchanged.
+    if(config_.relay && joined_ && registry_->membership_active() && registry_->generation()==membership_) {
+        c.room_owner_generation=membership_;
+        for(const auto& peer:pro_peers_) {
+            if(c.room_owner_count==c.room_owner_identities.size())break;
+            c.room_owner_identities[c.room_owner_count++]=peer.mac;
+        }
+    }
+    return c;
 }
 bool Session::lobby_owner(TransportHandle h) const noexcept {
     for (const auto& o : pdp_owners_) if (o && same_handle(o->handle, h)) return o->port == 10000;
@@ -603,9 +651,13 @@ SessionLobbyReceiveResult Session::receive_lobby(TransportHandle h, PdpDatagram&
     if (!lobby_owner(h)) return {Status::invalid_endpoint, false};
     PdpDatagram received; const auto read = pdp_.receive(h, 8192, received, true);
     if (read.status != Status::ok) return {read.status, false};
+    const auto diag=[&](const char* stage,Status status) {
+        registration_note(stage,received.bytes.data(),received.bytes.size(),false,received.generation,
+            received.source,0,static_cast<int>(status),0,0,0,0,received.source_port,received.destination_port); };
     LobbyBytes converted; const LobbyInput input{received.bytes.data(), received.bytes.size()};
     s = translate_lobby_datagram(*registry_, lobby_context(received.source, LobbyDirection::psp_to_native), input, converted).status;
     trace(SessionLayer::codec, s, 0, 0, h.incarnation, received.destination_port, input.size, false, key(input, true));
+    diag("registration.codec",s);
     if (s != Status::ok) return {s, true}; // Explicitly consumed, including allocation/schema failure.
     // Local recipient check, independent of codec membership (conservative, atomic): accept a datagram
     // whose records are all broadcast, or all addressed to this local identity. Mixed broadcast/unicast,
@@ -617,6 +669,7 @@ SessionLobbyReceiveResult Session::receive_lobby(TransportHandle h, PdpDatagram&
     if (routed != Status::ok || route.records == 0 || route.conflicting_unicast ||
         !(route.broadcast == route.records || local_unicast)) {
         trace(SessionLayer::codec, Status::invalid_endpoint, 0, 0, h.incarnation, received.destination_port, input.size, false);
+        diag("registration.recipient_rejected",Status::invalid_endpoint);
         return {Status::invalid_endpoint, true};
     }
     if (evidence && received.bytes.size() <= evidence->capacity && converted.size() <= evidence->capacity &&
@@ -628,6 +681,7 @@ SessionLobbyReceiveResult Session::receive_lobby(TransportHandle h, PdpDatagram&
         std::copy(received.bytes.begin(), received.bytes.end(), evidence->original.begin());
         std::copy(converted.begin(), converted.end(), evidence->translated.begin()); evidence->valid = true;
     }
+    diag("registration.recipient_accepted",Status::ok);
     note_indexed_roster(lobby_context(received.source, LobbyDirection::psp_to_native), input);
     received.bytes = std::move(converted); out = std::move(received); return {Status::ok, true};
 }

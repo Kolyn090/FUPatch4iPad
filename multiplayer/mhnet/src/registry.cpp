@@ -9,12 +9,13 @@
 
 namespace mhnet {
 namespace {
-Status validate_peer(const PeerConfig& peer, NativePeerAlias& alias, bool check_ipv4 = true) noexcept {
+Status validate_peer(const PeerConfig& peer, NativePeerAlias& alias, bool check_ipv4 = true, bool remote = false) noexcept {
     const auto status = encode_unicast(peer.mac, alias);
     if (status != Status::ok) return status;
     // Syntactic IPv4 unicast range only; no subnet, routing or reachability claim. A MAC-identity
     // (relay) peer's address is an opaque PRO token and is not an address at all.
     if (check_ipv4 && (peer.ipv4[0] == 0 || peer.ipv4[0] >= 224)) return Status::invalid_endpoint;
+    if (remote) return peer.nickname.size() <= 128 ? Status::ok : Status::invalid_nickname;
     if (peer.nickname.empty() || peer.nickname.size() > kMaxNicknameBytes) {
         return Status::invalid_nickname;
     }
@@ -26,7 +27,7 @@ Status validate_peer(const PeerConfig& peer, NativePeerAlias& alias, bool check_
 }
 
 bool same_config(const PeerConfig& lhs, const PeerConfig& rhs) noexcept {
-    return lhs.mac == rhs.mac && lhs.ipv4 == rhs.ipv4 && lhs.nickname == rhs.nickname;
+    return lhs.mac == rhs.mac && lhs.ipv4 == rhs.ipv4;
 }
 
 Status copy_entry(const PeerEntry& entry, MembershipGeneration generation,
@@ -101,12 +102,12 @@ Status PeerRegistry::reset(MembershipGeneration expected) noexcept {
     return invalidate(expected);
 }
 
-Status PeerRegistry::connect(MembershipGeneration expected, const PeerConfig& peer) {
+Status PeerRegistry::check_candidate(MembershipGeneration expected, const PeerConfig& peer) const {
     auto status = check_membership(expected);
     if (status != Status::ok) return status;
     NativePeerAlias alias{};
     const bool by_ipv4 = identity_ == PeerIdentity::ipv4;
-    status = validate_peer(peer, alias, by_ipv4);
+    status = validate_peer(peer, alias, by_ipv4, true);
     if (status != Status::ok) return status;
     if (peer.mac == local_.peer.mac) return Status::local_identity;
 
@@ -131,6 +132,16 @@ Status PeerRegistry::connect(MembershipGeneration expected, const PeerConfig& pe
             if (status != Status::ok) return status;
         }
     }
+    return Status::ok;
+}
+Status PeerRegistry::connect(MembershipGeneration expected, const PeerConfig& peer) {
+    auto status = check_candidate(expected, peer); if (status != Status::ok) return status;
+    for (auto& entry : active_) if (entry.peer.mac == peer.mac) {
+        try { entry.peer.nickname = peer.nickname; }
+        catch (const std::bad_alloc&) { return Status::resource_exhausted; }
+        return Status::ok; // Metadata never changes routing identity.
+    }
+    NativePeerAlias alias{}; status = encode_unicast(peer.mac, alias); if (status != Status::ok) return status;
     if (routing_revision_ == std::numeric_limits<std::uint64_t>::max()) return Status::generation_exhausted;
     if (active_.size() >= kMaxPeers - 1) return Status::capacity_reached;
     try {

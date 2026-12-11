@@ -1779,3 +1779,10 @@ cellular public success on r3. No networking correction or new IPA in this incre
 ## I8 r2 manual acceptance
 
 Operator reports manual I8 r2 PASS for UIKit settings panel, hall selection and seat interaction. This is observed acceptance for the exercised session; all24 halls, every profile operation, occupied-seat contention and all platform/host-role combinations are not individually established. No new diagnostic log was reviewed for this acceptance. No tests or rebuild were performed during checkpoint preparation.
+
+## Public membership admission correction
+
+See [PUBLIC_MEMBERSHIP_ADMISSION.md](PUBLIC_MEMBERSHIP_ADMISSION.md) for PID43041 evidence,
+separate256-peer discovery/four-hunter projection policy, bounded remote metadata handling,
+diagnostic counters and limitations. Manual acceptance pending; no tests executed. Browser
+assets remain unchanged pending the user-operated diagnostic IPA experiment.

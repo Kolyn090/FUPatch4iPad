@@ -1,3 +1,4 @@
+#include "mhnet/registration_diagnostic.hpp"
 #include "mhnet/native_adapter.hpp"
 #include "mhnet/native_receive_fidelity.hpp"
 #include "mhnet/native_lobby.hpp"
@@ -502,6 +503,8 @@ int Adapter::deliver_receive(InboundLobbyQueue& queue, void* buffer, int max_len
         if (udp_refs_ == 0) { ++stats.values_.ref_zero_discard; return 0; }
         if (!ticket_valid_locked(entry.source) || (gated && !same_receive_token(entry.context, receive_token_locked()))) {
             if (fidelity_) fidelity_->abandon();
+            registration_note("registration.delivery_stale",entry.bytes.data(),entry.size,true,generation_,entry.source.mac,
+                entry.source.incarnation,0,0,entry.context.epoch,entry.context.revision);
             ++stats.values_.stale;
             if (entry.source.generation != generation_ || (gated && entry.context.generation != generation_)) ++stats.values_.stale_generation;
             else if (gated && !same_receive_token(entry.context, receive_token_locked())) ++stats.values_.stale_lifetime;
@@ -531,6 +534,8 @@ int Adapter::deliver_receive(InboundLobbyQueue& queue, void* buffer, int max_len
         const auto n = std::min(entry.size, static_cast<std::size_t>(max_length));
         if (entry.size > n) ++stats.values_.truncated;
         std::memcpy(buffer, entry.bytes.data(), n); std::memcpy(sender, alias.data(), alias.size()); *port = entry.port;
+        registration_note("registration.native_copy",entry.bytes.data(),entry.size,true,generation_,entry.source.mac,
+            entry.source.incarnation,n<entry.size?1:0,0,entry.context.epoch,entry.context.revision,0,entry.port,entry.port);
         ++stats.values_.delivered; return static_cast<int>(n);
     }
     return 0;

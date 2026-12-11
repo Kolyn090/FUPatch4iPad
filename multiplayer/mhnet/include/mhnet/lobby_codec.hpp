@@ -43,6 +43,12 @@ struct LobbyContext {
     bool experimental_hall{};
     std::array<LobbyRetiringPermit, 2> retiring_permits{};
     std::size_t retiring_permit_count{};
+    // Verified PRO discovery references ONLY for minidata room-owner metadata.
+    // Owned snapshot: never borrowed from the mutable catalog; grants no routing/source admission.
+    static constexpr std::size_t kMaxRoomOwnerIdentities = 256;
+    MembershipGeneration room_owner_generation{};
+    std::array<MacAddress, kMaxRoomOwnerIdentities> room_owner_identities{};
+    std::size_t room_owner_count{};
 };
 
 struct LobbyResult {

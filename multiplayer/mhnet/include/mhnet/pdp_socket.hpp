@@ -186,7 +186,7 @@ public:
     SessionLobbyReceiveResult receive_lobby_result(NativeLobbyDatagram& out, LobbyReceiveEvidence* evidence = nullptr) noexcept;
     // ok = both sockets observed empty; would_block = bounded progress, NOT readiness.
     // Every syscall (including EINTR/EAGAIN) consumes remaining_calls. Never decodes or sends.
-    Status discard_receive_step(PdpReceiveBarrier& progress, std::size_t& remaining_calls) noexcept;
+    Status discard_receive_step(PdpReceiveBarrier& progress, std::size_t& remaining_calls, const native::ReceiveContext* diagnostic_context = nullptr) noexcept;
     Status drain_sends(std::vector<PdpBridgeSend>& out) noexcept;
     // Stage 4D.2C QuestNet gameplay (options.gameplay). Native-form frame in; Session filters and
     // translates it; each physical destination is sent once (UDP, no retry, like the original's
@@ -198,7 +198,7 @@ public:
     PdpBridgeStats stats() const noexcept;
 private:
     native::SendFidelity* send_fidelity_{};
-    struct Pending { TransportOperation operation{}; MacAddress destination{}; TransportEndpoint remote{}; TransportTime queued{}; native::OutboundStamp stamp{}; bool native{}; };
+    struct Pending { TransportOperation operation{}; MacAddress destination{}; TransportEndpoint remote{}; TransportTime queued{}; native::OutboundStamp stamp{}; bool native{}; unsigned registration_mask{}; std::size_t registration_bytes{}; };
     bool healthy() noexcept;
     void degrade(Status reason) noexcept;
     void flush_sends() noexcept;
