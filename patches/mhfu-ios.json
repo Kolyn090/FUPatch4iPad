@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "id": "mhfu-ios",
-  "title": "MHFU iOS \u2014 safe area, analog, loading/map, coating frame",
+  "title": "MHFU iOS — safe area, analog, loading/map, coating frame",
   "app": {
     "bundle_id": "jp.co.capcom.mhp2gwd",
     "executable": "MH Unite"
@@ -61,13 +61,17 @@
     {
       "id": "ipad-chat",
       "title": "iPad Gathering Hall chat geometry and hitbox"
+    },
+    {
+      "id": "ipad-shell-bottle",
+      "title": "iPad shell and bottle geometry and touch bounds"
     }
   ],
   "profiles": [
     {
       "id": "iphone11-xr",
       "label": "iPhone 11 / XR",
-      "note": "2x \u00b7 44 pt \u00b7 crash guard",
+      "note": "2x · 44 pt · crash guard",
       "result_sha256": "5e3b6912cedc7acc4ee148d1beb20b64b59388fdb9912df9c066ad62fd92b3e6",
       "overrides": [
         {
@@ -109,7 +113,7 @@
     {
       "id": "iphone11-pro",
       "label": "iPhone 11 Pro / Pro Max",
-      "note": "3x \u00b7 44 pt",
+      "note": "3x · 44 pt",
       "result_sha256": "ba7c0ad048a6f92e2b6b3ec2bee88e404dc0bf3a6f528679c2f116599a16f659",
       "overrides": [
         {
@@ -122,7 +126,7 @@
     {
       "id": "iphone12-14",
       "label": "iPhone 12 / 13 / 14",
-      "note": "3x \u00b7 47 pt \u00b7 default",
+      "note": "3x · 47 pt · default",
       "default": true,
       "result_sha256": "25ff0f7ea91f58b2e1531080d9a9c55e9363f7a66031b1da89abf193826f92b4",
       "steps": []
@@ -130,7 +134,7 @@
     {
       "id": "iphone14pro-15",
       "label": "iPhone 14 Pro / 15",
-      "note": "3x \u00b7 59 pt",
+      "note": "3x · 59 pt",
       "result_sha256": "3e552759d2f61a736effed3ce2180252ade40eaeb73cbe55b17e55c7a938fabc",
       "overrides": [
         {
@@ -143,7 +147,7 @@
     {
       "id": "iphone14-15-promax",
       "label": "iPhone 14 Pro Max / 15 Plus / 15 Pro Max",
-      "note": "3x \u00b7 59 pt \u00b7 1.764",
+      "note": "3x · 59 pt · 1.764",
       "result_sha256": "d76bc28a0457befab44018afd2fb25ef82220e9a2774b0ce6f9b7a2d447dd815",
       "overrides": [
         {
@@ -160,7 +164,7 @@
     {
       "id": "iphone16-17",
       "label": "iPhone 16 / 17",
-      "note": "generic \u00b7 3x \u00b7 59 pt",
+      "note": "generic · 3x · 59 pt",
       "result_sha256": "3e552759d2f61a736effed3ce2180252ade40eaeb73cbe55b17e55c7a938fabc",
       "overrides": [
         {
@@ -173,9 +177,9 @@
     {
       "id": "ipad-air-m2",
       "label": "iPad Air 11-inch",
-      "note": "Native iPad layout, bottom and right-edge gestures, and corrected loading text. Experimental executable tested on iPad Air (M2).",
+      "note": "Native iPad layout, gesture deferral and loading corrections, including physically verified chat, shell and bottle buttons.",
       "default": false,
-      "result_sha256": "2f944cce26669c59dfb5c32a3d14af1c0398230f6d14fee695ad7d3b308ed079",
+      "result_sha256": "57ffbfe089f11d0691ad3ee950317431810601b1de51879c2e8452d40e54918d",
       "overrides": [
         {
           "id": "safe-area.34",
@@ -229,8 +233,15 @@
           "id": "ipad.chat.cave",
           "vaddr": "0x10049EB00",
           "expect": "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
-          "replace": "1f012071c1f2ff54880640b91f41087161f2ff54880a40b91f41087101f2ff54880e40b91f4d0171a1f1ff54881240b9080500511f41407121f1ff54880040b91f8d0171c1f0ff540829a852881000b908009052e86ea872881400b92853a852882000b9882200b9685ea852882400b9882600b97affff17",
+          "replace": "1f012071e1070054880640b91f41087161f2ff54880a40b91f41087101f2ff54880e40b91f4d0171a1f1ff54881240b9080500511f41407121f1ff54880040b91f8d0171c1f0ff540829a852881000b908009052e86ea872881400b92853a852882000b9882200b9685ea852882400b9882600b97affff17",
           "feature": "ipad-chat"
+        },
+        {
+          "id": "ipad.shell_bottle.cave",
+          "vaddr": "0x10049EC00",
+          "expect": "0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+          "replace": "1f011071c1eaff54880640b91f450871e00000541f49087121eaff54880a40b91f490871c1e9ff5404000014880a40b91f45087141e9ff54880e40b91f090071e1e8ff54881240b908050051087188131f05007141e8ff54880040b91f8d0171e1e7ff54b9ffff17",
+          "feature": "ipad-shell-bottle"
         }
       ],
       "info_changes": {

@@ -53,9 +53,9 @@ class ChatPatchTest(unittest.TestCase):
         self.assertEqual(chat[1] - (hamburger[1] + hamburger[3]), 20)
 
     def test_discontiguous_ranges_and_manifest(self):
-        self.assertEqual(len(self.layout), 632)
+        self.assertEqual(len(self.layout), 872)
         self.assertEqual(self.layout[200:0x200], bytes(312))
-        step = self.steps[-1]
+        step = self.steps[-2]
         self.assertEqual(int(step['vaddr'], 0), 0x10049EB00)
         self.assertEqual(bytes.fromhex(step['expect']), bytes(120))
         self.assertEqual(bytes.fromhex(step['replace']), self.layout[0x200:0x278])
@@ -101,3 +101,23 @@ class ChatPatchTest(unittest.TestCase):
             self.assertEqual(complete, result)
         # Existing gesture helper matches both assembler output and the new image.
         self.assertEqual(result[0x49EA00:0x49EA9C], self.gesture)
+
+
+    @unittest.skipUnless(BASELINE.is_file() and (UNICORN / 'lib/libunicorn.dylib').is_file(),
+                         'requires private common baseline and Unicorn')
+    def test_isolated_arm64_registers_and_original_converter(self):
+        self.assertEqual(hashlib.sha256(BASELINE.read_bytes()).hexdigest(), builder.SOURCE_SHA256)
+        with tempfile.TemporaryDirectory(prefix='mhfu-chat-test-') as directory:
+            directory = Path(directory)
+            executable, helper = directory/'converter-check', directory/'helper.bin'
+            helper.write_bytes(self.layout)
+            subprocess.run(['xcrun', 'clang++', '-std=c++17', '-Wall', '-Wextra', '-Werror',
+                            '-I'+str(UNICORN/'include'), '-L'+str(UNICORN/'lib'),
+                            '-Wl,-rpath,'+str(UNICORN/'lib'), '-lunicorn',
+                            str(ROOT/'tests/chat_layout_unicorn.cpp'), '-o', str(executable)],
+                           check=True, text=True)
+            result = subprocess.run([str(executable), str(BASELINE), str(helper)],
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn('isolated ARM64 checks PASS', result.stdout)
+            print(result.stdout.strip())

@@ -14,7 +14,7 @@ from tools.build_ipad_patch import (
     UI_LAYOUT_CAVE,
     UI_LAYOUT_SIZE,
     UI_LAYOUT_ASSEMBLED_SIZE,
-    UI_CHAT_CAVE, UI_CHAT_SIZE, UI_CHAT_OFFSET,
+    UI_CHAT_CAVE, UI_CHAT_SIZE, UI_CHAT_OFFSET, UI_SHELL_SIZE, UI_SHELL_OFFSET,
     GESTURE_HOOK,
     GESTURE_CAVE,
     GESTURE_SIZE,
@@ -76,7 +76,8 @@ class TestBuildSteps(unittest.TestCase):
         self.ui_layout = (bytes([0xAA]) * UI_LAYOUT_SIZE
                           + bytes(UI_CHAT_OFFSET - UI_LAYOUT_SIZE)
                           + bytes([0xCC]) * UI_CHAT_SIZE
-                         )
+                          + bytes(UI_SHELL_OFFSET - UI_CHAT_OFFSET - UI_CHAT_SIZE)
+                          + bytes([0xDD]) * UI_SHELL_SIZE)
         self.gesture = bytes([0xBB]) * GESTURE_SIZE
 
         self.steps = build_steps(
@@ -85,7 +86,7 @@ class TestBuildSteps(unittest.TestCase):
         )
 
     def test_step_count(self):
-        self.assertEqual(len(self.steps), 8)
+        self.assertEqual(len(self.steps), 9)
 
     def test_ui_layout_hook(self):
         step = self.steps[0]
@@ -145,7 +146,7 @@ class TestBuildSteps(unittest.TestCase):
             for step in self.steps
         )
 
-        self.assertEqual(total, 496)
+        self.assertEqual(total, 600)
 
     def test_online_guild_call_site(self):
         step = self.steps[6]
@@ -505,7 +506,7 @@ class TestBuildPatch(unittest.TestCase):
             )
 
         self.assertEqual(result, expected)
-        self.assertEqual(len(steps), 8)
+        self.assertEqual(len(steps), 9)
 
 
 if __name__ == "__main__":

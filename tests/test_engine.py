@@ -239,7 +239,9 @@ class LookAndPatchTest(unittest.TestCase):
         report = engine.patch(
             self.ipa, out, profile='ipad-air-m2')
 
-        expected_sha = ('2f944cce26669c59dfb5c32a3d14af1c0398230f6d14fee695ad7d3b308ed079')
+        expected_sha = (
+            '57ffbfe089f11d0691ad3ee950317431810601b1de51879c2e8452d40e54918d'
+        )
 
         self.assertEqual(report['profile'], 'ipad-air-m2')
         self.assertEqual(report['slice_sha256'], expected_sha)

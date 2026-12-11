@@ -6,7 +6,8 @@
 // Return: 0x1003A35D4
 // Size:   200 bytes
 // Chat extension: 0x10049EB00, 120 bytes (assembled offset 0x200).
-// The builder emits two separate ranges; intervening gaps are not patched.
+// Shell/bottle extension: 0x10049EC00, 104 bytes (assembled offset 0x300).
+// The builder emits three separate ranges; intervening gaps are not patched.
 //
 // Registers at entry:
 //   x19: Destination descriptor
@@ -106,7 +107,7 @@ Lextend_height:
 .org 0x200
 Lchat_button:
     cmp     w8, #0x800
-    b.ne    original
+    b.ne    Lshell_bottle
     ldr     w8, [x20, #0x04]
     cmp     w8, #0x210
     b.ne    original
@@ -138,3 +139,35 @@ Lright_button_values:
     str     w8, [x4, #0x24]
     str     w8, [x20, #0x24]
     b       original
+
+// Independently verified free extension, separate from chat and gesture ranges.
+.org 0x300
+Lshell_bottle:
+    cmp     w8, #0x400
+    b.ne    original
+    ldr     w8, [x20, #0x04]
+    cmp     w8, #529
+    b.eq    Lshell_atlas
+    cmp     w8, #530
+    b.ne    original
+    ldr     w8, [x20, #0x08]
+    cmp     w8, #530
+    b.ne    original
+    b       Lshell_geometry
+Lshell_atlas:
+    ldr     w8, [x20, #0x08]
+    cmp     w8, #529
+    b.ne    original
+Lshell_geometry:
+    ldr     w8, [x20, #0x0c]
+    cmp     w8, #2
+    b.ne    original
+    ldr     w8, [x20, #0x10]
+    sub     w8, w8, #1
+    ror     w8, w8, #28
+    cmp     w8, #1
+    b.ne    original
+    ldr     w8, [x4]
+    cmp     w8, #99
+    b.ne    original
+    b       Lright_button_values

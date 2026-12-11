@@ -21,7 +21,8 @@ def trace_layout(code, compact, geometry):
     for _ in range(len(code) // 4):
         offset = pc - builder.UI_LAYOUT_CAVE
         if not (0 <= offset < builder.UI_LAYOUT_SIZE or
-                builder.UI_CHAT_OFFSET <= offset < len(code)):
+                builder.UI_CHAT_OFFSET <= offset < builder.UI_CHAT_OFFSET + builder.UI_CHAT_SIZE or
+                builder.UI_SHELL_OFFSET <= offset <= len(code) - 4):
             raise AssertionError(f"Branch outside layout helper: {pc:#x}")
         word, = struct.unpack_from("<I", code, offset)
         if word == 0xB9800088:  # ldrsw x8, [x4]
