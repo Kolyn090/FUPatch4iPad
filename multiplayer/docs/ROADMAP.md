@@ -1,4 +1,17 @@
+
+> **r8 distribution update — scoped manual PASS (operator report).** Hall-full presentation
+> now works in the observed r8 attempt. Both browser device profiles now include the
+> attempt-scoped reason correction and28 guarded observer sites. Browser/iPhone distribution
+> acceptance beyond that observed iPad scenario remains PENDING. Provisioning, configurations,
+> saves and ordinary patching retained. Earlier r7/frozen distribution notes are historical.
+> ARM64 and browser compilation only; no tests, complete IPA, gameplay or servers executed.
+
 # Research roadmap
+
+> Native public-membership r8: attempt-scoped admission failure retained separately through
+> roster-read result overwrite, then consumed by verified hall-full Dialog presentation.
+> Manual acceptance PENDING; no networking/admission changes. Browser assets stay r7.
+> See PUBLIC_MEMBERSHIP_ADMISSION.md. No tests/gameplay/server execution.
 
 > Physical acceptance of `phase2-pro-membership-1` (2026-12-08, operator report): **PASS for the
 > observed scenario.** The iPad no longer lost the iPhone hunter after returning from a quest, which
@@ -684,3 +697,26 @@ source checkpoint is public-membership-diagnostic-7. Do not regenerate/promote b
 until separately authorized and accepted. Bundled template JSON and distributable MHNet dylibs
 are deliberate public patch assets; private configurations, game binaries, captures, IPAs and
 all multiplayer/local artifacts are excluded from Git.
+
+
+## Browser r7 asset promotion
+
+Current browser MHNet option now bundles public-membership-diagnostic-7, compiled from current
+source with missing-only first-install provisioning. Historical I8-only/frozen notes above
+are superseded by this promotion. Native settings, seating, public peer/nickname handling,
+room-owner reference compatibility, hall-full patches and passive r7 observer are included.
+Supported profiles unchanged: ipad-air-m2, iphone12-14. MHNet-disabled manifest/patch steps
+unchanged. Bundle identity, save/config preservation and next-session settings behavior retained.
+
+Existing tools/prepare_mhnet_assets.py reuses pinned historical device bases and guarded r7
+patch recipes in memory; no full IPA is generated. Device bytes must match the shared ranges
+before applying r7 changes. Original slice, ordinary outputs, historical bases, r7 outputs
+and rebuilt runtime have explicit hash guards. Only sparse deltas and redistributable MHNet
+assets enter patches/mhnet and the built web app; assembly stays multiplayer/local/distribution/r7.
+
+Runtime SHA256 f06ca29c5306fadd94895668e3e71e20a892902b75174e4d3b29b965893eb6fb, identical
+to packaged r7. iPad output986b449195c5ba4f057f02b0364c68e21a5bbdcc203080312a7123527a9cb322;
+iPhone output53bf06ace78a5ddb6fd357e4c4d2ff470eae4618eefd8a0a58b05751034d95e5. Config/list
+hashes unchanged. Known historical MHNet inputs are explicitly recognized for guarded refresh;
+unknown variants fail closed. Manual browser-generated iPad/iPhone acceptance remains PENDING.
+No tests, full IPA generation, games, servers, commit or push.

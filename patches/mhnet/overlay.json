@@ -1,16 +1,20 @@
 {
   "assets": {
-    "libmhnet_native.dylib": "f3d9e9d89496c56036d628d9bc46028be330314f5682178a4138e0d65436744c",
+    "libmhnet_native.dylib": "2932e9eed64970be6a43d4c2bac355cee4b86361826ef4c2b864b86265a59037",
     "mhnet-official-servers.json": "7c12f2ec3c4451693d385453f531fa9986e8689067c81a5530ba08a4c1e81512",
     "mhnet.json": "18f57b4e6f202712f0027a3b828a269dbbb9d4d8e9bd00e15bab436b6063f6b4",
     "servers.json": "e9702142f94d62430045d6ba9e1f7fa27f99988df62472ebd9fc7417e03dd150"
   },
   "base_manifest_sha256": "d40ca874057fb562ab41008038dd4a417959bf99931df826d0b0416d7315d535",
+  "known_mhnet_input_sha256": [
+    "25b49af0a1d88a699763e9ae3d7edb7eb0378454feaadd698957d36039b88f4d",
+    "e21c20852fe8f06254ce5d5d0ce7c167c7e2ddec16ba65ce3d224e60b7c123f0"
+  ],
   "original_slice_sha256": "cfd125beb07d3cd8bd39775e9cd872dbabbaa4793982543c53c209e5988eb39a",
   "profiles": {
     "ipad-air-m2": {
       "base_sha256": "6d7bab9083ed757ea71b2c454a48e2f13476804b71c0f4dc964ff5a72d3d738c",
-      "result_sha256": "25b49af0a1d88a699763e9ae3d7edb7eb0378454feaadd698957d36039b88f4d",
+      "result_sha256": "33ef53b0348ceb295cc82bc2a89d9de962b23a1e38beab321f9dc3ac501918d6",
       "steps": [
         {
           "expect": "28",
@@ -1336,107 +1340,492 @@
           "vaddr": "0x100002f9e"
         },
         {
-          "expect": "f657bda9",
+          "expect": "0000000000",
           "feature": "mhnet",
           "id": "mhnet.189",
+          "replace": "1f01096bc0",
+          "vaddr": "0x100003000"
+        },
+        {
+          "expect": "0000000000000000000000000000",
+          "feature": "mhnet",
+          "id": "mhnet.190",
+          "replace": "54490e90521f01096b490a905240",
+          "vaddr": "0x100003007"
+        },
+        {
+          "expect": "0000000000000000000000000000",
+          "feature": "mhnet",
+          "id": "mhnet.191",
+          "replace": "541f01096b25bd08141f01096bc0",
+          "vaddr": "0x100003017"
+        },
+        {
+          "expect": "0000000000000000000000000000",
+          "feature": "mhnet",
+          "id": "mhnet.192",
+          "replace": "54490e90521f01096b490a905240",
+          "vaddr": "0x100003027"
+        },
+        {
+          "expect": "00000000000000000000000000000000000000000000",
+          "feature": "mhnet",
+          "id": "mhnet.193",
+          "replace": "541f01096bbbbf08140a0561b94a2140515fc9017161",
+          "vaddr": "0x100003037"
+        },
+        {
+          "expect": "0000000000000000000000000000000000000000000000000000000000000000000000000000",
+          "feature": "mhnet",
+          "id": "mhnet.194",
+          "replace": "548a09805217a21014ea09805211a21014ea2fbfa90b423bd50a0561b94a2140515fc90171a1",
+          "vaddr": "0x10000304f"
+        },
+        {
+          "expect": "000000000000000000000000000000000000000000000000000000000000000000",
+          "feature": "mhnet",
+          "id": "mhnet.195",
+          "replace": "540b421bd5ea2fc1a8095958b906b808140b421bd5ea2fc1a8095958b9ffb70814",
+          "vaddr": "0x100003077"
+        },
+        {
+          "expect": "000000000000",
+          "feature": "mhnet",
+          "id": "mhnet.196",
+          "replace": "ff030fd1e007",
+          "vaddr": "0x1000030a0"
+        },
+        {
+          "expect": "0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+          "feature": "mhnet",
+          "id": "mhnet.197",
+          "replace": "a9e20f01a9e41702a9e61f03a9e82704a9ea2f05a9ec3706a9ee3f07a9f04708a9f24f09a9f4570aa9f65f0ba9f8670ca9fa6f0da9fc770ea9fe7b",
+          "vaddr": "0x1000030a7"
+        },
+        {
+          "expect": "00000000000000",
+          "feature": "mhnet",
+          "id": "mhnet.198",
+          "replace": "f9e9830f91e97f",
+          "vaddr": "0x1000030e3"
+        },
+        {
+          "expect": "0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+          "feature": "mhnet",
+          "id": "mhnet.199",
+          "replace": "f9e00708ade20f09ade4170aade61f0bade8270cadea2f0dadec370eadee3f0fadf04710adf24f11adf45712adf65f13adf86714adfa6f15adfc7716adfe7f17ad09423bd5e98301f909443bd5e98701f929443bd5e98b01f9e003102ae103",
+          "vaddr": "0x1000030eb"
+        },
+        {
+          "expect": "000000",
+          "feature": "mhnet",
+          "id": "mhnet.200",
+          "replace": "91503a",
+          "vaddr": "0x10000314b"
+        },
+        {
+          "expect": "00000000000000000000",
+          "feature": "mhnet",
+          "id": "mhnet.201",
+          "replace": "b01062269110fedfc850",
+          "vaddr": "0x10000314f"
+        },
+        {
+          "expect": "00",
+          "feature": "mhnet",
+          "id": "mhnet.202",
+          "replace": "b4",
+          "vaddr": "0x10000315b"
+        },
+        {
+          "expect": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+          "feature": "mhnet",
+          "id": "mhnet.203",
+          "replace": "023fd6e98741f909441bd5e98b41f929441bd5e98341f909421bd5e00748ade20f49ade4174aade61f4bade8274cadea2f4dadec374eadee3f4fadf04750adf24f51adf45752adf65f53adf86754adfa6f55adfc7756adfe7f57ade00740a9e20f41a9e41742a9e61f43a9e82744a9ea2f45a9ec3746a9ee3f47a9f04748a9f24f49a9f4574aa9f65f4ba9f8674ca9fa6f4da9fc774ea9fe7b40f9ff030f91c0035fd6f047bea9fe7f01a930",
+          "vaddr": "0x10000315d"
+        },
+        {
+          "expect": "00000000000000000000000000000000000000000000000000000000000000",
+          "feature": "mhnet",
+          "id": "mhnet.204",
+          "replace": "8052a5ffff97fe7f41a9f047c2a80a0521b9369c0814f047bea9fe7f01a950",
+          "vaddr": "0x10000320a"
+        },
+        {
+          "expect": "00000000000000000000000000000000000000000000000000000000000000",
+          "feature": "mhnet",
+          "id": "mhnet.205",
+          "replace": "80529dffff97fe7f41a9f047c2a8690621b99f9c0814f047bea9fe7f01a970",
+          "vaddr": "0x10000322a"
+        },
+        {
+          "expect": "00000000000000000000000000000000000000000000000000000000000000",
+          "feature": "mhnet",
+          "id": "mhnet.206",
+          "replace": "805295ffff97fe7f41a9f047c2a8690621b9e69c0814f047bea9fe7f01a990",
+          "vaddr": "0x10000324a"
+        },
+        {
+          "expect": "00000000000000000000000000000000000000000000000000000000000000",
+          "feature": "mhnet",
+          "id": "mhnet.207",
+          "replace": "80528dffff97fe7f41a9f047c2a8090521b9afa10814f047bea9fe7f01a9b0",
+          "vaddr": "0x10000326a"
+        },
+        {
+          "expect": "00000000000000000000000000000000000000000000000000000000000000",
+          "feature": "mhnet",
+          "id": "mhnet.208",
+          "replace": "805285ffff97fe7f41a9f047c2a8690621b9bba10814f047bea9fe7f01a9d0",
+          "vaddr": "0x10000328a"
+        },
+        {
+          "expect": "00000000000000000000000000000000000000000000000000000000000000",
+          "feature": "mhnet",
+          "id": "mhnet.209",
+          "replace": "80527dffff97fe7f41a9f047c2a8690621b9f0a10814f047bea9fe7f01a9f0",
+          "vaddr": "0x1000032aa"
+        },
+        {
+          "expect": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+          "feature": "mhnet",
+          "id": "mhnet.210",
+          "replace": "805275ffff97fe7f41a9f047c2a8c90621b930a20814f047bea9fe7f01a9100180526dffff97fe7f41a9f047c2a8970621b9a4a20814f047bea9fe7f01a93001805265ffff97fe7f41a9f047c2a8690621b932a30814f047bea9fe7f01a9500180525dffff97fe7f41a9f047c2a8690621b9f6a30814f047bea9fe7f01a97001805255ffff97fe7f41a9f047c2a8690621b902a40814f047bea9fe7f01a9900180524dffff97fe7f41a9f047c2a8690621b949a40814f047bea9fe7f01a9b001805245ffff97fe7f41a9f047c2a8690621b966a40814f047bea9fe7f01a9d00180523dffff97fe7f41a9f047c2a8690621b909a50814f047bea9fe7f01a9f001805235ffff97fe7f41a9f047c2a8690621b96da50814f047bea9fe7f01a9100280522dffff97fe7f41a9f047c2a8690621b9c8a50814f047bea9fe7f01a93002805225ffff97fe7f41a9f047c2a8090521b972a60814f047bea9fe7f01a9500280521dffff97fe7f41a9f047c2a8690621b9aca60814f047bea9fe7f01a9f00c805215ffff97fe7f41a9f047c2a8633a",
+          "vaddr": "0x1000032ca"
+        },
+        {
+          "expect": "0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+          "feature": "mhnet",
+          "id": "mhnet.211",
+          "replace": "3918f31014f047bea9fe7f01a9100f80520dffff97fe7f41a9f047c2a8e10313aa0d9d0814f047bea9fe7f01a9b00c805205ffff97fe7f41a9f047c2a8e923b96deef21014f047bea9fe7f01a9d00c8052fdfeff97fe7f41a9f047c2a8fc6fbaa9c98c0d14f047bea9fe7f01a9d00d8052f5feff97fe7f41a9f047c2a8f44fbea9f3700814f047bea9fe7f01a9f00d8052edfeff97fe7f41a9f047c2a8c0035fd6fb700814f047bea9fe7f01a9100e8052e5feff97fe7f41a9f047c2a8f44fbea9cee50714f047bea9fe7f01a9300e8052ddfeff97fe7f41a9f047c2a8c0035fd6d6e50714f047bea9fe7f01a9500e8052d5feff97fe7f41a9f047c2a8f44fbea936c71014f047bea9fe7f01a9700e8052cdfeff97fe7f41a9f047c2a8c0035fd63ec71014",
+          "vaddr": "0x10000345b"
+        },
+        {
+          "expect": "f44fbea9",
+          "feature": "mhnet",
+          "id": "mhnet.212",
+          "replace": "2c1af817",
+          "vaddr": "0x1001fcc50"
+        },
+        {
+          "expect": "c0035fd6",
+          "feature": "mhnet",
+          "id": "mhnet.213",
+          "replace": "241af817",
+          "vaddr": "0x1001fcc90"
+        },
+        {
+          "expect": "f44fbea9",
+          "feature": "mhnet",
+          "id": "mhnet.214",
+          "replace": "078ff717",
+          "vaddr": "0x10021f8a4"
+        },
+        {
+          "expect": "c0035fd6",
+          "feature": "mhnet",
+          "id": "mhnet.215",
+          "replace": "ff8ef717",
+          "vaddr": "0x10021f8e4"
+        },
+        {
+          "expect": "f657bda9",
+          "feature": "mhnet",
+          "id": "mhnet.216",
           "replace": "8084f717",
           "vaddr": "0x100220640"
         },
         {
           "expect": "fd7b42a9",
           "feature": "mhnet",
-          "id": "mhnet.190",
+          "id": "mhnet.217",
           "replace": "8284f717",
           "vaddr": "0x1002207c8"
         },
         {
           "expect": "3f5b0279",
           "feature": "mhnet",
-          "id": "mhnet.191",
+          "id": "mhnet.218",
           "replace": "7a65f717",
           "vaddr": "0x100228ed8"
         },
         {
+          "expect": "0a0521b9",
+          "feature": "mhnet",
+          "id": "mhnet.219",
+          "replace": "c463f717",
+          "vaddr": "0x10022a2f0"
+        },
+        {
+          "expect": "690621b9",
+          "feature": "mhnet",
+          "id": "mhnet.220",
+          "replace": "5b63f717",
+          "vaddr": "0x10022a4b4"
+        },
+        {
+          "expect": "690621b9",
+          "feature": "mhnet",
+          "id": "mhnet.221",
+          "replace": "1463f717",
+          "vaddr": "0x10022a5f0"
+        },
+        {
+          "expect": "e10313aa",
+          "feature": "mhnet",
+          "id": "mhnet.222",
+          "replace": "ed62f717",
+          "vaddr": "0x10022a8ac"
+        },
+        {
           "expect": "e88e8252",
           "feature": "mhnet",
-          "id": "mhnet.192",
+          "id": "mhnet.223",
           "replace": "665ef717",
           "vaddr": "0x10022b168"
         },
         {
           "expect": "7f5a0279",
           "feature": "mhnet",
-          "id": "mhnet.193",
+          "id": "mhnet.224",
           "replace": "305df717",
           "vaddr": "0x10022b320"
         },
         {
+          "expect": "090521b9",
+          "feature": "mhnet",
+          "id": "mhnet.225",
+          "replace": "4b5ef717",
+          "vaddr": "0x10022b934"
+        },
+        {
+          "expect": "690621b9",
+          "feature": "mhnet",
+          "id": "mhnet.226",
+          "replace": "3f5ef717",
+          "vaddr": "0x10022b984"
+        },
+        {
+          "expect": "690621b9",
+          "feature": "mhnet",
+          "id": "mhnet.227",
+          "replace": "0a5ef717",
+          "vaddr": "0x10022ba78"
+        },
+        {
+          "expect": "c90621b9",
+          "feature": "mhnet",
+          "id": "mhnet.228",
+          "replace": "ca5df717",
+          "vaddr": "0x10022bb98"
+        },
+        {
+          "expect": "970621b9",
+          "feature": "mhnet",
+          "id": "mhnet.229",
+          "replace": "565df717",
+          "vaddr": "0x10022bd88"
+        },
+        {
+          "expect": "690621b9",
+          "feature": "mhnet",
+          "id": "mhnet.230",
+          "replace": "c85cf717",
+          "vaddr": "0x10022bfe0"
+        },
+        {
+          "expect": "690621b9",
+          "feature": "mhnet",
+          "id": "mhnet.231",
+          "replace": "045cf717",
+          "vaddr": "0x10022c310"
+        },
+        {
+          "expect": "690621b9",
+          "feature": "mhnet",
+          "id": "mhnet.232",
+          "replace": "f85bf717",
+          "vaddr": "0x10022c360"
+        },
+        {
+          "expect": "690621b9",
+          "feature": "mhnet",
+          "id": "mhnet.233",
+          "replace": "b15bf717",
+          "vaddr": "0x10022c49c"
+        },
+        {
+          "expect": "690621b9",
+          "feature": "mhnet",
+          "id": "mhnet.234",
+          "replace": "945bf717",
+          "vaddr": "0x10022c530"
+        },
+        {
+          "expect": "690621b9",
+          "feature": "mhnet",
+          "id": "mhnet.235",
+          "replace": "f15af717",
+          "vaddr": "0x10022c7dc"
+        },
+        {
+          "expect": "690621b9",
+          "feature": "mhnet",
+          "id": "mhnet.236",
+          "replace": "8d5af717",
+          "vaddr": "0x10022c98c"
+        },
+        {
+          "expect": "690621b9",
+          "feature": "mhnet",
+          "id": "mhnet.237",
+          "replace": "325af717",
+          "vaddr": "0x10022cb18"
+        },
+        {
+          "expect": "090521b9",
+          "feature": "mhnet",
+          "id": "mhnet.238",
+          "replace": "8859f717",
+          "vaddr": "0x10022cde0"
+        },
+        {
+          "expect": "690621b9",
+          "feature": "mhnet",
+          "id": "mhnet.239",
+          "replace": "4e59f717",
+          "vaddr": "0x10022cee8"
+        },
+        {
           "expect": "fc6fbaa9",
           "feature": "mhnet",
-          "id": "mhnet.194",
+          "id": "mhnet.240",
           "replace": "2855f717",
           "vaddr": "0x10022d7f0"
         },
         {
+          "expect": "095958b9",
+          "feature": "mhnet",
+          "id": "mhnet.241",
+          "replace": "f547f717",
+          "vaddr": "0x10023108c"
+        },
+        {
+          "expect": "1f01096b",
+          "feature": "mhnet",
+          "id": "mhnet.242",
+          "replace": "d542f717",
+          "vaddr": "0x1002324ac"
+        },
+        {
+          "expect": "1f01096b",
+          "feature": "mhnet",
+          "id": "mhnet.243",
+          "replace": "3f40f717",
+          "vaddr": "0x100232f24"
+        },
+        {
           "expect": "f50300aa",
           "feature": "mhnet",
-          "id": "mhnet.195",
+          "id": "mhnet.244",
           "replace": "5c63f517",
           "vaddr": "0x1002a9110"
         },
         {
           "expect": "4a214039",
           "feature": "mhnet",
-          "id": "mhnet.196",
+          "id": "mhnet.245",
           "replace": "8d63f517",
           "vaddr": "0x1002a91dc"
         },
         {
           "expect": "a82201f9",
           "feature": "mhnet",
-          "id": "mhnet.197",
+          "id": "mhnet.246",
           "replace": "eb63f517",
           "vaddr": "0x1002a91f4"
         },
         {
           "expect": "e00315aa",
           "feature": "mhnet",
-          "id": "mhnet.198",
+          "id": "mhnet.247",
           "replace": "3d64f517",
           "vaddr": "0x1002a923c"
         },
         {
           "expect": "fd7b44a9",
           "feature": "mhnet",
-          "id": "mhnet.199",
+          "id": "mhnet.248",
           "replace": "b861f517",
           "vaddr": "0x1002a9480"
         },
         {
           "expect": "bf8300d1",
           "feature": "mhnet",
-          "id": "mhnet.200",
+          "id": "mhnet.249",
           "replace": "8061f517",
           "vaddr": "0x1002a96f0"
         },
         {
+          "expect": "fc6fbaa9",
+          "feature": "mhnet",
+          "id": "mhnet.250",
+          "replace": "3173f217",
+          "vaddr": "0x1003667dc"
+        },
+        {
           "expect": "080080d2",
           "feature": "mhnet",
-          "id": "mhnet.201",
+          "id": "mhnet.251",
           "replace": "25f5f117",
           "vaddr": "0x10038598c"
         },
         {
+          "expect": "ea098052",
+          "feature": "mhnet",
+          "id": "mhnet.252",
+          "replace": "e95def17",
+          "vaddr": "0x10042b89c"
+        },
+        {
           "expect": "f44fbea9",
           "feature": "mhnet",
-          "id": "mhnet.202",
+          "id": "mhnet.253",
+          "replace": "c438ef17",
+          "vaddr": "0x100435230"
+        },
+        {
+          "expect": "c0035fd6",
+          "feature": "mhnet",
+          "id": "mhnet.254",
+          "replace": "bc38ef17",
+          "vaddr": "0x100435270"
+        },
+        {
+          "expect": "e923b96d",
+          "feature": "mhnet",
+          "id": "mhnet.255",
+          "replace": "0c0def17",
+          "vaddr": "0x100440050"
+        },
+        {
+          "expect": "633a0039",
+          "feature": "mhnet",
+          "id": "mhnet.256",
+          "replace": "e20cef17",
+          "vaddr": "0x1004400b8"
+        },
+        {
+          "expect": "f44fbea9",
+          "feature": "mhnet",
+          "id": "mhnet.257",
           "replace": "4cadee17",
           "vaddr": "0x100457120"
         },
         {
           "expect": "fd7bbfa9",
           "feature": "mhnet",
-          "id": "mhnet.203",
+          "id": "mhnet.258",
           "replace": "03aeee17",
           "vaddr": "0x100457164"
         }
@@ -1444,7 +1833,7 @@
     },
     "iphone12-14": {
       "base_sha256": "25ff0f7ea91f58b2e1531080d9a9c55e9363f7a66031b1da89abf193826f92b4",
-      "result_sha256": "e21c20852fe8f06254ce5d5d0ce7c167c7e2ddec16ba65ce3d224e60b7c123f0",
+      "result_sha256": "1b1de4f3de1c040110277c1e1eee21ed3111160171380bacbcd4b55488a7f044",
       "steps": [
         {
           "expect": "28",
@@ -2770,120 +3159,506 @@
           "vaddr": "0x100002f9e"
         },
         {
-          "expect": "f657bda9",
+          "expect": "0000000000",
           "feature": "mhnet",
           "id": "mhnet.189",
+          "replace": "1f01096bc0",
+          "vaddr": "0x100003000"
+        },
+        {
+          "expect": "0000000000000000000000000000",
+          "feature": "mhnet",
+          "id": "mhnet.190",
+          "replace": "54490e90521f01096b490a905240",
+          "vaddr": "0x100003007"
+        },
+        {
+          "expect": "0000000000000000000000000000",
+          "feature": "mhnet",
+          "id": "mhnet.191",
+          "replace": "541f01096b25bd08141f01096bc0",
+          "vaddr": "0x100003017"
+        },
+        {
+          "expect": "0000000000000000000000000000",
+          "feature": "mhnet",
+          "id": "mhnet.192",
+          "replace": "54490e90521f01096b490a905240",
+          "vaddr": "0x100003027"
+        },
+        {
+          "expect": "00000000000000000000000000000000000000000000",
+          "feature": "mhnet",
+          "id": "mhnet.193",
+          "replace": "541f01096bbbbf08140a0561b94a2140515fc9017161",
+          "vaddr": "0x100003037"
+        },
+        {
+          "expect": "0000000000000000000000000000000000000000000000000000000000000000000000000000",
+          "feature": "mhnet",
+          "id": "mhnet.194",
+          "replace": "548a09805217a21014ea09805211a21014ea2fbfa90b423bd50a0561b94a2140515fc90171a1",
+          "vaddr": "0x10000304f"
+        },
+        {
+          "expect": "000000000000000000000000000000000000000000000000000000000000000000",
+          "feature": "mhnet",
+          "id": "mhnet.195",
+          "replace": "540b421bd5ea2fc1a8095958b906b808140b421bd5ea2fc1a8095958b9ffb70814",
+          "vaddr": "0x100003077"
+        },
+        {
+          "expect": "000000000000",
+          "feature": "mhnet",
+          "id": "mhnet.196",
+          "replace": "ff030fd1e007",
+          "vaddr": "0x1000030a0"
+        },
+        {
+          "expect": "0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+          "feature": "mhnet",
+          "id": "mhnet.197",
+          "replace": "a9e20f01a9e41702a9e61f03a9e82704a9ea2f05a9ec3706a9ee3f07a9f04708a9f24f09a9f4570aa9f65f0ba9f8670ca9fa6f0da9fc770ea9fe7b",
+          "vaddr": "0x1000030a7"
+        },
+        {
+          "expect": "00000000000000",
+          "feature": "mhnet",
+          "id": "mhnet.198",
+          "replace": "f9e9830f91e97f",
+          "vaddr": "0x1000030e3"
+        },
+        {
+          "expect": "0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+          "feature": "mhnet",
+          "id": "mhnet.199",
+          "replace": "f9e00708ade20f09ade4170aade61f0bade8270cadea2f0dadec370eadee3f0fadf04710adf24f11adf45712adf65f13adf86714adfa6f15adfc7716adfe7f17ad09423bd5e98301f909443bd5e98701f929443bd5e98b01f9e003102ae103",
+          "vaddr": "0x1000030eb"
+        },
+        {
+          "expect": "000000",
+          "feature": "mhnet",
+          "id": "mhnet.200",
+          "replace": "91503a",
+          "vaddr": "0x10000314b"
+        },
+        {
+          "expect": "00000000000000000000",
+          "feature": "mhnet",
+          "id": "mhnet.201",
+          "replace": "b01062269110fedfc850",
+          "vaddr": "0x10000314f"
+        },
+        {
+          "expect": "00",
+          "feature": "mhnet",
+          "id": "mhnet.202",
+          "replace": "b4",
+          "vaddr": "0x10000315b"
+        },
+        {
+          "expect": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+          "feature": "mhnet",
+          "id": "mhnet.203",
+          "replace": "023fd6e98741f909441bd5e98b41f929441bd5e98341f909421bd5e00748ade20f49ade4174aade61f4bade8274cadea2f4dadec374eadee3f4fadf04750adf24f51adf45752adf65f53adf86754adfa6f55adfc7756adfe7f57ade00740a9e20f41a9e41742a9e61f43a9e82744a9ea2f45a9ec3746a9ee3f47a9f04748a9f24f49a9f4574aa9f65f4ba9f8674ca9fa6f4da9fc774ea9fe7b40f9ff030f91c0035fd6f047bea9fe7f01a930",
+          "vaddr": "0x10000315d"
+        },
+        {
+          "expect": "00000000000000000000000000000000000000000000000000000000000000",
+          "feature": "mhnet",
+          "id": "mhnet.204",
+          "replace": "8052a5ffff97fe7f41a9f047c2a80a0521b9369c0814f047bea9fe7f01a950",
+          "vaddr": "0x10000320a"
+        },
+        {
+          "expect": "00000000000000000000000000000000000000000000000000000000000000",
+          "feature": "mhnet",
+          "id": "mhnet.205",
+          "replace": "80529dffff97fe7f41a9f047c2a8690621b99f9c0814f047bea9fe7f01a970",
+          "vaddr": "0x10000322a"
+        },
+        {
+          "expect": "00000000000000000000000000000000000000000000000000000000000000",
+          "feature": "mhnet",
+          "id": "mhnet.206",
+          "replace": "805295ffff97fe7f41a9f047c2a8690621b9e69c0814f047bea9fe7f01a990",
+          "vaddr": "0x10000324a"
+        },
+        {
+          "expect": "00000000000000000000000000000000000000000000000000000000000000",
+          "feature": "mhnet",
+          "id": "mhnet.207",
+          "replace": "80528dffff97fe7f41a9f047c2a8090521b9afa10814f047bea9fe7f01a9b0",
+          "vaddr": "0x10000326a"
+        },
+        {
+          "expect": "00000000000000000000000000000000000000000000000000000000000000",
+          "feature": "mhnet",
+          "id": "mhnet.208",
+          "replace": "805285ffff97fe7f41a9f047c2a8690621b9bba10814f047bea9fe7f01a9d0",
+          "vaddr": "0x10000328a"
+        },
+        {
+          "expect": "00000000000000000000000000000000000000000000000000000000000000",
+          "feature": "mhnet",
+          "id": "mhnet.209",
+          "replace": "80527dffff97fe7f41a9f047c2a8690621b9f0a10814f047bea9fe7f01a9f0",
+          "vaddr": "0x1000032aa"
+        },
+        {
+          "expect": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+          "feature": "mhnet",
+          "id": "mhnet.210",
+          "replace": "805275ffff97fe7f41a9f047c2a8c90621b930a20814f047bea9fe7f01a9100180526dffff97fe7f41a9f047c2a8970621b9a4a20814f047bea9fe7f01a93001805265ffff97fe7f41a9f047c2a8690621b932a30814f047bea9fe7f01a9500180525dffff97fe7f41a9f047c2a8690621b9f6a30814f047bea9fe7f01a97001805255ffff97fe7f41a9f047c2a8690621b902a40814f047bea9fe7f01a9900180524dffff97fe7f41a9f047c2a8690621b949a40814f047bea9fe7f01a9b001805245ffff97fe7f41a9f047c2a8690621b966a40814f047bea9fe7f01a9d00180523dffff97fe7f41a9f047c2a8690621b909a50814f047bea9fe7f01a9f001805235ffff97fe7f41a9f047c2a8690621b96da50814f047bea9fe7f01a9100280522dffff97fe7f41a9f047c2a8690621b9c8a50814f047bea9fe7f01a93002805225ffff97fe7f41a9f047c2a8090521b972a60814f047bea9fe7f01a9500280521dffff97fe7f41a9f047c2a8690621b9aca60814f047bea9fe7f01a9f00c805215ffff97fe7f41a9f047c2a8633a",
+          "vaddr": "0x1000032ca"
+        },
+        {
+          "expect": "0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+          "feature": "mhnet",
+          "id": "mhnet.211",
+          "replace": "3918f31014f047bea9fe7f01a9100f80520dffff97fe7f41a9f047c2a8e10313aa0d9d0814f047bea9fe7f01a9b00c805205ffff97fe7f41a9f047c2a8e923b96deef21014f047bea9fe7f01a9d00c8052fdfeff97fe7f41a9f047c2a8fc6fbaa9c98c0d14f047bea9fe7f01a9d00d8052f5feff97fe7f41a9f047c2a8f44fbea9f3700814f047bea9fe7f01a9f00d8052edfeff97fe7f41a9f047c2a8c0035fd6fb700814f047bea9fe7f01a9100e8052e5feff97fe7f41a9f047c2a8f44fbea9cee50714f047bea9fe7f01a9300e8052ddfeff97fe7f41a9f047c2a8c0035fd6d6e50714f047bea9fe7f01a9500e8052d5feff97fe7f41a9f047c2a8f44fbea936c71014f047bea9fe7f01a9700e8052cdfeff97fe7f41a9f047c2a8c0035fd63ec71014",
+          "vaddr": "0x10000345b"
+        },
+        {
+          "expect": "f44fbea9",
+          "feature": "mhnet",
+          "id": "mhnet.212",
+          "replace": "2c1af817",
+          "vaddr": "0x1001fcc50"
+        },
+        {
+          "expect": "c0035fd6",
+          "feature": "mhnet",
+          "id": "mhnet.213",
+          "replace": "241af817",
+          "vaddr": "0x1001fcc90"
+        },
+        {
+          "expect": "f44fbea9",
+          "feature": "mhnet",
+          "id": "mhnet.214",
+          "replace": "078ff717",
+          "vaddr": "0x10021f8a4"
+        },
+        {
+          "expect": "c0035fd6",
+          "feature": "mhnet",
+          "id": "mhnet.215",
+          "replace": "ff8ef717",
+          "vaddr": "0x10021f8e4"
+        },
+        {
+          "expect": "f657bda9",
+          "feature": "mhnet",
+          "id": "mhnet.216",
           "replace": "8084f717",
           "vaddr": "0x100220640"
         },
         {
           "expect": "fd7b42a9",
           "feature": "mhnet",
-          "id": "mhnet.190",
+          "id": "mhnet.217",
           "replace": "8284f717",
           "vaddr": "0x1002207c8"
         },
         {
           "expect": "3f5b0279",
           "feature": "mhnet",
-          "id": "mhnet.191",
+          "id": "mhnet.218",
           "replace": "7a65f717",
           "vaddr": "0x100228ed8"
         },
         {
+          "expect": "0a0521b9",
+          "feature": "mhnet",
+          "id": "mhnet.219",
+          "replace": "c463f717",
+          "vaddr": "0x10022a2f0"
+        },
+        {
+          "expect": "690621b9",
+          "feature": "mhnet",
+          "id": "mhnet.220",
+          "replace": "5b63f717",
+          "vaddr": "0x10022a4b4"
+        },
+        {
+          "expect": "690621b9",
+          "feature": "mhnet",
+          "id": "mhnet.221",
+          "replace": "1463f717",
+          "vaddr": "0x10022a5f0"
+        },
+        {
+          "expect": "e10313aa",
+          "feature": "mhnet",
+          "id": "mhnet.222",
+          "replace": "ed62f717",
+          "vaddr": "0x10022a8ac"
+        },
+        {
           "expect": "e88e8252",
           "feature": "mhnet",
-          "id": "mhnet.192",
+          "id": "mhnet.223",
           "replace": "665ef717",
           "vaddr": "0x10022b168"
         },
         {
           "expect": "7f5a0279",
           "feature": "mhnet",
-          "id": "mhnet.193",
+          "id": "mhnet.224",
           "replace": "305df717",
           "vaddr": "0x10022b320"
         },
         {
+          "expect": "090521b9",
+          "feature": "mhnet",
+          "id": "mhnet.225",
+          "replace": "4b5ef717",
+          "vaddr": "0x10022b934"
+        },
+        {
+          "expect": "690621b9",
+          "feature": "mhnet",
+          "id": "mhnet.226",
+          "replace": "3f5ef717",
+          "vaddr": "0x10022b984"
+        },
+        {
+          "expect": "690621b9",
+          "feature": "mhnet",
+          "id": "mhnet.227",
+          "replace": "0a5ef717",
+          "vaddr": "0x10022ba78"
+        },
+        {
+          "expect": "c90621b9",
+          "feature": "mhnet",
+          "id": "mhnet.228",
+          "replace": "ca5df717",
+          "vaddr": "0x10022bb98"
+        },
+        {
+          "expect": "970621b9",
+          "feature": "mhnet",
+          "id": "mhnet.229",
+          "replace": "565df717",
+          "vaddr": "0x10022bd88"
+        },
+        {
+          "expect": "690621b9",
+          "feature": "mhnet",
+          "id": "mhnet.230",
+          "replace": "c85cf717",
+          "vaddr": "0x10022bfe0"
+        },
+        {
+          "expect": "690621b9",
+          "feature": "mhnet",
+          "id": "mhnet.231",
+          "replace": "045cf717",
+          "vaddr": "0x10022c310"
+        },
+        {
+          "expect": "690621b9",
+          "feature": "mhnet",
+          "id": "mhnet.232",
+          "replace": "f85bf717",
+          "vaddr": "0x10022c360"
+        },
+        {
+          "expect": "690621b9",
+          "feature": "mhnet",
+          "id": "mhnet.233",
+          "replace": "b15bf717",
+          "vaddr": "0x10022c49c"
+        },
+        {
+          "expect": "690621b9",
+          "feature": "mhnet",
+          "id": "mhnet.234",
+          "replace": "945bf717",
+          "vaddr": "0x10022c530"
+        },
+        {
+          "expect": "690621b9",
+          "feature": "mhnet",
+          "id": "mhnet.235",
+          "replace": "f15af717",
+          "vaddr": "0x10022c7dc"
+        },
+        {
+          "expect": "690621b9",
+          "feature": "mhnet",
+          "id": "mhnet.236",
+          "replace": "8d5af717",
+          "vaddr": "0x10022c98c"
+        },
+        {
+          "expect": "690621b9",
+          "feature": "mhnet",
+          "id": "mhnet.237",
+          "replace": "325af717",
+          "vaddr": "0x10022cb18"
+        },
+        {
+          "expect": "090521b9",
+          "feature": "mhnet",
+          "id": "mhnet.238",
+          "replace": "8859f717",
+          "vaddr": "0x10022cde0"
+        },
+        {
+          "expect": "690621b9",
+          "feature": "mhnet",
+          "id": "mhnet.239",
+          "replace": "4e59f717",
+          "vaddr": "0x10022cee8"
+        },
+        {
           "expect": "fc6fbaa9",
           "feature": "mhnet",
-          "id": "mhnet.194",
+          "id": "mhnet.240",
           "replace": "2855f717",
           "vaddr": "0x10022d7f0"
         },
         {
+          "expect": "095958b9",
+          "feature": "mhnet",
+          "id": "mhnet.241",
+          "replace": "f547f717",
+          "vaddr": "0x10023108c"
+        },
+        {
+          "expect": "1f01096b",
+          "feature": "mhnet",
+          "id": "mhnet.242",
+          "replace": "d542f717",
+          "vaddr": "0x1002324ac"
+        },
+        {
+          "expect": "1f01096b",
+          "feature": "mhnet",
+          "id": "mhnet.243",
+          "replace": "3f40f717",
+          "vaddr": "0x100232f24"
+        },
+        {
           "expect": "f50300aa",
           "feature": "mhnet",
-          "id": "mhnet.195",
+          "id": "mhnet.244",
           "replace": "5c63f517",
           "vaddr": "0x1002a9110"
         },
         {
           "expect": "4a214039",
           "feature": "mhnet",
-          "id": "mhnet.196",
+          "id": "mhnet.245",
           "replace": "8d63f517",
           "vaddr": "0x1002a91dc"
         },
         {
           "expect": "a82201f9",
           "feature": "mhnet",
-          "id": "mhnet.197",
+          "id": "mhnet.246",
           "replace": "eb63f517",
           "vaddr": "0x1002a91f4"
         },
         {
           "expect": "e00315aa",
           "feature": "mhnet",
-          "id": "mhnet.198",
+          "id": "mhnet.247",
           "replace": "3d64f517",
           "vaddr": "0x1002a923c"
         },
         {
           "expect": "fd7b44a9",
           "feature": "mhnet",
-          "id": "mhnet.199",
+          "id": "mhnet.248",
           "replace": "b861f517",
           "vaddr": "0x1002a9480"
         },
         {
           "expect": "bf8300d1",
           "feature": "mhnet",
-          "id": "mhnet.200",
+          "id": "mhnet.249",
           "replace": "8061f517",
           "vaddr": "0x1002a96f0"
         },
         {
+          "expect": "fc6fbaa9",
+          "feature": "mhnet",
+          "id": "mhnet.250",
+          "replace": "3173f217",
+          "vaddr": "0x1003667dc"
+        },
+        {
           "expect": "080080d2",
           "feature": "mhnet",
-          "id": "mhnet.201",
+          "id": "mhnet.251",
           "replace": "25f5f117",
           "vaddr": "0x10038598c"
         },
         {
           "expect": "7ede0294",
           "feature": "mhnet",
-          "id": "mhnet.202",
+          "id": "mhnet.252",
           "replace": "1f2003d5",
           "vaddr": "0x1003df09c"
         },
         {
+          "expect": "ea098052",
+          "feature": "mhnet",
+          "id": "mhnet.253",
+          "replace": "e95def17",
+          "vaddr": "0x10042b89c"
+        },
+        {
           "expect": "f44fbea9",
           "feature": "mhnet",
-          "id": "mhnet.203",
+          "id": "mhnet.254",
+          "replace": "c438ef17",
+          "vaddr": "0x100435230"
+        },
+        {
+          "expect": "c0035fd6",
+          "feature": "mhnet",
+          "id": "mhnet.255",
+          "replace": "bc38ef17",
+          "vaddr": "0x100435270"
+        },
+        {
+          "expect": "e923b96d",
+          "feature": "mhnet",
+          "id": "mhnet.256",
+          "replace": "0c0def17",
+          "vaddr": "0x100440050"
+        },
+        {
+          "expect": "633a0039",
+          "feature": "mhnet",
+          "id": "mhnet.257",
+          "replace": "e20cef17",
+          "vaddr": "0x1004400b8"
+        },
+        {
+          "expect": "f44fbea9",
+          "feature": "mhnet",
+          "id": "mhnet.258",
           "replace": "4cadee17",
           "vaddr": "0x100457120"
         },
         {
           "expect": "fd7bbfa9",
           "feature": "mhnet",
-          "id": "mhnet.204",
+          "id": "mhnet.259",
           "replace": "03aeee17",
           "vaddr": "0x100457164"
         }
       ]
     }
   },
-  "provenance": "Pinned accepted MHNet executable deltas; I8 r2 source runtime plus missing-only first-launch provisioning. No game executable included.",
+  "provenance": "Pinned device bases plus verified r8 presentation/observer patches; current source runtime with missing-only provisioning. No game executable included.",
+  "runtime": "public-membership-diagnostic-8",
   "schema": 1
 }

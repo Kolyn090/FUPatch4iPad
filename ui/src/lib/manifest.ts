@@ -35,6 +35,7 @@ export async function prepareMhnet(profileId: string): Promise<{
   ] as const
   const manifest: PatchManifest = structuredClone(MANIFEST)
   manifest.id += '-mhnet'
+  manifest.slice.intermediate_sha256.push(...mhnetOverlay.known_mhnet_input_sha256)
   // Also accepts known ordinary device outputs, so MHNet can be added to a patched IPA.
   manifest.slice.intermediate_sha256.push(...(MANIFEST.profiles ?? []).map(p => p.result_sha256))
   for (const profile of manifest.profiles ?? []) {

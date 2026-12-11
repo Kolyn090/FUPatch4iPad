@@ -1,3 +1,11 @@
+
+> **r8 distribution update — scoped manual PASS (operator report).** Hall-full presentation
+> now works in the observed r8 attempt. Both browser device profiles now include the
+> attempt-scoped reason correction and28 guarded observer sites. Browser/iPhone distribution
+> acceptance beyond that observed iPad scenario remains PENDING. Provisioning, configurations,
+> saves and ordinary patching retained. Earlier r7/frozen distribution notes are historical.
+> ARM64 and browser compilation only; no tests, complete IPA, gameplay or servers executed.
+
 # Public PRO membership admission diagnostic correction
 
 Runtime: public-membership-diagnostic-1. Source and compile inspection only; no tests executed.
@@ -283,3 +291,70 @@ source checkpoint is public-membership-diagnostic-7. Do not regenerate/promote b
 until separately authorized and accepted. Bundled template JSON and distributable MHNet dylibs
 are deliberate public patch assets; private configurations, game binaries, captures, IPAs and
 all multiplayer/local artifacts are excluded from Git.
+
+
+## Browser r7 asset promotion
+
+Current browser MHNet option now bundles public-membership-diagnostic-7, compiled from current
+source with missing-only first-install provisioning. Historical I8-only/frozen notes above
+are superseded by this promotion. Native settings, seating, public peer/nickname handling,
+room-owner reference compatibility, hall-full patches and passive r7 observer are included.
+Supported profiles unchanged: ipad-air-m2, iphone12-14. MHNet-disabled manifest/patch steps
+unchanged. Bundle identity, save/config preservation and next-session settings behavior retained.
+
+Existing tools/prepare_mhnet_assets.py reuses pinned historical device bases and guarded r7
+patch recipes in memory; no full IPA is generated. Device bytes must match the shared ranges
+before applying r7 changes. Original slice, ordinary outputs, historical bases, r7 outputs
+and rebuilt runtime have explicit hash guards. Only sparse deltas and redistributable MHNet
+assets enter patches/mhnet and the built web app; assembly stays multiplayer/local/distribution/r7.
+
+Runtime SHA256 f06ca29c5306fadd94895668e3e71e20a892902b75174e4d3b29b965893eb6fb, identical
+to packaged r7. iPad output986b449195c5ba4f057f02b0364c68e21a5bbdcc203080312a7123527a9cb322;
+iPhone output53bf06ace78a5ddb6fd357e4c4d2ff470eae4618eefd8a0a58b05751034d95e5. Config/list
+hashes unchanged. Known historical MHNet inputs are explicitly recognized for guarded refresh;
+unknown variants fail closed. Manual browser-generated iPad/iPhone acceptance remains PENDING.
+No tests, full IPA generation, games, servers, commit or push.
+
+
+## r8 admission-result lifetime correction
+
+PID43545 generation2 establishes the failure: at2285660191.694 result_write10022B984
+stores8072; at2285660224.974 result_write10022BB98 legitimately stores0; at2285660291.639
+Dialog caller1002310FC sees result0/error_flag1 and selects GameSys bank0 message4F0.
+This supersedes the earlier uncertainty about whether cleanup alone lost the result. The
+previous scoped r7 manual PASS did not cover this callback ordering.
+
+r8 preserves the completed high-bit failure in separate process-owned state, never in the
+original shared result. Original EnterLobby request site10022A8AC starts a fresh attempt
+only after the game's busy checks; generation, attempt and LobbyNet object identify it.
+Completion10022B984 captures the first pending result. Cancellation (matchCancel/proc29),
+new request or generation clears the reason. matchEnd does not prematurely discard it.
+The original roster-read STR at10022BB98 remains executed and unmodified.
+
+Only existing final Dialog callers1002310FC (LobbyTask) and10042B8EC (Arcade) may use a
+matching unconsumed8072 with the original error flag set. Exact getter-pointer provenance
+must identify their generic or already-full text. Lobby GameSys0/4F0 is replaced with
+LbManager0/25E through original getter10021EDC0; Arcade0/50 uses original getter100435230
+for0/4D. Only saved Dialog text argumentx2 changes. Result, flags, predicates and original
+admission/cleanup behavior remain untouched. Existing earlier presentation patches retained.
+After original Dialog stores its selected text at1004400B4, observer1004400B8 verifies the
+same Dialog object/text and consumes the reason. No speculative error selector is added.
+
+Reuses guarded r7 observer assembly/register preservation with two additional sites:
+10022A8AC displacedAA1303E1 and1004400B8 displaced39003A63. Runtime validation checks every
+hook and cave hash before installing the callback. Installation no longer depends on opening
+the diagnostic log. admission.reason_selected and admission.reason_presented supplement
+existing unsampled admission observations; retention unchanged. No network code or policy
+changes. Runtime public-membership-diagnostic-8; manual acceptance PENDING. Browser assets
+remain r7. Local package/verification report: multiplayer/local/public-admission/ipad-r8/.
+No tests, gameplay or server execution; ARM64 compilation and static/archive checks only.
+
+Delivery verification: ARM64 iOS compile/link with Wall/Wextra/Werror succeeded. Archive CRC,
+member comparison, bundle identity, ARM64 executable/dylib and load reference verified. Only
+executable and dylib differ from the trusted base. All28 hook originals, displaced opcodes
+and branch targets verified; all bytes outside guarded observer ranges match the r6
+presentation-patched executable. Browser r7 dylib SHA remains
+f06ca29c5306fadd94895668e3e71e20a892902b75174e4d3b29b965893eb6fb.
+IPA SHA256921c66f8d2d29eaba728046130a5aaddd7569b695f483d1ae15433ffe09b6dc8,
+813292676bytes. Existing configuration/saves preserved; compatible signing and in-place update
+required. No tests run. r8 physical/manual acceptance remains PENDING.

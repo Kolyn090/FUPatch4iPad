@@ -1,18 +1,28 @@
+
+> **r8 distribution update — scoped manual PASS (operator report).** Hall-full presentation
+> now works in the observed r8 attempt. Both browser device profiles now include the
+> attempt-scoped reason correction and28 guarded observer sites. Browser/iPhone distribution
+> acceptance beyond that observed iPad scenario remains PENDING. Provisioning, configurations,
+> saves and ordinary patching retained. Earlier r7/frozen distribution notes are historical.
+> ARM64 and browser compilation only; no tests, complete IPA, gameplay or servers executed.
+
 # Optional MHNet distribution assets
 
 Supported profiles: `ipad-air-m2` and `iphone12-14` only. Current supported source is the exact
 ARM64 executable pinned by patches/mhfu-ios.json; Japanese development is deferred. Other
 device profiles keep their ordinary patch path and cannot enable MHNet.
 
-The dylib is built from the accepted I8 r2 source plus missing-only provisioning. UIKit, seat
-compatibility, diagnostics, LAN/relay and Phase2 ownership remain. Runtime label is retained
-as `i8-seat-compatibility-2`; use the asset SHA256 in overlay.json to identify this distribution
-build. It is not byte-identical to the manually accepted pre-provisioning dylib.
+The dylib is compiled from current `public-membership-diagnostic-7` source, including
+missing-only provisioning, UIKit settings, seating compatibility, public membership/nickname
+compatibility, room-owner discovery references, hall-full presentation and passive diagnostics.
+This promotion is compilation/static-inspection verified; browser-generated IPAs and the
+iPhone r7 path still require manual acceptance.
 
 `overlay.json` pins the ordinary patch manifest, original slice, ordinary per-profile results,
-accepted MHNet per-profile executables and asset hashes. It contains only sparse patch deltas,
+r7 MHNet per-profile executable results and asset hashes. It contains only sparse patch deltas,
 not a complete executable. Browser hash checks and exact expected/replacement bytes remain
-mandatory. UUID, load command and all15 observer hooks come from the accepted recipes. The
+mandatory. UUID, load command and the existing15 hunter hooks are retained. The four hall-full
+presentation branches and26 r7 observer sites are reproduced from guarded source recipes. The
 current dylib and official-list snapshot are the only binary/data assets added beyond JSON.
 No game image, private capture, harness-generated guest code or GPL host implementation is
 included. Server-list metadata originates from PPSSPP; see
@@ -71,8 +81,15 @@ The prior I8 r2 manual acceptance does not establish this new distribution path.
 provisioning, upgrades with existing config/MAC/saves, both supported device profiles and the
 unchecked ordinary path require separately authorized verification/manual acceptance.
 
-## Checkpoint version difference
+## Current distribution version
 
-Native development source is public-membership-diagnostic-7. These browser assets remain
-frozen at the I8 r2 + provisioning build described above; public-membership corrections and
-r7 diagnostics have not been promoted. No asset regeneration occurred for this checkpoint.
+Browser and native source now both use public-membership-diagnostic-7. Earlier handoff notes
+that freeze browser assets at I8 r2 are historical. No full IPA or gameplay was generated/run
+by the agent for this promotion. Original input, ordinary per-device results, accepted device
+bases, shared patch ranges, runtime dylib and final executable hashes remain guarded.
+
+`--ipad-ipa` and `--iphone-ipa` are the pinned historical device bases (I8 iPad r2 and
+Phase2 iPhone); the generator applies the r7 presentation/observer delta in memory, rejects
+any overlap with device compatibility bytes, and exports only sparse patch assets. Working
+assembler files stay under multiplayer/local/distribution/r7. Existing known I8 MHNet
+executables remain recognized for refresh; unknown variants remain fail-closed.

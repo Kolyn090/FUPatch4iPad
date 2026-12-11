@@ -1,4 +1,28 @@
+
+> **r8 distribution update — scoped manual PASS (operator report).** Hall-full presentation
+> now works in the observed r8 attempt. Both browser device profiles now include the
+> attempt-scoped reason correction and28 guarded observer sites. Browser/iPhone distribution
+> acceptance beyond that observed iPad scenario remains PENDING. Provisioning, configurations,
+> saves and ordinary patching retained. Earlier r7/frozen distribution notes are historical.
+> ARM64 and browser compilation only; no tests, complete IPA, gameplay or servers executed.
+
+> **Current native r8: admission-result lifetime correction; manual acceptance PENDING.**
+> PID43545 proves rCallbackEnterLobby writes8072, then the roster-read callback writes0
+> before LobbyTask presents generic4F0. A separate generation/attempt/object-scoped reason
+> now feeds only the two verified common hall-admission Dialog callers. Original result
+> writes, failure flags, admission, capacity, cleanup and networking remain unchanged.
+> Reason clears after Dialog stores the text, on cancellation or a new attempt/generation.
+> Existing localized getters and observer hooks reused; setup is independent of log availability.
+> Browser assets remain r7, unchanged by this increment. Earlier scoped r7 PASS does not
+> establish this failing path or r8 acceptance. No tests/gameplay/server launches.
+
 # FUPatch4iPad / MHPatch — Project Handoff
+
+> **Browser MHNet assets promoted to public-membership-diagnostic-7.** Current source
+> runtime/provisioning plus guarded r7 executable patches on both existing device profiles.
+> Historical frozen-I8 distribution notes below are superseded. Browser-generated iPad/iPhone
+> manual acceptance remains PENDING; scoped hall-full manual PASS remains separate.
+> No tests/full IPA/gameplay/server launch/commit/push. See patch asset README and admission docs.
 
 > **Current manual result: scoped PASS — hall-full rejection and correct localized message.**
 > Operator-reported only; broad r7 diagnostics and r6 owner-reference acceptance remain pending.
