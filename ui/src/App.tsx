@@ -27,7 +27,7 @@ const DEFAULT_PROFILE =
   PROFILES.find((profile) => profile.default) ?? PROFILES[0];
 
 function App() {
-  const [enableMhnet, setEnableMhnet] = useState(false);
+  const [enableMhnet, setEnableMhnet] = useState(true);
   const [file, setFile] = useState<File | null>(null);
   const [profileId, setProfileId] = useState(DEFAULT_PROFILE?.id ?? "");
   const [outProfile, setOutProfile] = useState("");
