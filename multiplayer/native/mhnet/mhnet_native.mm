@@ -17,6 +17,7 @@
 // short lock (never across an Objective-C call or a socket operation) and wake the owner. All
 // sockets live on the owner's worker thread. Built with -fno-objc-arc.
 #import <Foundation/Foundation.h>
+#include "settings_panel.hpp"
 #include <objc/runtime.h>
 #include <mach-o/dyld.h>
 #include <mach/mach.h>
@@ -1261,6 +1262,9 @@ void h_setPlayerGroup(id self, SEL cmd, unsigned int group) {
     COUNT(cSetPlayerGroup);
     Adapter* a = mhnet_mode();
     if (!a) { o_setPlayerGroup(self, cmd, group); return; }
+#ifndef MHNET_NATIVE_TESTING
+    mhnet_settings_observe_hall(group);
+#endif
     a->set_player_group(group);
     post_value("setPlayerGroup", "group", group);                       // Room selection, not personal data.
 }
@@ -1271,6 +1275,16 @@ void h_setMatchProc(id self, SEL cmd, int proc) {
     Adapter* a = mhnet_mode();
     if (!a) { o_setMatchProc(self, cmd, proc); return; }
     note_change(g_proc, proc, "setMatchProc", cSetMatchProc);
+#ifndef MHNET_NATIVE_TESTING
+    if (proc == kProcStart) {
+        NativeConfig selected = a->config();
+        if (mhnet_settings_next(selected, 0)) {
+            const bool applied = a->apply_idle_settings(selected);
+            const Field fields[] = {{"native_hall", selected.hall.hall}, {"pro_index", selected.hall.room.index}, {"applied", applied ? 1 : 0}};
+            mhnet_probe::post("settings.next_session", fields);
+        }
+    }
+#endif
     a->set_match_proc(proc);                                            // 1 entry, 18 refused, 29 cancel.
     kick();
     // Stage 4C.2.4B: one opt-in permission probe per accepted hall entry, on the probe's own queue.
@@ -1821,6 +1835,11 @@ extern "C" MHNetNativeStatus mhnet_native_initialize(const char* documents) {
             r->diagnostics_status = static_cast<int>(opened);
             r->init_probe();
             g_runtime.store(r, std::memory_order_release);
+#ifndef MHNET_NATIVE_TESTING
+            mhnet_settings_install(r->config_path, r->bundled_server_list_path, []() {
+                Runtime* current = runtime(); return current && current->adapter.outstanding() == 0;
+            });
+#endif
         } catch (...) {
             // Fail closed, unchanged: no runtime, no hooks, the game is untouched.
             if (diagnostics) mhnet_probe::post("runtime", "unavailable; no hooks installed");

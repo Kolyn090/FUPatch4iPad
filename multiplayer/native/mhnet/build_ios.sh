@@ -19,8 +19,9 @@ xcrun -sdk iphoneos clang++ \
   -I"$mhnet/include" \
   -dynamiclib -install_name "@executable_path/Frameworks/$name" \
   -current_version 1.0.0 -compatibility_version 1.0.0 \
-  -framework Foundation -framework Network \
+  -framework Foundation -framework Network -framework UIKit \
   -Wl,-dead_strip \
   -o "$out/$name" \
-  "${core[@]}" "$here/../probe/probe_log.cpp" "$here/local_network_probe.cpp" "$here/local_network_probe_apple.mm" "$here/mhnet_native.mm" "$here/hunter/hunter_runtime.mm"
+  "${core[@]}" "$here/../probe/probe_log.cpp" "$here/local_network_probe.cpp" "$here/local_network_probe_apple.mm" "$here/mhnet_native.mm" "$here/settings_panel.mm" "$here/hunter/hunter_runtime.mm"
+cp "$here/resources/mhnet-official-servers.json" "$out/mhnet-official-servers.json"
 echo "$out/$name"

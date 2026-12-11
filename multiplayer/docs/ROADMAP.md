@@ -644,3 +644,13 @@ See [shared protocol assessment](STAGE4D0_SHARED_PROTOCOL.md) for evidence and c
 Scoped manual r3 PASS: socom.cc Hall06, iPad/PPSSPP quest gameplay, completion, rewards and
 hall return. See INTERNET_MULTIPLAYER_INVESTIGATION.md acceptance section for log evidence,
 configuration discrepancy and unverified scope. No new tests; further gameplay remains manual.
+
+## I8 source checkpoint
+
+Native settings panel implemented; see I8_NATIVE_SETTINGS.md. ARM64 syntax and dylib link PASS;
+IPA packaging and manual UI/session acceptance PENDING. No tests/gameplay executed.
+Operator reports r3 internet gameplay over Wi-Fi and cellular; transport retained.
+
+## I8 r2 manual acceptance
+
+Operator reports manual I8 r2 PASS for UIKit settings panel, hall selection and seat interaction. This is observed acceptance for the exercised session; all24 halls, every profile operation, occupied-seat contention and all platform/host-role combinations are not individually established. No new diagnostic log was reviewed for this acceptance. No tests or rebuild were performed during checkpoint preparation.

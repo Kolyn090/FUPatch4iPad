@@ -53,6 +53,13 @@ bool Adapter::authenticated() const { return mode() == BackendMode::mhnet; }
 bool Adapter::is_authenticate_player() const { return authenticated(); }
 
 // ---------------------------------------------------------------- plain game state
+bool Adapter::apply_idle_settings(const NativeConfig& settings) {
+    std::lock_guard<std::mutex> l(state_mutex_);
+    if (mode() != BackendMode::mhnet || active_locked() ||
+        std::any_of(ledger_.begin(), ledger_.end(), [](const LedgerEntry& e) { return e.state != SlotState::free; })) return false;
+    config_.profile = settings.profile; config_.lan = settings.lan; config_.hall = settings.hall;
+    return true;
+}
 void Adapter::set_player_group(std::uint32_t group) { std::lock_guard<std::mutex> l(state_mutex_); group_ = group; }
 void Adapter::set_match_online(bool online) { std::lock_guard<std::mutex> l(state_mutex_); online_ = online; }
 bool Adapter::match_online() const { std::lock_guard<std::mutex> l(state_mutex_); return online_; }

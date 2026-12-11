@@ -218,6 +218,7 @@ public:
     bool authenticated() const;
     bool is_authenticate_player() const;
     void set_player_group(std::uint32_t group);
+    bool apply_idle_settings(const NativeConfig& settings); // No active/pending generation.
     void set_match_online(bool online);
     bool match_online() const;
     void set_match_proc(int proc);

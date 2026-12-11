@@ -1768,3 +1768,14 @@ LAN transport, Phase2 ownership and diagnostic retention remain. Hunter fixture 
 runtime label only. Local reference-server patches, configurations, logs, binaries and IPAs
 remain ignored/private, excluded from checkpoint. ARM64/package inspection passed for r1-r3;
 no tests were executed for these changes; baseline827 assertions are historical evidence only.
+
+## I8 implementation checkpoint
+
+See [I8_NATIVE_SETTINGS.md](I8_NATIVE_SETTINGS.md). Source implemented; ARM64 syntax and dylib link
+checks passed, no tests or physical acceptance. UIKit is independent of transport; adapter
+accepts panel-owned settings only between fully retired sessions. User reports Wi-Fi and
+cellular public success on r3. No networking correction or new IPA in this increment.
+
+## I8 r2 manual acceptance
+
+Operator reports manual I8 r2 PASS for UIKit settings panel, hall selection and seat interaction. This is observed acceptance for the exercised session; all24 halls, every profile operation, occupied-seat contention and all platform/host-role combinations are not individually established. No new diagnostic log was reviewed for this acceptance. No tests or rebuild were performed during checkpoint preparation.
