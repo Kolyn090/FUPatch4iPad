@@ -774,3 +774,11 @@ All other X types stay rejected. Use golden fixtures from both local corpora. Th
 - **Departure:** 0x6205 followed by 0x6101 status 1 produced "has left the Gathering Hall" and removed the hunter.
 
 Details: [STAGE4B_HALL_DIAGNOSTIC.md](STAGE4B_HALL_DIAGNOSTIC.md#stage-4b63b-live-visibility-result).
+
+## Current seat field correction (I8 r2)
+
+The historical no-native-seat inference above is superseded: PSP minidata0x8C maps to native
+0x92, one-byte index+1; zero clears. Native1002A8B04 writes participant+0xBA, and occupancy
+reads LobbyNet+0x7FA. Both directions now preserve the field, including embedded participants.
+See ORIGINAL_MULTIPLAYER_LOGIC.md seat-reservation correction for X11/12/13 routing/fields.
+No other minidata padding validation is relaxed. Physical acceptance pending; no tests run.

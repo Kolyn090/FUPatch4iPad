@@ -4092,3 +4092,59 @@ was the 4E.4 failure. No device logs have been analysed yet. Not physically veri
 return orders (PSP-first, iPad-first), genuine disconnect and rejoin, repeated quests, 0x6205
 departure, the documented residuals, and the deferred pre-0x6704 two-participant default. Those
 remain verified offline only (harness) or open.
+
+## Seat reservation compatibility correction (I8 r2; physical acceptance pending)
+
+Current findings supersede the earlier "no native seat field" inference and historical
+unsupported-seat entries above. No game-owned predicates, availability decisions or animation
+code are changed. The observed sit-button failure is not proven to be an I8 regression.
+
+Native local interaction1002A6534, branch1002A7128, sets LbManager+8=0x14, +0x38=0x5A,
+and emits X11 through1002293A0. Recipient10022DE1C chooses a roster identity by the original
+ordering/status rules (can be self). PSP local interaction09AAD350 has the corresponding
+pending-state/seat-request branch. Native request consumer1002A868C /PSP09AB0F60 checks
+seat occupancy and replies X13 to the requester. Native reply1002A874C /PSP09AB10D0 checks
+sender and pending state; success enters1002A7588 /09AAF970, which checks eligible motion
+and occupancy, sets target position/heading, starts motion15 and records the claim. X12's
+consumer1002A8720 /09AB0FF8 clears the local claim and resends6101. Original pending-state
+and later animation transitions remain game-owned; the numerical0x5A counter is not changed.
+
+| Carrier/subtype | Payload contract | Current support |
+|---|---|---|
+| Directed6404/11 | Exactly2 bytes; low byte seat index, second byte unread by request consumer | Both directions; byte copy |
+| Directed6404/13 | Exactly2 bytes; seat index then availability (0 occupied, nonzero available) | Both directions; original result copied |
+| Directed6404/12; broadcast6402/12 | Exactly2 producer bytes; release consumer does not depend on payload contents | Both directions; byte copy |
+
+Both central producers copy a short for11/12/13: PSP0889D8A8 writes X length0x0E
+(header12+payload2); native1002293A0 writes0x16 (header20+payload2). These are two-byte
+slots, not a demonstrated endian-swapped scalar. No interpretation/rewrite of the second
+request/release byte is required. Native12's fallback recipient helper10022DF20 returns null
+if the referenced participant is absent; the central producer maps null to broadcast, otherwise
+unicast. Native11 uses an address of the selected identity,13 the requester's identity. The
+existing explicit local-send path in PdpTransport handles self; no fabricated network response
+is added. Headers, repeats, sender membership, nested/outer destination equality, route,
+generation and lifetime validation remain in the existing pipeline. All other two-byte nested
+types and broadcast11/13 remain unsupported. Native D/X body44 /PSP36; full datagrams78/60.
+This does not enable the unrelated77-byte native variant.
+
+Native1002A8B04 writes seat index+1 to the local participant record+0xBA. The native B
+minidata starts at record+0x28, so its seat offset is0x92. Occupancy reads LobbyNet+0x7FA,
+stride0x130, agree. PSP09AAF970 writes record+0xAC; B starts+0x20, giving0x8C; occupancy
+reads LobbyNet+0x628, stride0xC8. Zero is no claim/release. Both bytes now map bidirectionally
+in the shared minidata converter used by6101 and embedded participants/quest rosters. Native
+0x92 is no longer incorrectly rejected as padding; other gap-byte checks remain unchanged.
+Native-to-native travels via the existing PSP wire representation, preserving the same claim.
+
+Evidence reused: local/stage4d1/{native,psp}.txt (producer/dispatcher and11–13 consumers),
+local/stage4b46/{d3,d6}.txt (PSP action/claim paths), local/stage3a/disassembly.txt
+(native1002A7128,1002A7588,1002A8B04,10022DE1C,10022DF20). I8 gesture still requires three
+touches/1.2s, with cancellation/delays disabled and simultaneous recognition allowed; no static
+basis establishes consumption of an ordinary single-finger sit tap.
+
+Runtime i8-seat-compatibility-2. Compilation/package inspection only; no tests or gameplay
+executed. Manual acceptance must establish claim/release, occupied-seat rejection and sitting
+in the exercised platform directions; source symmetry alone does not prove physical success.
+
+## I8 r2 manual acceptance
+
+Operator reports manual I8 r2 PASS for UIKit settings panel, hall selection and seat interaction. This is observed acceptance for the exercised session; all24 halls, every profile operation, occupied-seat contention and all platform/host-role combinations are not individually established. No new diagnostic log was reviewed for this acceptance. No tests or rebuild were performed during checkpoint preparation.

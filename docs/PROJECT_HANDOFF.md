@@ -1,5 +1,25 @@
 # FUPatch4iPad / MHPatch — Project Handoff
 
+> **Current I8 r2: scoped manual physical PASS.** Operator confirms the UIKit panel, hall
+> selection and seat interaction work. Runtime i8-seat-compatibility-2. No new log reviewed;
+> unexercised settings, hall values and platform combinations remain unverified. Previous
+> PENDING/source-only notes below are historical. No tests, rebuild or gameplay by the agent.
+
+> **I8 r2 seat compatibility implemented; physical acceptance PENDING.** Existing codec now
+> carries directed X11/12/13 and broadcast release X12, exact2-byte slots, and translates seat
+> claim native0x92 ↔ PSP0x8C. Game-owned availability, occupancy and animation unchanged.
+> Runtime i8-seat-compatibility-2; I8 UI, LAN/relay and Phase2 retained. See the seat section of
+> ORIGINAL_MULTIPLAYER_LOGIC.md. No tests or gameplay executed; compilation/package checks only.
+
+> **I8 source implementation ready for review; manual acceptance PENDING.** Standalone UIKit
+> panel: three-finger hold outside a session; LAN/official/custom profiles, halls01–24, HTTPS
+> refresh/cache/bundled fallback, next-session configuration reload using the actual native
+> setPlayerGroup ID. Working r3 transport preserved. ARM64 syntax and dylib link PASS; no tests, game,
+> server, IPA, commit or push. See multiplayer/docs/I8_NATIVE_SETTINGS.md for packaging and limits.
+> **Operator additionally reports public multiplayer success over both Wi-Fi and cellular.**
+> No separate cellular diagnostic log was reviewed. The r3 log actually requests24005 in the
+> failed early attempts, then24000 in successful generation4; never assume a fixed native ID.
+
 > **Current I6: scoped manual r3 PASS on socom.cc Hall06.** Operator confirms gameplay,
 > completion, rewards and hall return. Native r3 log corroborates PDP/PTP and graceful exit.
 > Working mapping reported24005/MHP2Q005; log records24000/room5: discrepancy unresolved.

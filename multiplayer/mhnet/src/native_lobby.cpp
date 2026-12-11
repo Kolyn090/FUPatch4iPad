@@ -154,6 +154,10 @@ bool outbound_lobby_eligible(const std::uint8_t* data, std::size_t size) noexcep
                  (body == 58 && (type == (key == 0x6402 ? 10U : 15U) ||
                                 (key == 0x6402 && type == 9))));
         }
+        // Seat messages use exactly two payload bytes (native D/X body 44).
+        eligible = eligible || (h[0] == 1 && h[1] == 0x10 && body == 44 &&
+            (key == 0x6404 || key == 0x6402) && h[53] == 0 && h[54] == 0 && h[55] == 0 &&
+            (h[52] == 12 || (key == 0x6404 && (h[52] == 11 || h[52] == 13))));
         // Stage 4D.3E.1: directed item and Felyne exchange (native body = 42 + payload).
         eligible = eligible || native_exchange_record(h, body);
         eligible = eligible || native_card_record(h, body, 794);

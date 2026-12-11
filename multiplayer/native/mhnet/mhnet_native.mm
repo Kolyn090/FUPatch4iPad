@@ -66,7 +66,7 @@ using namespace mhnet::native;
 
 namespace {
 
-constexpr const char* kVersion = "i6-public-relay-diagnostic-3";
+constexpr const char* kVersion = "i8-seat-compatibility-2";
 constexpr const char* kExpectedBundleId = "local.fupatch.mhfu.mhnet";   // Compared only; never logged.
 
 // Diagnostic channels (rate limiting and call summaries); at most mhnet_probe::kChannels.

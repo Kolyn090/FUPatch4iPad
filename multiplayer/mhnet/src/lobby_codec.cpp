@@ -98,7 +98,7 @@ bool four_entry_roster(const std::uint8_t* header, std::size_t body, bool psp) n
 }
 constexpr std::size_t kMinidataGame = 0x79;       // Builder-written game fields 0x00..0x78.
 constexpr std::size_t kMinidataCallerEnd = 0x7C;  // 0x79..0x7B: unwritten caller bytes, zero-filled.
-constexpr std::size_t kPspSeat = 0x8C;            // PSP hall-seat claim; no native field.
+constexpr std::size_t kPspSeat = 0x8C, kNativeSeat = 0x92; // Seat index + 1, zero releases.
 constexpr std::size_t kPspFlag = 0x9E, kPspStatus = 0x9F;
 constexpr std::size_t kNativeFlag = 0xB8, kNativeStatus = 0xB9;
 constexpr std::uint8_t kMaxLobbyStatus = 5;
@@ -223,6 +223,7 @@ LobbyResult inspect_hall_header(const LobbyContext& context, LobbyInput input, s
         // Type 14 request: one residue byte on either carrier; types 10/15: 16-byte slot.
         if (body == message_body(psp, kHallPayload)) payload = kHallPayload;
         else if (body == message_body(psp, 1)) payload = 1;
+        else if (body == message_body(psp, 2)) payload = 2;
         else if (hall->key == 0x6404 && body == message_body(psp, kItemPayload)) payload = kItemPayload;
         else if (hall->key == 0x6404 && body == message_body(psp, kItemResultPayload)) payload = kItemResultPayload;
         else if (hall->key == 0x6404 && body == message_body(psp, kFelyneResultPayload)) payload = kFelyneResultPayload;
@@ -470,16 +471,17 @@ Status convert_minidata(const PeerRegistry& registry, const LobbyContext& contex
     const std::size_t room_width = psp ? 6 : 16;
     const OfferLayout& from = psp ? kPspOffer : kNativeOffer;
     const OfferLayout& to = psp ? kNativeOffer : kPspOffer;
-    // Remaining unknown bytes (native 0x7C..0x81 and 0x92; none left on PSP) must stay zero.
+    // Remaining unknown bytes (native 0x7C..0x81; none left on PSP) must stay zero.
     for (std::size_t i = kMinidataCallerEnd; i < flag; ++i) {
-        if ((psp && i == kPspSeat) || i == room_byte || (i >= room_id && i < room_id + room_width) ||
+        if ((i == (psp ? kPspSeat : kNativeSeat)) || i == room_byte || (i >= room_id && i < room_id + room_width) ||
             offer_byte(from, i)) continue;
         if (in[i] != 0) return Status::malformed_record;
     }
     if (in[status] > kMaxLobbyStatus) return Status::malformed_record;
     put_be16(target, target_size);
-    std::fill(out, out + target_size, std::uint8_t{0}); // Includes 0x79..0x7B and PSP seat = 0 (no claim).
+    std::fill(out, out + target_size, std::uint8_t{0}); // Includes unwritten 0x79..0x7B.
     std::copy_n(in, kMinidataGame, out);                 // Game fields incl. the 64-bit save ID at 0x71.
+    out[psp ? kNativeSeat : kPspSeat] = in[psp ? kPspSeat : kNativeSeat];
     out[psp ? 0xA3 : 0x93] = in[room_byte];
     // An unset room is all zero. A set room must reference a current unicast member;
     // never treat this nested reference as a routing destination or a presence source.
@@ -684,10 +686,12 @@ LobbyResult convert_hall_record(const PeerRegistry& registry, const LobbyContext
     const std::uint32_t type = static_cast<std::uint32_t>(x[0]) | (static_cast<std::uint32_t>(x[1]) << 8U) |
                                (static_cast<std::uint32_t>(x[2]) << 16U) | (static_cast<std::uint32_t>(x[3]) << 24U);
     const bool allowed = hall.key == 0x6402 ? (((type == 9 || type == 10) && info.hall_payload == kHallPayload) ||
-                                               (type == 14 && info.hall_payload == 1))
+                                               (type == 14 && info.hall_payload == 1) ||
+                                               (type == 12 && info.hall_payload == 2))
                                             : ((type == 15 && info.hall_payload == kHallPayload) ||
                                                (type == 14 && info.hall_payload == 1) ||
-                                               exchange_variant(type, info.hall_payload));
+                                               exchange_variant(type, info.hall_payload) ||
+                                               ((type == 11 || type == 12 || type == 13) && info.hall_payload == 2));
     const bool card = card_variant(hall.key, type, info.hall_payload);
     if (!allowed && !card) return error(Status::unsupported_schema, read_at + 2);
     // Nested destination must repeat the outer destination exactly in the source form.
@@ -714,6 +718,9 @@ LobbyResult convert_hall_record(const PeerRegistry& registry, const LobbyContext
     } else if (type == 15) {
         // Adds area byte 0xA and flag 0xD; 0xE..0xF unwritten: zero-filled.
         std::copy_n(payload, 0xE, target_payload);
+    } else if ((type == 11 || type == 12 || type == 13) && info.hall_payload == 2) {
+        // Original seat reservation/release/reply bytes; do not manufacture decisions.
+        std::copy_n(payload, 2, target_payload);
     } else if (card) {
         // Guild Card: PSP-layout chunk or acknowledgment, copied byte for byte. Index range checked;
         // only chunk 0 may be broadcast.
