@@ -44,7 +44,7 @@ export interface PatchManifest {
   binary_steps: PatchStep[]
   profiles?: PatchProfile[]
   members_remove: { exact?: string[]; globs?: string[] }
-  members_add: { name: string; source?: string; data?: string }[]
+  members_add: { name: string; source?: string; data?: string; replace_existing?: boolean }[]
   info_changes: InfoChanges
   version: { marker_key?: string }
 }
@@ -165,7 +165,7 @@ function resolveAdditions(
   const out: Addition[] = []
   for (const item of spec ?? []) {
     if (!item.name) throw new PatchError('members_add entry has no name')
-    if (present.has(item.name)) continue
+    if (present.has(item.name) && !item.replace_existing) continue
     let data = item.source ? provided[item.source] : undefined
     if (!data && item.data) data = new TextEncoder().encode(item.data)
     if (!data) {
@@ -429,11 +429,19 @@ export async function patchIpa(
 
   const present = new Set(names)
   const removals = resolveRemovals(manifest.members_remove, names)
-  const additions = resolveAdditions(
+  const resolved = resolveAdditions(
     manifest.members_add,
     present,
     options.additions ?? {},
   )
+
+  // Explicit replacement is opt-in per manifest asset. Ordinary additions retain old behavior.
+  const memberReplacements = new Map<string, Uint8Array>()
+  const additions = resolved.filter((item) => {
+    if (!present.has(item.name)) return true
+    memberReplacements.set(item.name, item.data)
+    return false
+  })
 
   const changes = profileInfoChanges(manifest, profile)
 
@@ -451,6 +459,7 @@ export async function patchIpa(
     !applied.length &&
     !removals.size &&
     !additions.length &&
+    !memberReplacements.size &&
     plistMatches
   ) {
     throw new PatchError('this IPA is already patched')
@@ -461,6 +470,7 @@ export async function patchIpa(
   const replacements = new Map<string, Uint8Array>([
     [infoEntry.nameStr, newPlist],
     [exeName, newExe],
+    ...memberReplacements,
   ])
 
   emit('write', 25, 'starting')
@@ -494,7 +504,7 @@ export async function patchIpa(
     binarySha256: resultSha,
     members: result.members,
     size: result.bytes,
-    outName: 'MHFU_patched.ipa',
+    outName: manifest.id.endsWith('-mhnet') ? 'MHFU_MHNet_patched.ipa' : 'MHFU_patched.ipa',
   }
 }
 

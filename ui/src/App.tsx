@@ -6,7 +6,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
 import { patchIpa } from "@/lib/engine";
 import type { RandomAccess } from "@/lib/engine";
-import { ADDITIONS, MANIFEST } from "@/lib/manifest";
+import { ADDITIONS, MANIFEST, MHNET_PROFILES, prepareMhnet } from "@/lib/manifest";
 
 type Phase = "idle" | "patching" | "done" | "error";
 
@@ -27,6 +27,7 @@ const DEFAULT_PROFILE =
   PROFILES.find((profile) => profile.default) ?? PROFILES[0];
 
 function App() {
+  const [enableMhnet, setEnableMhnet] = useState(false);
   const [file, setFile] = useState<File | null>(null);
   const [profileId, setProfileId] = useState(DEFAULT_PROFILE?.id ?? "");
   const [outProfile, setOutProfile] = useState("");
@@ -78,15 +79,16 @@ function App() {
         slice: (offset, length) => file.slice(offset, offset + length),
       };
       const parts: BlobPart[] = [];
+      const selected = enableMhnet ? await prepareMhnet(profileId) : { manifest: MANIFEST, additions: ADDITIONS };
       const result = await patchIpa(
         source,
         (part) => {
           parts.push(part as BlobPart);
         },
-        MANIFEST,
+        selected.manifest,
         {
           profile: profileId || undefined,
-          additions: ADDITIONS,
+          additions: selected.additions,
           onEvent: (event) => {
             setPct(event.pct);
             const label = PHASES[event.phase] ?? event.phase;
@@ -108,7 +110,7 @@ function App() {
       setError(e instanceof Error ? e.message : String(e));
       setPhase("error");
     }
-  }, [file, phase, clearUrl, profileId]);
+  }, [file, phase, clearUrl, profileId, enableMhnet]);
 
   const busy = phase === "patching";
 
@@ -226,6 +228,7 @@ function App() {
                           className="h-auto min-h-10 flex-col items-start justify-center gap-0 whitespace-normal px-2.5 py-1.5 text-left"
                           onClick={() => {
                             setProfileId(profile.id);
+                            if (!MHNET_PROFILES.includes(profile.id)) setEnableMhnet(false);
                             setError("");
                           }}
                         >
@@ -238,6 +241,14 @@ function App() {
                   </div>
                 </div>
               )}
+
+              <label className="mt-3 flex items-center gap-2 text-sm">
+                <input type="checkbox" checked={enableMhnet}
+                  disabled={busy || !MHNET_PROFILES.includes(profileId)}
+                  onChange={(event) => setEnableMhnet(event.target.checked)} />
+                Enable MHNet
+              </label>
+              <p className="text-xs text-neutral-500">Optional cross-platform multiplayer and native settings. Available for iPad Air M2 and iPhone 12/13/14. Existing saves and settings are preserved.</p>
 
               <Button
                 data-testid="patch-button"

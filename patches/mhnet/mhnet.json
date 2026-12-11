@@ -1,0 +1,8 @@
+{
+  "schema": 2,
+  "halls": {
+    "24000": "MHP2Q000"
+  },
+  "lobby_udp": "bidirectional",
+  "questnet": true
+}
