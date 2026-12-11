@@ -55,6 +55,9 @@ struct RelayIoStats {
     std::uint64_t accepts_opened{}, accepts_bonded{}, accepts_lost{}, accepts_mismatched{};
     std::uint64_t connects{}, connects_bonded{}, connects_refused{}, connects_mismatched{};
     std::uint64_t ptp_blocks_out{}, ptp_bytes_out{}, ptp_bytes_in{}, ptp_empty_blocks_in{}, ptp_protocol_errors{};
+    // I6 diagnostics only: bytes accepted by successful TCP send/receive syscalls, including
+    // relay init/ack/framing. These are not game delivery or remote-consumption counts.
+    std::uint64_t tcp_sent_bytes{}, tcp_received_bytes{};
     std::uint64_t relay_losses{}, relay_recoveries{};
     std::size_t live{}, links{};
     int last_error{};

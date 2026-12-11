@@ -209,8 +209,7 @@ void Adapter::set_match_proc(int proc) {
         RoomSelection room{};
         // Only the one explicitly configured custom hall is accepted; rank keys, bit-30
         // alternate values and every other number are refused (first flag -1).
-        if (group_ != config_.hall.hall || !native_custom_descriptor(group_, room) ||
-            room.index != config_.hall.room.index || room.family != config_.hall.room.family) {
+        if (group_ != config_.hall.hall || !native_custom_descriptor(group_, room)) {
             attempt_ = AttemptState::refused; first_flag_ = kFlagFailure; ++stats_.refusals; return;
         }
         auto free = std::find_if(ledger_.begin(), ledger_.end(), [](const LedgerEntry& e) { return e.state == SlotState::free; });

@@ -552,6 +552,8 @@ StartFailure BackendOwner::classify_start_failure(std::uint64_t generation, Stat
 
 void BackendOwner::retire_socket() noexcept {
     const auto v = socket_->view();
+    ++stats_.terminal_records; if (active_) stats_.terminal_generation = active_->generation;
+    stats_.terminal_socket = v; stats_.terminal_health = socket_->health();
     stats_.sessions_opened += v.opened; stats_.confirmed_closes += v.confirmed_closes;
     stats_.rejected_peers += socket_->health().rejected_peers;
 }
@@ -564,7 +566,9 @@ void BackendOwner::settle() noexcept {
         // independently confirm server-side membership removal, which PRO never acknowledges. A fresh ControlSocket is used
         // for the next generation, so nothing from this one can leak into it.
         retired_receive_accounting_ = receive_accounting();
-        const auto a = *active_; active_.reset();
+        const auto a = *active_;
+        stats_.terminal_generation = a.generation;
+        active_.reset();
         // Stage 4C.3C: the bridge may still be open (paths that close the control socket without
         // force_close, e.g. a server-side reset observed as closed). Close it now, before the
         // socket is destroyed; an uncertain outcome blocks the owner for the process lifetime.

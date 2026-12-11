@@ -1,10 +1,70 @@
 # FUPatch4iPad / MHPatch — Project Handoff
 
+> **Current I6: scoped manual r3 PASS on socom.cc Hall06.** Operator confirms gameplay,
+> completion, rewards and hall return. Native r3 log corroborates PDP/PTP and graceful exit.
+> Working mapping reported24005/MHP2Q005; log records24000/room5: discrepancy unresolved.
+> No blocking networking defect identified. Other roles/party sizes/servers unverified.
+> Earlier PENDING/preparation statements below are historical. See investigation acceptance
+> section for evidence and diagnostic limitations. No new tests or gameplay executed.
+
+> **I6 r3 Hall 06 selection:** explicit `halls` now decouples the native custom hall ID
+> from the validated Q-family PRO group index. Default 24000/MHP2Q000 unchanged.
+> r3 config maps 24000 to MHP2Q005, preserving r2 diagnostics and servers.json.
+> Runtime `i6-public-relay-diagnostic-3`; manual gameplay pending; no tests executed.
+
+> **I6 r2 passive diagnostics:** runtime `i6-public-relay-diagnostic-2`; retained PRO terminal
+> socket status/errno and Session failure/layer, logged independently of relay-counter sampling.
+> Quest-board 0x66xx/0x67xx outgoing translation observations and incoming native-delivery
+> records bypass shared sampling. These are distinct stages, not remote-consumption proof.
+> Public-relay r1 hall watchdog callbacks retained the member; later control closure caused
+> update10000 and matchEnd. Initiating closure reason remains unknown from r1.
+> No networking behavior changes or tests/gameplay executed. Manual acceptance remains pending.
+
+
+> **Mandatory gameplay/testing policy — current, supersedes prior I6 authorizations.**
+> All gameplay and multiplayer experiments are manual and user-operated. The agent must not
+> launch/control PPSSPP or MHFU, launch multiplayer experiment servers, automate gameplay,
+> menus or input, or conduct experiments independently. **Tests require explicit user
+> authorization.** The agent may implement code/passive logging, prepare authorized builds and
+> manual instructions, analyze user-collected evidence and investigate with static analysis.
+> Logging must support ordinary play without timed coordination, debugger interaction or game
+> automation. Diagnostic retention remains unlimited; preserve all existing evidence.
+> This supersedes earlier autonomous I6 execution/process-management approvals and commands below.
+> Canonical instructions: [AGENTS.md](../AGENTS.md).
+
 > **Standing requirement: diagnostic retention has no limits.** MHNet diagnostic writers keep every
 > file: no file-count limit, size cap, rotation, archival, replacement or automatic deletion; new
 > files never overwrite earlier ones. Memory-safety bounds and protocol validation are unaffected.
 > Do not reintroduce retention restrictions without the user's explicit authorization. See
 > [AGENTS.md](../AGENTS.md).
+
+> **I6 iPad IPA prepared — compilation/package inspection PASS; gameplay PENDING.**
+> Runtime `i6-public-relay-diagnostic-1`; unique artifact/report under
+> `multiplayer/local/i6/public-relay/ipad-r1/`. SHA256
+> `82197eab63999210a1c1e6f2b9125032444be8cf72d58c2fcf3948f0c5503fc6`.
+> Verified Phase2 iPad base preserved byte-for-byte except the ARM64 dylib; added bundled relay
+> profile. Same bundle/display/executable. **Manual configuration still required:** merge/copy
+> `local/i6/public-relay/servers.json` into device Documents/MHNetConfig/servers.json; bundled
+> resource is reference-only. Keep mhnet.json, mhnet-mac and saves. Server socom.cc, PRO27312,
+> TCP relay27313, offset10000. Unsigned dylib/app requires compatible in-place signing/install.
+> No tests, games, servers, gameplay automation, commit or push performed for packaging.
+> Compile corrected one diagnostic-only invalid ControlSocket field to report closure state.
+> Detailed report and manual protocol: delivery-report.json and INSTALL_AND_PLAY.md beside IPA.
+
+> **Current I6: public-relay manual-verification preparation (`6f43d39` + uncommitted diagnostics).**
+> Local reference-server work is abandoned. Existing I4/I5 internet TCP relay implementation is
+> retained; no protocol/networking-policy correction is justified by current evidence. Runtime
+> `i6-public-relay-diagnostic-1` adds passive `server.connection`, `relay.links`, `relay.io`
+> accounting plus `quest.gameplay` for the existing PDP owner counters; queued blocks, successful
+> TCP syscalls, decoded traffic and native delivery stay
+> distinct. LAN and Phase2 ownership are unchanged. Changes are source-reviewed only: **no tests,
+> compilation or IPA build performed**. Historical baseline827 assertions do not verify these edits.
+> Prepared `local/i6/public-relay/servers.json` uses socom.cc, PRO27312/relay27313/offset10000;
+> no public service/availability/interop claim. Preserve existing mhnet.json, mhnet-mac and saves.
+> See investigation §21 for configuration, diagnostics and ordinary-pace manual protocol.
+> All gameplay/server operation and testing remain user-controlled; no automated launch/input,
+> timed recording or debugger. Public PDP/PTP and original-game inbound PDP/native delivery are
+> **PENDING**. Next: separately authorized packaging/verification, then user-supplied logs.
 
 > **Internet multiplayer: direction approved, I0 done (read-only, 2026-12-08, uncommitted).**
 > [Investigation and protocol contract](../multiplayer/docs/INTERNET_MULTIPLAYER_INVESTIGATION.md),

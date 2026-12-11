@@ -65,7 +65,7 @@ using namespace mhnet::native;
 
 namespace {
 
-constexpr const char* kVersion = "phase2-pro-membership-1";
+constexpr const char* kVersion = "i6-public-relay-diagnostic-3";
 constexpr const char* kExpectedBundleId = "local.fupatch.mhfu.mhnet";   // Compared only; never logged.
 
 // Diagnostic channels (rate limiting and call summaries); at most mhnet_probe::kChannels.
@@ -328,12 +328,24 @@ public:
 #ifdef MHNET_NATIVE_TESTING
         if (test_hook) test_hook();
 #endif
-        if (mhnet_probe::allow(cSend)) {
+        if ((t.key >> 8) == 0x66 || (t.key >> 8) == 0x67 || mhnet_probe::allow(cSend)) {
             const Field f[] = {{"gen", static_cast<long long>(t.generation)}, {"seq", static_cast<long long>(t.sequence)},
                                {"key", t.key}, {"records", static_cast<long long>(t.records)},
                                {"in", static_cast<long long>(t.native_size)}, {"out", static_cast<long long>(t.psp_size)},
                                {"status", static_cast<long long>(t.status)}, {"bcast", t.broadcast ? 1 : 0}};
             mhnet_probe::post("lobby.out", f, t.status == Status::ok ? "translated" : "rejected");
+        }
+        if (t.native) for (std::size_t off = 4; off + 4 <= t.native_size;) {
+            const auto* b = t.native + off;
+            const unsigned length = (static_cast<unsigned>(b[0]) << 8) | b[1];
+            const unsigned key = (static_cast<unsigned>(b[2]) << 8) | b[3];
+            if ((key >> 8) == 0x66 || (key >> 8) == 0x67) {
+                const Field f[] = {{"gen", static_cast<long long>(t.generation)}, {"seq", static_cast<long long>(t.sequence)},
+                    {"key", key}, {"bytes", length}, {"offset", static_cast<long long>(off)}, {"status", static_cast<long long>(t.status)}};
+                mhnet_probe::post("questboard.out", f, "translation observation; not delivery confirmation");
+            }
+            if (length < 4 || length > t.native_size - off) break;
+            off += length;
         }
         capture.write(t, clock ? clock->now_ms() : 0);
     }
@@ -760,6 +772,10 @@ struct Monitor {
     std::array<long long,4> vector_state{};bool vector_recorded{};
     std::array<long long,10> relay_state{};bool relay_recorded{};
     std::array<long long,7> relay_data_state{};bool relay_data_recorded{};
+    std::array<long long,10> relay_io_state{}; bool relay_io_recorded{};
+    std::array<long long,10> relay_links_state{}; bool relay_links_recorded{};
+    std::array<long long,12> gameplay_state{}; bool gameplay_recorded{};
+    std::array<long long,10> server_state{}; bool server_recorded{};
     std::array<long long,11> resolve_state{};bool resolve_recorded{};
     std::array<long long, 9> lobby_send_state{};
     std::array<long long, 8> lobby_owner_state{};
@@ -902,6 +918,56 @@ void monitor() noexcept {
             {"refused", static_cast<long long>(rs.connects_refused + rs.connects_mismatched + rs.accepts_mismatched)},
             {"notices_refused", static_cast<long long>(rs.notices_refused + rs.notices_dropped)}};
         if (lobby_changed(m.relay_data_state, m.relay_data_recorded, df)) mhnet_probe::post("relay.data", df);
+    }
+    // I6: passive stage accounting. Successful socket writes, queued blocks, decoded input
+    // and native delivery are separate observations; none proves remote game consumption.
+    if (s.relay_sessions) {
+        const auto& rs = s.relay;
+        const Field io[] = {{"sessions", static_cast<long long>(s.relay_sessions)},
+            {"tcp_tx_bytes", static_cast<long long>(rs.tcp_sent_bytes)}, {"tcp_rx_bytes", static_cast<long long>(rs.tcp_received_bytes)},
+            {"ptp_queued_blocks", static_cast<long long>(rs.ptp_blocks_out)}, {"ptp_queued_bytes", static_cast<long long>(rs.ptp_bytes_out)},
+            {"ptp_decoded_bytes", static_cast<long long>(rs.ptp_bytes_in)}, {"empty_blocks", static_cast<long long>(rs.ptp_empty_blocks_in)},
+            {"pdp_protocol", static_cast<long long>(rs.pdp_protocol_errors)}, {"ptp_protocol", static_cast<long long>(rs.ptp_protocol_errors)},
+            {"errno", rs.last_error}};
+        if (lobby_changed(m.relay_io_state, m.relay_io_recorded, io)) mhnet_probe::post("relay.io", io);
+        const Field links[] = {{"sessions", static_cast<long long>(s.relay_sessions)},
+            {"opened", static_cast<long long>(rs.links_opened)}, {"connected", static_cast<long long>(rs.links_connected)},
+            {"failed", static_cast<long long>(rs.links_failed)}, {"timeouts", static_cast<long long>(rs.links_timed_out)},
+            {"connect_bonded", static_cast<long long>(rs.connects_bonded)}, {"accept_bonded", static_cast<long long>(rs.accepts_bonded)},
+            {"remote_closed", static_cast<long long>(rs.links_closed_remote)}, {"live", static_cast<long long>(rs.live)},
+            {"uncertain", static_cast<long long>(rs.uncertain_closes)}};
+        if (lobby_changed(m.relay_links_state, m.relay_links_recorded, links)) mhnet_probe::post("relay.links", links);
+    }
+    // Terminal snapshots survive socket destruction and bypass shared counter sampling.
+    static std::uint64_t terminal_logged = 0;
+    if (s.terminal_records != terminal_logged) {
+        const auto& t = s.terminal_socket;
+        const Field f[] = {{"records", static_cast<long long>(s.terminal_records)},
+            {"gen", static_cast<long long>(s.terminal_generation)}, {"status", static_cast<long long>(t.status)},
+            {"errno", t.error}, {"reason", static_cast<long long>(s.terminal_health.last_failure)},
+            {"layer", static_cast<long long>(s.terminal_health.failure_layer)},
+            {"tx_bytes", static_cast<long long>(t.sent)}, {"rx_bytes", static_cast<long long>(t.received)}};
+        mhnet_probe::post("server.terminal", f);
+        terminal_logged = s.terminal_records;
+    }
+    if (s.relay_sessions || s.resolve_started || s.resolve_unavailable) {
+        const auto& cs = v.socket;
+        const Field server[] = {{"gen", gen}, {"phase", static_cast<long long>(cs.phase)},
+            {"status", static_cast<long long>(cs.status)}, {"errno", cs.error},
+            {"opened", static_cast<long long>(cs.opened)}, {"tx_bytes", static_cast<long long>(cs.sent)},
+            {"rx_bytes", static_cast<long long>(cs.received)}, {"close_calls", static_cast<long long>(cs.close_calls)},
+            {"closed", static_cast<long long>(cs.confirmed_closes)}, {"uncertain", cs.phase == ControlSocketPhase::closure_uncertain ? 1 : 0}};
+        if (lobby_changed(m.server_state, m.server_recorded, server)) mhnet_probe::post("server.connection", server);
+    }
+    if (r->questnet.load()) {
+        const Field gameplay[] = {{"gen", gen},
+            {"tx_dequeued", static_cast<long long>(s.gameplay_tx_dequeued)}, {"tx_stale", static_cast<long long>(s.gameplay_tx_stale)},
+            {"tx_expired", static_cast<long long>(s.gameplay_tx_expired)}, {"tx_submitted", static_cast<long long>(s.gameplay_tx_sent)},
+            {"tx_filtered", static_cast<long long>(s.gameplay_tx_filtered)}, {"tx_failed", static_cast<long long>(s.gameplay_tx_failed)},
+            {"tx_flushed", static_cast<long long>(s.gameplay_tx_flushed)}, {"rx_enqueued", static_cast<long long>(s.gameplay_rx_enqueued)},
+            {"rx_no_peer", static_cast<long long>(s.gameplay_rx_no_peer)}, {"rx_closed", static_cast<long long>(s.gameplay_rx_closed)},
+            {"rx_rejected", static_cast<long long>(s.gameplay_rx_rejected)}};
+        if (lobby_changed(m.gameplay_state, m.gameplay_recorded, gameplay)) mhnet_probe::post("quest.gameplay", gameplay);
     }
     // I5 host-name resolution (change-only): lookup counts, the last lookup's duration, IPv4 result
     // count and resolver code. Only IPv4 is requested (family 4); never the name or an address.
@@ -1458,6 +1524,19 @@ int h_receiveUDP(id self, SEL cmd, void* buffer, int max_length, char* sender, u
         FidelityReceipt receipt;
         const bool fidelity = r->fidelity_writer != nullptr;
         int result = a->deliver_receive(*r->lobby_in, buffer, max_length, sender, port, r->lobby_rx, fidelity ? &receipt : nullptr);
+        if (result >= 8 && buffer && port && *port == 10000) {
+            const auto* b = static_cast<const unsigned char*>(buffer);
+            for (std::size_t off = 4; off + 4 <= static_cast<std::size_t>(result);) {
+                const unsigned length = (static_cast<unsigned>(b[off]) << 8) | b[off+1];
+                if (length < 4 || length > static_cast<std::size_t>(result) - off) break;
+                const unsigned key = (static_cast<unsigned>(b[off+2]) << 8) | b[off+3];
+                if ((key >> 8) == 0x66 || (key >> 8) == 0x67) {
+                    const Field f[] = {{"key", key}, {"bytes", length}, {"offset", static_cast<long long>(off)}};
+                    mhnet_probe::post("questboard.in", f, "native delivery");
+                }
+                off += length;
+            }
+        }
         if (fidelity && receipt.observation) {
 #ifdef MHNET_NATIVE_TESTING
             if (r->fidelity_output_hook) r->fidelity_output_hook(buffer, result, sender, port);

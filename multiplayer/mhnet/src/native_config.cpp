@@ -165,8 +165,8 @@ ConfigStatus parse_native_config(std::string_view text, NativeConfig& out) {
         if (group.size() != GroupName{}.size()) return ConfigStatus::invalid_hall;
         RoomSelection listed{};
         if (parse_room(kInitialProduct, reinterpret_cast<const std::uint8_t*>(group.data()), group.size(), listed) != Status::ok) return ConfigStatus::invalid_hall;
-        // Explicit mapping must equal the game's own descriptor: Q family, index = hall % 24.
-        if (listed.family != RoomFamily::q || listed.index != derived.index) return ConfigStatus::invalid_hall;
+        // Explicit Q-group selection is independent of the native custom hall ID.
+        if (listed.family != RoomFamily::q) return ConfigStatus::invalid_hall;
         cfg.hall.hall = hall; cfg.hall.room = listed;
         std::copy(group.begin(), group.end(), cfg.hall.group.begin());
     }

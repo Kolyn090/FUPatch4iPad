@@ -638,3 +638,9 @@ Latest notification experiment is operator-reported **inconclusive**, with no fa
 reproduced despite repeated timeout retention. Notification defect stays OPEN/low priority;
 retain the optional uncommitted observer and proceed toward quest posting. Gifting stays deferred.
 See [shared protocol assessment](STAGE4D0_SHARED_PROTOCOL.md) for evidence and concrete next steps.
+
+## I6 current acceptance
+
+Scoped manual r3 PASS: socom.cc Hall06, iPad/PPSSPP quest gameplay, completion, rewards and
+hall return. See INTERNET_MULTIPLAYER_INVESTIGATION.md acceptance section for log evidence,
+configuration discrepancy and unverified scope. No new tests; further gameplay remains manual.

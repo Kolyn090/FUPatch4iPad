@@ -129,6 +129,9 @@ struct StartFailure {
     int error{};                             // errno of the failing operation (0 if none).
 };
 struct OwnerStats {
+    std::uint64_t terminal_records{}, terminal_generation{};
+    ControlSocketView terminal_socket{};
+    SessionHealth terminal_health{};
     std::uint64_t steps{}, commands{}, joins_taken{}, leaves_taken{}, leaves_unknown{};
     std::uint64_t joins_started{}, joins_not_wanted{}, joins_withdrawn_at_start{}, joins_refused_blocked{}, joins_refused_busy{};
     std::uint64_t create_failures{}, start_failures{}, sessions_opened{}, confirmed_closes{}, uncertain_closes{};

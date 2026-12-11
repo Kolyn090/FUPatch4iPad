@@ -1486,3 +1486,285 @@ Owner (`BackendOwner::resolve_pending`), for a relay profile whose host is not a
 5. **Source snapshots:** `local/i5-checkpoints/`. **Records:** `local/harness/i5-verification-20261209/`.
 6. **I6 starting point:** a real `aemu_postoffice` and desktop PPSSPP on loopback (needs approval
    for any download). Acceptance must include inbound relay PDP produced by original game traffic.
+
+
+## 20. I6 — real relay interoperability preparation (current baseline6f43d39)
+
+I0–I5 and Phase2 are committed; earlier “uncommitted” labels are historical. I6 has started
+preparation, **not passed interoperability**. No old checkpoint operations or historical suites
+were repeated. The root `AGENTS.md` referenced by the handoff is absent; the existing standing
+instructions are `multiplayer/docs/AGENTS.md`.
+
+With explicit fetch/build approval, the exact server target5605688fa5b5c8d44934b726a01e0a4cb938bb50
+was acquired under `local/i6/aemu_postoffice/`. Its unmodified `server_cpp/build_linux.sh`
+(including its config/game-database checks) completed with installed tools and bundled libraries;
+no dependency installation. GPL-3.0-only server code remains an isolated executable, with its
+license retained; none is copied or linked into MHNet. Installed desktop PPSSPP is1.20.4.
+
+A separate `local/i6/server-loopback/` runtime holds the binary, game database, license and config:
+IPv4 loopback127.0.0.1, PRO37312, relay TCP37313, HTTP38888, strict mode enabled, ENet disabled.
+No service/game was launched in preparation. Exact binary hash, source revision and build log:
+`local/i6/preparation.json` (raw artifacts remain ignored).
+
+Next: explicitly authorized local execution, with an isolated PPSSPP profile and no changes to
+existing sessions. Reuse the native host hooks, production RelayIo/Session and original-game
+harness. The current harness's network seams are SimNet; those successes cannot establish real
+server interoperability. A loopback test must not loosen production InternetPolicy's loopback
+rejection. Keep any endpoint adaptation within the test seam and identify it in the report.
+
+Required evidence remains: real PPSSPP PDP/PTP in both directions, and **inbound relay PDP
+produced by original game traffic reaching MHNet and an identified original native receiver**.
+Raw relay-byte injection or queue acceptance alone does not satisfy that criterion. Record
+modeled/stubbed endpoints separately from actual game execution. No production change, IPA,
+commit, push, public-server connection or device experiment is part of this preparation.
+
+
+### 20.1 Authorized local execution: server bind failure; I6 blocked
+
+Local server/isolated PPSSPP execution was explicitly authorized. Before any PPSSPP launch or
+client connection, the unmodified pinned server exposed two startup issues:
+
+- Its macOS `dirname(exe_path); chdir(exe_path)` sequence failed to select its configuration
+  directory. Supplying the explicit working directory allowed startup without a source edit.
+- `server_cpp/native_socket_linux.cpp:103` checks `inet_pton(AF_INET6, ...) == -1` instead of
+  requiring success1. For IPv4 text127.0.0.1 it returns0, so the zero-initialized IPv6 address
+  is bound. `lsof` verified wildcard TCP27312/27313 despite the config specifying loopback;
+  HTTP38888 correctly bound127.0.0.1. No client was connected, no PPSSPP/game launched, and
+  no PDP/PTP interoperability is claimed. This is an upstream listener/address parsing issue,
+  not an observed MHNet relay protocol defect.
+
+Experiment stopped before client launch. Server PID8751 remained live at inspection: normal
+SIGTERM was rejected with EPERM; escalation was rejected because sandbox approvals are disabled.
+**Operator cleanup required:** `kill -TERM 8751`, then verify its listeners are gone with
+`lsof -nP -a -p 8751 -iTCP -sTCP:LISTEN`. No further live run before cleanup is confirmed.
+Evidence is retained under `local/i6/live-ittc1olj/` (process metadata, config and both startup
+logs). No production or reference source changes were made. A next-run candidate is the explicit
+IPv4-mapped IPv6 loopback address `::ffff:127.0.0.1`, which follows the existing successful IPv6
+parse path; it must be verified by actual listener inspection before PPSSPP connects.
+
+
+### 20.2 Listener correction verified (local reference build only)
+
+The operator reported manual cleanup; subsequent `lsof` still found old PID8751 listening on
+wildcard27312/27313. No PPSSPP launch or connection was made to that server. Stronger operator
+cleanup (`kill -KILL 8751`, then confirm no listeners) was requested; it remains the resume gate.
+
+Corrected local reference implementation requires `inet_pton(...) != 1` on both parser checks
+in `native_tcp_listen`. Invalid text is rejected, IPv4 text selects AF_INET, and IPv6 stays
+AF_INET6. Only the socket object was rebuilt, then linked with the existing reference objects.
+Pinned checkout is unchanged; patch, GPL license, original/patched hashes and binary hash are
+under `local/i6/bind-fix/`. No MHNet production or wire-protocol behavior changed.
+
+Verification: a bind-only probe checked actual kernel addresses for127.0.0.1, mapped loopback
+and::1, plus invalid-address rejection. Its listen call was explicitly stubbed; this is not the
+real-listener result. A separate full corrected-server run (PID9334) then produced actual IPv4
+listeners127.0.0.1:37312,127.0.0.1:37313 and127.0.0.1:38889, verified with `lsof`. No wildcard
+listeners were present for that process. Its owned PTY accepted Ctrl+C; process exited and
+listener absence was checked. The corrected-server listener test therefore PASSes independently
+of the earlier probe's sandbox EPERM. No claim of PDP/PTP or original-game reception yet.
+
+Resume after old-server cleanup: run this corrected binary in an isolated working directory
+using PPSSPP-compatible PRO/relay ports27312/27313 and verify all actual listeners again before
+PPSSPP launch. Preserve original binary and failed startup evidence. I6 acceptance remains open.
+
+
+### 20.3 Bind gate closed; isolated PPSSPP launch attempted
+
+Old PID8751 and standard-port listeners were confirmed absent before startup. Corrected server
+PID9659 then started from `local/i6/interop-pgnpd8me/` on the PPSSPP standard PRO/relay ports.
+`lsof` verified **IPv4 127.0.0.1 only** on27312,27313 and HTTP38888 before any PPSSPP launch.
+The actual listener proof is retained in that directory. This supersedes the cleanup blocker
+above. The local reference parsing issue is resolved; MHNet production is unchanged.
+
+Reused ModKit Lane31 with its root under `local/i6/lanes/`: cloned game/save/profile, original
+MAC retained for save compatibility, existing profile untouched. Network configuration targets
+127.0.0.1, relay Auto with localhost in the relay list, offset10000, embedded PRO server off,
+UPnP off, cheats/plugins off. No public game server is configured.
+
+Launch attempts: installed unmodified PPSSPP1.20.4 via ModKit AppEmulator returned LaunchServices
+-10827; a direct LocalEmulator attempt produced no listener. A captured direct invocation exited
+by SIGABRT(-6), as did a software-renderer attempt. The log reports unavailable Metal/Vulkan;
+that message alone does not establish the abort's root cause. No game reached a verified running
+state, no debugger was attached, no PDP/PTP traffic is claimed. Evidence: local/i6/ppsspp-*
+launch logs/results. The operator has been given the isolated Terminal launch command; the
+corrected reference server remains running while awaiting that result. No production changes,
+dependencies, IPA, public-server experiment, commit or push.
+
+
+## 21. I6 — public TCP relay manual-verification preparation
+
+**Current baseline6f43d39; I0–I5 completed/committed.** The local reference-server experiment is
+abandoned. Do not launch/control its processes or troubleshoot it further. All gameplay testing
+is permanently manual; no tests, builds or networking experiments were executed in this increment.
+
+### 21.1 Readiness review and scope
+
+Existing I4/I5 production paths already support named/public IPv4 relay servers, asynchronous
+DNS, route-selected source binding shared by PRO/relay sockets, MAC-routed PDP/PTP with the
+profile's offset, strict decoding/identity checks, reconnect backoff and Phase2 PRO membership.
+Server selection is loaded from `servers.json` beside `mhnet.json`; a custom profile needs no
+list refresh, UIKit or application UI modification. No evidence establishes another production
+transport correction, so no codec, membership, policy, timers or LAN behavior were changed.
+The local reference socket parser problem is not an MHNet internet-protocol finding.
+
+Passive diagnostic preparation uses runtime **i6-public-relay-diagnostic-1** (hunter evidence
+version/its existing test expectation aligned). The only data-path additions are observational
+TCP byte counters in RelayIo. Transport counters increment independently of log availability.
+New `quest.gameplay` exposes existing gameplay PDP submission, rejection and inbound queue
+counters separately from the shared native UDP-delivery count. New native monitor records use existing snapshot/rate-limit machinery and do not block gameplay.
+
+| Evidence stage | Records / interpretation |
+|---|---|
+| Selection | Existing `config` status/profile source/transport/offset; compare with operator's saved profile (no names/addresses logged) |
+| DNS | Existing `resolve`: outcomes, duration, AF_INET result count and resolver code; no per-packet lookup |
+| PRO connection | New `server.connection`: generation, socket phase/status/errno, opens, actual sent/received bytes and closes |
+| PRO membership | Existing `owner`, `owner.joins`, `adapter`, Phase2 `game.delete` and `lobby.presence`; roster publication counts are not unique join counts |
+| Relay transport | Existing `relay`/`relay.data`; new `relay.links` separates opens, completed TCP connections, failures/timeouts, connect/accept bonds and live links |
+| Relay bytes | New `relay.io`: actual TCP syscall TX/RX bytes (including init/ack/framing), queued PTP blocks/bytes, decoded PTP bytes, empty blocks, protocol errors, last errno |
+| Native delivery | Existing `lobby.receive`/owner rejection counts, `quest.gameplay` and `quest.stream` input/output plus game-side observations |
+| Disconnection | Existing `owner.closes`, `quest.stream.end`, relay loss/recovery and new connection close/error fields |
+
+`pdp_out` and `ptp_queued_*` measure acceptance into relay output queues, not individual socket
+writes or remote delivery. TCP bytes prove successful local syscalls, not remote consumption.
+`pdp_in`/`ptp_decoded_bytes` show relay decoding, not native delivery or application. Native
+receive counters and actual game observations must corroborate the required original-game
+inbound PDP path. Counts include control traffic and cannot uniquely identify packet subtypes.
+Fields are count/status-only; no new raw payload/identity logging or retention limits.
+Relay counters describe the current/last backend, keyed with the owner's relay session count;
+PRO socket counters follow the published ControlSocket lifetime. Do not sum repeated snapshots.
+
+### 21.2 Prepared configuration (no automatic connection)
+
+Files: `multiplayer/local/i6/public-relay/servers.json` and `PPSSPP_SETTINGS.md`.
+The concrete example uses **socom.cc**, already cited as a public PPSSPP hostname in §2.
+No DNS lookup, service availability, current server policy or public connection was tested here.
+If the operator chooses another existing TCP AemuPostoffice server, replace the host on both
+clients; do not use an arbitrary PRO-only server or PPSSPP's built-in PRO server.
+
+On iOS, manually back up the configuration. Keep existing `Documents/MHNetConfig/mhnet.json`,
+`mhnet-mac`, saves and diagnostic options. Require `lobby_udp`=`bidirectional` and `questnet`=true
+in that existing mhnet.json. Merge the prepared custom profile into an existing servers.json
+rather than dropping other profiles; select `custom:public-relay`. Defaults are made explicit:
+PRO27312, relay27313, offset10000, TCP (`transport`=`relay`). Do not put a hostname in the legacy
+schema1 `server` field or change its LAN address: the profile store supplies the public host.
+The LAN JSON/selection remains available by selecting `lan` again. Never overwrite mhnet-mac.
+
+All participants must use the exact same host, relay TCP mode and offset10000, compatible game
+region/content, and Online Gathering Hall1/MHP2Q000. Native Play with Friends mapping remains
+24000→MHP2Q000. Restart native MHFU manually after changing files: the selection loads once per
+process. PPSSPP relay UI must be Always on, or Auto with a relay-capable server entry; disable
+its built-in PRO server and UPnP. If the installed version offers relay UDP/ENet, leave it off.
+Do not guess numeric relay-mode settings. Preserve distinct per-installation MACs and saves.
+
+### 21.3 Manual operator protocol
+
+Only the user performs these steps, at ordinary playing pace; no timer/deadline or debugger:
+
+1. After a separately authorized IPA build/install, confirm the native log's runtime label and
+   config success. Start passive PPSSPP console logging manually, then open both games normally.
+2. Manually enter the same online hall. Verify both hunters, names/appearance and movement.
+   In native logs check DNS/PRO membership, relay connection and inbound PDP/native deliveries.
+3. Post a quest on native; inspect/accept it on PPSSPP. Compare member lists and wait normally
+   to confirm sustained membership. Observe whether each side sees status/readiness changes.
+4. Ready both hunters and depart manually. Confirm both reach the area, movement and ordinary
+   gameplay synchronize. This exercises real PTP bonding plus original-game gameplay PDP;
+   relay decoding alone is insufficient evidence of native delivery/application.
+5. Return from the quest and compare hall rosters. Where practical exercise the other return
+   order and a second quest. Record exactly which roles/orders were tried. If a step fails,
+   note the visible error and last successful action; do not adjust settings mid-session.
+6. Exit both games normally to retain final counters. Retrieve full native and PPSSPP logs,
+   the configuration used (keep identity files private), observed actions/errors, platform
+   versions/region and approximate session times. No need to synchronize clocks: event order
+   and relative intervals can correlate the logs.
+
+Manual PPSSPP console command (macOS; only the user runs it, after closing their existing game
+normally; uses the existing user profile and opens the ordinary menu, without automatic input).
+In PPSSPP Developer Tools / Logging Channels, manually enable SCENET at Debug for networking
+evidence; leave CPU/kernel/graphics tracing off to avoid high-frequency per-frame logs. The
+command deliberately does not enable global debug logging:
+
+```sh
+MHNET_LOG_DIR=$(mktemp -d /Users/kolynlin/Code/FUPatch4iPad/multiplayer/local/i6/public-relay/session-XXXXXX)
+/Applications/PPSSPPSDL.app/Contents/MacOS/PPSSPPSDL --log="$MHNET_LOG_DIR/ppsspp.log"
+```
+
+Native logs are in the installed app's `Documents/MHNetDiagnostics/`, files `mhnet-native-*.log`.
+Manually export through app document sharing/the existing device-container retrieval procedure;
+keep full files and store a copy under local/i6/public-relay. Do not rely on optional hunter or
+fidelity writers: existing continuous text logging provides these counters even if they fail.
+No cap, rotation, pruning, overwrite or deletion is introduced.
+
+### 21.4 Remaining blockers / verification status
+
+- **New diagnostics are source-reviewed only: not compiled or tested**, per explicit instruction.
+  The827-assertion baseline is historical evidence for I0–I5, not verification of these edits.
+- IPA build, signing/install and physical/public-relay tests are not performed or authorized in
+  this increment. Existing installed Phase2 IPA alone does not establish I1–I5 relay inclusion.
+- Real PPSSPP PDP/PTP interop and original-game inbound relay PDP reaching the native receiver
+  remain unverified; manual evidence must establish them. Public service/strict-mode policy,
+  latency and acceptance-window timing are also unverified.
+- IPv4 only; IPv6-only/NAT64 without usable AF_INET/CLAT remains unsupported. DNS uses the first
+  IPv4 result with no fallback, direct internet P2P and ENet remain deferred.
+- Full relay outage retains PRO members under Phase2; original-game responsiveness can differ
+  until its timers expire. No new membership/timeout policy masks that documented limitation.
+- No UIKit selector, new testing framework, server experiment or historical regression rerun.
+
+The implementation is prepared for a separately authorized packaging/verification step; it is
+not a new build PASS or physical acceptance. Manual-only policy is permanent.
+
+
+### 21.5 Authorized iPad packaging
+
+ARM64 iOS12 dylib compilation with -Wall/-Wextra/-Werror PASS. First compilation identified a
+new diagnostic reference to nonexistent ControlSocketView::uncertain_closes; corrected to
+phase==closure_uncertain (state0/1, not a counter), then compilation passed. No networking
+behavior changed. No tests or gameplay executed. Historical source-only status in §21.4 is
+superseded only for compilation/packaging, not test or physical verification.
+
+Unique IPA and full SHA256/size/provenance: `local/i6/public-relay/ipad-r1/delivery-report.json`.
+Verified accepted Phase2 iPad base hash, unchanged executable/plist/all old members except the
+new dylib, ARM64 compatibility/load reference and final archive CRC. Added app resource
+MHNetConfig/servers.json; it must still be installed/merged manually into Documents because
+the runtime uses Documents, not that bundle resource. See INSTALL_AND_PLAY.md beside the IPA.
+Existing saves/config identities untouched; compatible signing and in-place installation needed.
+No signing, install, launch, tests, public experiment, commit or push performed.
+
+## I6 r3 manual public-relay acceptance (2026-12-10)
+
+Operator reports successful quest gameplay, completion, rewards and return to the Gathering
+Hall on socom.cc, Hall06. Scoped manual PASS for the exercised iPad/PPSSPP session; other
+servers, larger parties, reversed host roles and full reward fidelity are not established.
+Native evidence: ~/Downloads/mhnet-native-20261210T213321Z-42794.log (2911 lines), runtime
+`i6-public-relay-diagnostic-3`. Operator reports working mapping `24005 -> MHP2Q005`.
+**Configuration discrepancy:** line7 logs `hall=24000 room=5`, not24005. Both observations
+are preserved; the exact operator configuration file has not been independently inspected.
+
+Generation4 ran approximately197.7 seconds from update0 to matchEnd. Final relay counters:
+2427 outgoing /5923 incoming PDP;189532 TCP bytes written /369929 read;81 queued PTP blocks
+(3399 bytes),2257 decoded PTP bytes; no protocol errors, relay losses, connection failures or
+timeouts recorded. Gameplay:1655 submitted destination operations,1339 inbound enqueues,
+zero recorded failed/expired/stale gameplay sends. These counters do not prove individual
+remote consumption. Quest vector reached53, participants2, departed0/failed0. Hall status2
+with peer present at2249227770.363 corroborates return; rewards/completion are operator
+observations, not independently decoded reward records.
+
+Shutdown follows resign/background and matchCancel; matchEnd2249302232.829 precedes
+terminal2249302517.956, graceful1/forced0/uncertain0. No update10000 is recorded. Terminal
+status/reason16 means not_found, layer4=PDP, errno0. This retained last-failure value must not
+be misread as the reason the operator ended the session. Diagnostic snapshots capture latest
+state, not a complete causal event history. Shared counter sampling still limits nonterminal
+metrics. Native hall watchdog callbacks continue with kept_member, without session loss.
+
+Quest-board metadata: inbound6603 (5 deliveries); outgoing6602,6603,6605,6606,6608,660B,
+6701,6702,6704,6706,6708. These are translation/delivery observations, not individual wire
+acknowledgments or semantic compatibility proofs. Unsupported traffic continues; no cause
+for a new networking correction is established. Earlier small-displacement orientation
+limitation remains deferred and was not specifically reaccepted here.
+
+Change audit from6f43d39: r1 passive relay/TCP/PRO/gameplay counters and manual-only policy;
+r2 retained terminal snapshots and unsampled quest-board metadata; r3 explicit native custom
+hall/Q-group decoupling. Native hall admission, Q-group syntax/range, default24000/MHP2Q000,
+LAN transport, Phase2 ownership and diagnostic retention remain. Hunter fixture change is
+runtime label only. Local reference-server patches, configurations, logs, binaries and IPAs
+remain ignored/private, excluded from checkpoint. ARM64/package inspection passed for r1-r3;
+no tests were executed for these changes; baseline827 assertions are historical evidence only.

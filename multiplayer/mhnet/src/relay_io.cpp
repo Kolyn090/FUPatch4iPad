@@ -102,7 +102,7 @@ void RelayIo::advance(Link& link) noexcept {
     if (link.state != LinkState::open) return;
     while (!link.out.empty()) {
         const auto r = calls_.send(link.fd, link.out.data(), link.out.size());
-        if (r.value > 0) { link.out.erase(link.out.begin(), link.out.begin() + static_cast<std::ptrdiff_t>(r.value)); continue; }
+        if (r.value > 0) { relay_.tcp_sent_bytes += static_cast<std::uint64_t>(r.value); link.out.erase(link.out.begin(), link.out.begin() + static_cast<std::ptrdiff_t>(r.value)); continue; }
         if (r.value == 0 || retry(r.error)) return;
         end(r.error); return;
     }
@@ -111,7 +111,7 @@ Status RelayIo::pull(Link& link, std::size_t room, std::size_t& got) noexcept {
     got = 0;
     if (link.state != LinkState::open || room == 0) return Status::would_block;
     const auto r = calls_.receive(link.fd, scratch_.data(), std::min(room, scratch_.size()));
-    if (r.value > 0) { got = static_cast<std::size_t>(r.value); return Status::ok; }
+    if (r.value > 0) { got = static_cast<std::size_t>(r.value); relay_.tcp_received_bytes += got; return Status::ok; }
     if (r.value < 0 && retry(r.error)) return Status::would_block;
     // Orderly EOF or an error: the server (or the path) ended this relay session.
     const int error = r.value == 0 ? 0 : r.error;
