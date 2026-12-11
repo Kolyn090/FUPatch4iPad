@@ -14,7 +14,6 @@
     "allowImportingTsExtensions": true,
     "verbatimModuleSyntax": true,
     "moduleDetection": "force",
-    "baseUrl": ".",
     "paths": { "@/*": ["./src/*"] },
     "types": ["node", "vite/client"]
   },
