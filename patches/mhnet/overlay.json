@@ -5,16 +5,17 @@
     "mhnet.json": "18f57b4e6f202712f0027a3b828a269dbbb9d4d8e9bd00e15bab436b6063f6b4",
     "servers.json": "e9702142f94d62430045d6ba9e1f7fa27f99988df62472ebd9fc7417e03dd150"
   },
-  "base_manifest_sha256": "c822172222f0eb36bc6c98e7e8a3160b9b53555f237b4f30a0cbc6ed27ad036d",
+  "base_manifest_sha256": "0f09346e82dea5988945136d967478907f4d8d86e5f27ec4fe3f094dc7d20192",
   "known_mhnet_input_sha256": [
     "25b49af0a1d88a699763e9ae3d7edb7eb0378454feaadd698957d36039b88f4d",
-    "e21c20852fe8f06254ce5d5d0ce7c167c7e2ddec16ba65ce3d224e60b7c123f0"
+    "e21c20852fe8f06254ce5d5d0ce7c167c7e2ddec16ba65ce3d224e60b7c123f0",
+    "379ffad6fa49a97552bdfb1cda28da6404074ae23c44a63d065d4615dc5ba6e1"
   ],
   "original_slice_sha256": "cfd125beb07d3cd8bd39775e9cd872dbabbaa4793982543c53c209e5988eb39a",
   "profiles": {
     "ipad-air-m2": {
-      "base_sha256": "57ffbfe089f11d0691ad3ee950317431810601b1de51879c2e8452d40e54918d",
-      "result_sha256": "379ffad6fa49a97552bdfb1cda28da6404074ae23c44a63d065d4615dc5ba6e1",
+      "base_sha256": "f4c5b289602fd96f73ea5b9faa52742b54c94e0cb7a3b5718582ee14070e066b",
+      "result_sha256": "642103eb172b5190a8478671032f905d20765c710be8483d41eb2a56c3b8db29",
       "steps": [
         {
           "expect": "28",

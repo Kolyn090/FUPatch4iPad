@@ -21,7 +21,7 @@ def executable(path):
         data=z.read(names[0])
     return macho.extract(data,macho.find_arm64(macho.analyze(data)))
 def add_ipad_chat(target):
-    """Carry guarded chat and shell/bottle UI deltas onto the historical r8 target."""
+    """Carry guarded UI deltas onto the historical r8 target without MHNet changes."""
     from tools import build_ipad_patch as ui
     if sha(target)!=R8_IPAD_SHA:raise ValueError('unexpected pre-chat r8 executable')
     helper=ui.assemble(ui.ASM_DIR/'ui_layout_hook.s')
@@ -32,7 +32,7 @@ def add_ipad_chat(target):
            ui.make_step('shell.extension',ui.UI_SHELL_CAVE,bytes(ui.UI_SHELL_SIZE),helper[ui.UI_SHELL_OFFSET:])]
     result=ui.apply_steps(target,steps)
     if sha(result)!=CHAT_R8_IPAD_SHA:raise ValueError('unexpected chat/r8 executable result')
-    return result
+    return ui.build_focus_patch(result)[0]
 def generate(args):
     raw=(ROOT/'patches/mhfu-ios.json').read_bytes(); m=json.loads(raw);source=executable(args.source_ipa)
     if sha(source) not in m['slice']['source_sha256']:raise ValueError('unrecognized original executable')
@@ -80,7 +80,7 @@ def generate(args):
     (out/'mhnet-official-servers.json').write_bytes((ROOT/'multiplayer/native/mhnet/resources/mhnet-official-servers.json').read_bytes())
     assets={name:sha((out/name).read_bytes()) for name in [*defaults,'libmhnet_native.dylib','mhnet-official-servers.json']}
     report={'schema':1,'base_manifest_sha256':sha(raw),'original_slice_sha256':sha(source),'profiles':profiles,'assets':assets,
-            'runtime':'public-membership-diagnostic-8','known_mhnet_input_sha256':list(TARGETS.values()),'provenance':'Pinned device bases plus verified r8 presentation/observer patches; current source runtime with missing-only provisioning. No game executable included.'}
+            'runtime':'public-membership-diagnostic-8','known_mhnet_input_sha256':[*TARGETS.values(),CHAT_R8_IPAD_SHA],'provenance':'Pinned device bases plus verified r8 presentation/observer patches; current source runtime with missing-only provisioning. No game executable included.'}
     (out/'overlay.json').write_text(json.dumps(report,indent=2,sort_keys=True)+'\n')
     print(json.dumps({'profiles':list(profiles),'assets':assets},indent=2))
 if __name__=='__main__':

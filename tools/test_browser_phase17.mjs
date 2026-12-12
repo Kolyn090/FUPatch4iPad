@@ -8,12 +8,19 @@ import { pathToFileURL } from 'node:url'
 import { test, after } from 'node:test'
 import { build } from '../ui/node_modules/vite/dist/node/index.js'
 import { zipSync, unzipSync } from '../ui/node_modules/fflate/esm/index.mjs'
+import { loadDistribution } from './load_browser_distribution.mjs'
 
 const root = resolve(import.meta.dirname, '..')
 const directory = await mkdtemp(join(tmpdir(), 'mhfu-browser-phase17-'))
 after(() => rm(directory, { recursive: true, force: true }))
-const entry = join(directory, 'entry.ts')
-await writeFile(entry, [
+let browser
+if (process.env.MHFU_BROWSER_DISTRIBUTION === '1') {
+  const shipped = await loadDistribution(root, directory)
+  browser = shipped.browser
+  after(shipped.restore)
+} else {
+  const entry = join(directory, 'entry.ts')
+  await writeFile(entry, [
   'export { MANIFEST, ADDITIONS, prepareMhnet } from ' + JSON.stringify(join(root, 'ui/src/lib/manifest.ts')),
   'export { patchIpa, sha256Hex } from ' + JSON.stringify(join(root, 'ui/src/lib/engine.ts')),
   'export { serializePlist, parsePlist } from ' + JSON.stringify(join(root, 'ui/src/lib/plist.ts')),
@@ -25,11 +32,23 @@ await build({
     lib: { entry, formats: ['es'], fileName: () => 'browser.mjs' },
   },
 })
-const browser = await import(pathToFileURL(join(directory, 'bundle/browser.mjs')).href)
+  browser = await import(pathToFileURL(join(directory, 'bundle/browser.mjs')).href)
+}
 const original = new Uint8Array(await readFile(process.env.MHFU_BROWSER_ORIGINAL ??
   resolve(root, '../FUPatch4iPad-analysis/test-fixtures/mh_unite_original_arm64')))
-const accepted = new Uint8Array(await readFile(process.env.MHFU_BROWSER_ACCEPTED_EXE ??
+const phase17 = new Uint8Array(await readFile(process.env.MHFU_BROWSER_ACCEPTED_EXE ??
   join(root, 'multiplayer/local/phase17/browser-integration/accepted-executable.bin')))
+assert.equal(await browser.sha256Hex(phase17), '379ffad6fa49a97552bdfb1cda28da6404074ae23c44a63d065d4615dc5ba6e1')
+const accepted = phase17.slice()
+const focus = browser.MANIFEST.profiles.find(p => p.id === 'ipad-air-m2').steps
+  .filter(s => s.id.startsWith('ipad.focus_cursor.'))
+assert.equal(focus.length, 2)
+for (const step of focus) {
+  const offset = parseInt(step.vaddr, 16) - 0x100000000
+  assert.deepEqual(accepted.slice(offset, offset + step.expect.length/2), new Uint8Array(Buffer.from(step.expect, 'hex')))
+  accepted.set(Buffer.from(step.replace, 'hex'), offset)
+}
+assert.equal(await browser.sha256Hex(accepted), '642103eb172b5190a8478671032f905d20765c710be8483d41eb2a56c3b8db29')
 const rootMember = 'Payload/MH Unite.app/'
 const executable = rootMember + 'MH Unite'
 const identity = 'local.fupatch.mhfu.mhnet'
@@ -61,16 +80,22 @@ test('all ordinary profiles preserve pinned executable results and unrelated ran
       if (original[i] !== actual[i])
         assert.ok(ranges.some(([a,n]) => i>=a && i<a+n), profile.id + ':' + i.toString(16))
     }
-    if (profile.id === 'ipad-air-m2')
+    if (profile.id === 'ipad-air-m2') {
+      assert.equal(result.binarySha256, 'f4c5b289602fd96f73ea5b9faa52742b54c94e0cb7a3b5718582ee14070e066b')
       assert.ok(result.applied.includes('ipad.shell_bottle.cave'))
-    else assert.ok(!result.applied.includes('ipad.shell_bottle.cave'))
+      assert.ok(result.applied.includes('ipad.focus_cursor.hook'))
+      assert.ok(result.applied.includes('ipad.focus_cursor.cave'))
+    } else {
+      assert.ok(!result.applied.includes('ipad.shell_bottle.cave'))
+      assert.ok(!result.applied.some(id => id.startsWith('ipad.focus_cursor.')))
+    }
   }
 })
 
-test('optional MHNet iPad browser executable equals physically accepted Phase17 bytes', async () => {
+test('optional MHNet iPad browser executable equals Phase17 plus only the guarded focus delta', async () => {
   const { manifest, additions } = await browser.prepareMhnet('ipad-air-m2')
   const { result, members } = await patch(input, manifest, 'ipad-air-m2', additions)
-  assert.equal(result.binarySha256, '379ffad6fa49a97552bdfb1cda28da6404074ae23c44a63d065d4615dc5ba6e1')
+  assert.equal(result.binarySha256, '642103eb172b5190a8478671032f905d20765c710be8483d41eb2a56c3b8db29')
   assert.deepEqual(members[executable], accepted)
   assert.equal(await browser.sha256Hex(members[rootMember+'Frameworks/libmhnet_native.dylib']),
     '2932e9eed64970be6a43d4c2bac355cee4b86361826ef4c2b864b86265a59037')
@@ -91,6 +116,13 @@ test('ordinary iPad executable with supported binary plist upgrades to accepted 
   const { manifest, additions } = await browser.prepareMhnet('ipad-air-m2')
   const supportedInput = zipSync({ ...ordinary.members, [rootMember+'Info.plist']: plist })
   const upgraded = await patch(supportedInput, manifest, 'ipad-air-m2', additions)
+  assert.deepEqual(upgraded.members[executable], accepted)
+})
+
+test('preserved Phase17 MHNet input upgrades without unrelated executable changes', async () => {
+  const { manifest, additions } = await browser.prepareMhnet('ipad-air-m2')
+  const before = zipSync({ [executable]: phase17, [rootMember+'Info.plist']: plist })
+  const upgraded = await patch(before, manifest, 'ipad-air-m2', additions)
   assert.deepEqual(upgraded.members[executable], accepted)
 })
 

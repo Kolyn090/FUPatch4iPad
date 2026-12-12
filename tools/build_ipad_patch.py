@@ -1,5 +1,5 @@
 
-"""Build the experimental MHFU iPad executable patch with lobby chat correction.
+"""Build the experimental MHFU iPad executable patch with embedded cursor correction.
 
 This developer tool requires macOS and Xcode command-line tools.
 It does not modify the input executable or package an IPA.
@@ -26,10 +26,18 @@ SOURCE_SHA256 = (
     "9363f7a66031b1da89abf193826f92b4"
 )
 
-RESULT_SHA256 = (
+PHASE17_RESULT_SHA256 = (
     "57ffbfe089f11d0691ad3ee950317431"
     "810601b1de51879c2e8452d40e54918d"
 )
+PHASE17_MHNET_SHA256 = "379ffad6fa49a97552bdfb1cda28da6404074ae23c44a63d065d4615dc5ba6e1"
+RESULT_SHA256 = "f4c5b289602fd96f73ea5b9faa52742b54c94e0cb7a3b5718582ee14070e066b"
+FOCUS_MHNET_SHA256 = "642103eb172b5190a8478671032f905d20765c710be8483d41eb2a56c3b8db29"
+
+FOCUS_HOOK = 0x1003698BC
+FOCUS_RETURN = 0x1003698C0
+FOCUS_CAVE = 0x10049ED00
+FOCUS_SIZE = 296
 
 UI_LAYOUT_HOOK = 0x1003A35D0
 UI_LAYOUT_CAVE = 0x10049E900
@@ -210,6 +218,7 @@ def make_step(
 def build_steps(
     ui_layout: bytes,
     gesture: bytes,
+    focus: bytes | None = None,
 ) -> list[dict]:
     """Construct guarded steps, excluding the assembly gap around gesture code."""
 
@@ -239,7 +248,7 @@ def build_steps(
         encode_branch(GESTURE_HOOK, GESTURE_CAVE)
     )
 
-    return [
+    steps = [
         make_step(
             "ipad.ui_layout.hook",
             UI_LAYOUT_HOOK,
@@ -285,6 +294,38 @@ def build_steps(
         make_step("ipad.shell_bottle.cave", UI_SHELL_CAVE,
                   bytes(UI_SHELL_SIZE), ui_layout[UI_SHELL_OFFSET:]),
     ]
+    return steps + (build_focus_steps(focus) if focus is not None else [])
+
+
+def build_focus_steps(helper: bytes) -> list[dict]:
+    """Guard the two incremental Phase18 ranges; preserve every Phase17 byte."""
+    if len(helper) != FOCUS_SIZE or FOCUS_CAVE + len(helper) > 0x10049F000:
+        raise BuildError("Focus helper outside verified extension region")
+    if FOCUS_CAVE < UI_SHELL_CAVE + UI_SHELL_SIZE:
+        raise BuildError("Focus helper overlaps accepted shell/bottle helper")
+    if helper[-8:-4] != bytes.fromhex("f7c20191") or helper[-4:] != instruction_bytes(
+        encode_branch(FOCUS_CAVE + len(helper) - 4, FOCUS_RETURN)
+    ):
+        raise BuildError("Focus helper displaced instruction or return mismatch")
+    return [
+        make_step("ipad.focus_cursor.hook", FOCUS_HOOK, bytes.fromhex("f7c20191"),
+                  instruction_bytes(encode_branch(FOCUS_HOOK, FOCUS_CAVE))),
+        make_step("ipad.focus_cursor.cave", FOCUS_CAVE, bytes(FOCUS_SIZE), helper),
+    ]
+
+
+def build_focus_patch(source: bytes) -> tuple[bytes, list[dict]]:
+    """Increment only the pinned Phase17 ordinary or accepted MHNet executable."""
+    targets = {PHASE17_RESULT_SHA256: RESULT_SHA256,
+               PHASE17_MHNET_SHA256: FOCUS_MHNET_SHA256}
+    expected = targets.get(sha256(source))
+    if expected is None:
+        raise BuildError("Unsupported Phase17 baseline executable")
+    steps = build_focus_steps(assemble(ASM_DIR / "focus_cursor_hook.s"))
+    result = apply_steps(source, steps)
+    if sha256(result) != expected:
+        raise BuildError("Focus result does not match the expected executable")
+    return result, steps
 
 
 def apply_steps(
@@ -339,7 +380,7 @@ def apply_steps(
 
 
 def build_patch(source: bytes) -> tuple[bytes, list[dict]]:
-    """Build the chat-corrected executable from the verified common baseline."""
+    """Build the cursor-corrected executable from the verified common baseline."""
 
     actual_sha = sha256(source)
 
@@ -352,8 +393,9 @@ def build_patch(source: bytes) -> tuple[bytes, list[dict]]:
 
     ui_layout = assemble(ASM_DIR / "ui_layout_hook.s")
     gesture = assemble(ASM_DIR / "gesture_hook.s")
+    focus = assemble(ASM_DIR / "focus_cursor_hook.s")
 
-    steps = build_steps(ui_layout, gesture)
+    steps = build_steps(ui_layout, gesture, focus)
     result = apply_steps(source, steps)
 
     actual_sha = sha256(result)
@@ -444,6 +486,7 @@ def main():
     print("Chat extension:", UI_CHAT_SIZE, "bytes")
     print("Shell/bottle extension:", UI_SHELL_SIZE, "bytes")
     print("Gesture helper:", GESTURE_SIZE, "bytes")
+    print("Focus cursor helper:", FOCUS_SIZE, "bytes")
     print("Binary patch steps:", len(steps))
     print("Output SHA-256:", sha256(result))
     print("Output:", args.out.resolve())

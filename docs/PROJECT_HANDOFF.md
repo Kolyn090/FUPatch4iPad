@@ -1,3 +1,14 @@
+> **Phase18 focus cursor — operator-confirmed physical correction PASS.**
+> Operator tested the Phase18 IPA and confirmed the cursor issue is fixed. Individual
+> physical regression checklist items were not separately confirmed; MHNet acceptance
+> remains unchanged. Accepted IPA SHA25660de029c0437d6d7e0612e72326e68b04ad2f8c553294ffd76068c84f7692619,
+> executable642103eb172b5190a8478671032f905d20765c710be8483d41eb2a56c3b8db29;
+> preserved under multiplayer/local/phase18/ipad-focus-cursor-r1. Phase17 evidence retained.
+> Browser distribution rebuilt with automatic correction in existing ipad-air-m2 only.
+> All six iPhone profiles and MHNet payload/configuration preserved. Original-byte,
+> executable-result and asset-integrity guards remain enabled. Offline and distribution
+> verification details and scope limits: [Phase18 report](phases/research-phase18-focus-cursor.md).
+
 > **Phase17 shell/bottle correction — physical acceptance PASS (user report, December 11, 2026).**
 > Both buttons were physically tested on iPad Air M2 and confirmed fully working.
 > New physically verified UI baseline: `multiplayer/local/phase17/ipad-shell-bottle-r1/MHFU_mhnet_ipad_air_m2_shell_bottle_correction_r1_public_membership_r8.ipa`.

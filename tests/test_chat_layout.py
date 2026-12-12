@@ -91,7 +91,7 @@ class ChatPatchTest(unittest.TestCase):
         bad = bytearray(source)
         bad[0x49EB00] ^= 1
         with self.assertRaisesRegex(builder.BuildError, 'Original bytes mismatch: ipad.chat.cave'):
-            builder.apply_steps(bad, [steps[-2]])
+            builder.apply_steps(bad, [next(s for s in steps if s['id']=='ipad.chat.cave')])
         m = manifest.load_set()
         original = ROOT.parent / 'FUPatch4iPad-analysis/test-fixtures/mh_unite_original_arm64'
         if original.is_file():
@@ -119,6 +119,9 @@ class ChatPatchTest(unittest.TestCase):
         # Recover the pinned historical ordinary helper, then verify the same
         # unchanged MHNet overlay before and after the guarded UI upgrade.
         old = bytearray(current)
+        for step in builder.build_focus_steps(builder.assemble(builder.ASM_DIR/'focus_cursor_hook.s')):
+            offset = int(step['vaddr'], 0) - builder.BASE
+            old[offset:offset+len(step['expect'])//2] = bytes.fromhex(step['expect'])
         old[0x49E968:0x49E96C] = bytes.fromhex('a1ffff54')
         old[0x49EB00:0x49EB78] = bytes(120)
         old[0x49EC00:0x49EC68] = bytes(104)
