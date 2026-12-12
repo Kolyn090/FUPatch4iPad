@@ -39,8 +39,8 @@ This project is unofficial and is not affiliated with, endorsed by, or sponsored
 
 - The iPhone 11 / XR profile adds three null-guard ranges (39 total).
 - Other iPhone profiles override the safe-area and UI-scale constants.
-- The iPad Air 11-inch profile adds six ranges covering 372 bytes
-  (42 ranges / 1,380 bytes total). It also overrides one byte within
+- The iPad Air 11-inch profile adds ten ranges covering 896 bytes
+  (46 ranges / 1,904 bytes total). It also overrides one byte within
   the common `safe-area.34` replacement for the loading text origin.
 - binary becomes **thin arm64** (8,593,744 B)
 - `Info.plist`: profile-specific `UIDeviceFamily` (`[1]` for iPhone profiles,
@@ -327,3 +327,10 @@ ZIP compression and plist serialization differences.
 
 The shared production manifest includes the permanent layout, gesture, and loading text corrections for iPad.
 
+## Additional iPad UI corrections
+
+- The chat button has corrected layout and touch dimensions, preserving menu and hamburger behavior.
+- Shell and bottle buttons have corrected geometry for the nine supported records, preserving unrelated controls and the chat correction.
+- Both target-cursor components are corrected: the white cursor over target icons and the four animated red quarters over monsters. Selection and touch rectangles, interpolation and renderer behavior remain unchanged.
+
+All seven ordinary device profiles remain supported.

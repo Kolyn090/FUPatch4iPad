@@ -15,6 +15,7 @@ from tools.build_ipad_patch import (
     UI_LAYOUT_SIZE,
     UI_LAYOUT_ASSEMBLED_SIZE,
     UI_CHAT_CAVE, UI_CHAT_SIZE, UI_CHAT_OFFSET, UI_SHELL_SIZE, UI_SHELL_OFFSET,
+    FOCUS_SIZE,
     GESTURE_HOOK,
     GESTURE_CAVE,
     GESTURE_SIZE,
@@ -469,6 +470,7 @@ class TestBuildPatch(unittest.TestCase):
             side_effect=[
                 bytes(UI_LAYOUT_ASSEMBLED_SIZE),
                 bytes(GESTURE_SIZE),
+                bytes(FOCUS_SIZE - 8) + bytes.fromhex('f7c20191a72afb17'),
             ],
         ), patch(
             "tools.build_ipad_patch.apply_steps",
@@ -495,6 +497,7 @@ class TestBuildPatch(unittest.TestCase):
             side_effect=[
                 bytes(UI_LAYOUT_ASSEMBLED_SIZE),
                 bytes(GESTURE_SIZE),
+                bytes(FOCUS_SIZE - 8) + bytes.fromhex('f7c20191a72afb17'),
             ],
         ), patch(
             "tools.build_ipad_patch.apply_steps",
@@ -506,7 +509,7 @@ class TestBuildPatch(unittest.TestCase):
             )
 
         self.assertEqual(result, expected)
-        self.assertEqual(len(steps), 9)
+        self.assertEqual(len(steps), 11)
 
 
 if __name__ == "__main__":
