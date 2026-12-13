@@ -1,339 +1,51 @@
-# MHFU Patcher
+# MHnet
 
+A modern patcher for **Monster Hunter Freedom Unite on iOS**, bringing improved device compatibility, native iPad support, quality-of-life enhancements, and cross-platform multiplayer.
 
-Turn the **original** Monster Hunter Freedom Unite IPA (iOS 1.00.11) into a
-patched build with: safe area/HUD, analog, loading text & background, map
-position, coating frame aligned with the bar, and MFi controller support.
+## Features
 
-The patch also supports **native iPad gameplay on iPad Air (M2)**, with an
-enlarged hamburger button, taller shared bottom-row buttons, corrected loading
-text size and position, and gesture deferral at the bottom and right edges.
+- Improved iPhone screen scaling and safe-area support.
+- Native iPad gameplay.
+- Improved HUD, touch controls and menu layouts.
+- MFi controller support.
+- Save data access through the Files app.
+- Cross-platform multiplayer with PSP and PPSSPP — **in development**.
+- Browser-based patching with no file uploads.
 
+## Supported Devices
 
-The web UI patches the IPA **entirely in the browser**: the file never leaves
-the machine, nothing is uploaded, and no server CPU is used. A Python CLI is
-included for automation.
+| Device | Compatibility |
+|---|---|
+| iPhone 11–15 series and XR | Device-specific profiles available |
+| iPhone 16–17 series | Generic compatibility profile |
+| iPad Air 11-inch (M2) | Native support verified |
+| Other iPad models | Not yet verified |
 
-### Disclaimer
+Some iPhone profiles still require physical device testing.
 
-This repository contains extracted assets from the original game, published solely for **research and educational purposes**.
+## Getting Started
 
-All rights, titles, and interests in the original game and its assets belong to their respective copyright holders.
+1. Prepare an original decrypted MHFU 1.00.11 IPA.
+2. Open the MHnet Patcher.
+3. Select your device profile.
+4. Patch and download the IPA.
+5. Install the patched IPA using your preferred sideloading tool.
 
-**Full credit goes to Capcom and the original developers and creators.**
+A desktop Chromium-based browser is recommended.
 
-This project is unofficial and is not affiliated with, endorsed by, or sponsored by the original copyright holders.
+All browser patching is performed locally. Your IPA is never uploaded.
 
-The original FUPatch patcher was created by Fairuzzzzz. Subsequent contributions
-retain their attribution in the preserved public development history.
+## Multiplayer
 
-## What the patch changes
+MHnet multiplayer compatibility is currently under active development and is not yet publicly available.
 
-| feature                                  | example change |
-| ---------------------------------------- | -------------- |
-| UI scale & render constants              | 8 byte ranges  |
-| Safe area, right HUD, submit button      | 15 byte ranges |
-| Analog rect & radius                     | 4 byte ranges  |
-| Loading text/background & map            | 5 byte ranges  |
-| Coating frame aligned with the bar (A/B) | 4 byte ranges  |
+## Credits
 
+- **Capcom** — Original game and assets.
+- **Fairuzzzzz** — Original FUPatch project.
 
-**36 ranges / 1,008 bytes** in the base `arm64` patch, plus package changes.
+## Disclaimer
 
-- The iPhone 11 / XR profile adds three null-guard ranges (39 total).
-- Other iPhone profiles override the safe-area and UI-scale constants.
-- The iPad Air 11-inch profile adds ten ranges covering 896 bytes
-  (46 ranges / 1,904 bytes total). It also overrides one byte within
-  the common `safe-area.34` replacement for the loading text origin.
-- binary becomes **thin arm64** (8,593,744 B)
-- `Info.plist`: profile-specific `UIDeviceFamily` (`[1]` for iPhone profiles,
-  `[1, 2]` for the iPad profile), `UILaunchStoryboardName`,
-  2 Bluetooth permission keys (MFi controller), `UIFileSharingEnabled` and
-  `LSSupportsOpeningDocumentsInPlace` (save data visible in the Files app),
-  patch marker
-- 11 old members removed (`LaunchImage*`, `_CodeSignature/*`, `iTunesArtwork`,
-  `iTunesMetadata.plist`, `.ZipComment`)
-- 1 member added (`LaunchScreen.storyboard`)
-- the other 14,201 member payloads are copied as-is
+MHnet is an unofficial, independent project and is not affiliated with or endorsed by Capcom.
 
-The source version is kept; `--version` can override it for CLI builds.
-
-Normal patching preserves ZIP local extra fields. The optional
-`mhfu_patch.ziprewrite.rewrite(..., normalize_local_extras=True)` operation is
-for explicit archive maintenance only; it is not used by patching or native
-iPad conversion and is not required for the verified MHFU iPad baseline.
-ZIP64 archives are unsupported.
-
-## Requirements
-
-- A modern browser (desktop Chrome, Edge or Chromium recommended)
-- The source IPA must be decrypted (not a direct App Store download)
-- Node.js only if you want to rebuild the UI
-- Python 3.10+ with FastAPI + uvicorn only for the optional local server / CLI
-
-## Using the web UI
-
-The built UI lives in `mhfu_patch/web` and is a static site. Serve it with any
-static file server, for example:
-
-```bash
-python3 -m http.server 8765 --directory mhfu_patch/web
-```
-
-Or use the included launcher (it sets up the venv, serves the UI and opens the
-browser):
-
-```bash
-./run.sh
-```
-
-For UI development:
-
-```bash
-cd ui && npm run dev
-```
-
-Single-card UI (React + shadcn/ui, black & white, English copy):
-
-1. click **Choose IPA** and pick the original IPA in the file dialog
-2. choose the **device profile** that matches your iPhone or iPad
-3. click **Patch**
-4. when it finishes you get **Patch complete** and a **Download IPA** button
-
-There is no path input and no upload. The browser reads the file with the File
-API, applies the patch, and offers the result as `MHFU_patched.ipa`
-(812.9 MB).
-
-Patching uses `File.slice()` for every unchanged member, so the 813 MB archive
-is never loaded into memory as a single buffer; only the arm64 slice (~8.6 MB)
-and `Info.plist` are decompressed. Results are kept as a browser `Blob` until
-the tab is closed.
-
-Notes:
-
-- A desktop Chromium browser is the safest choice for an 813 MB `Blob`.
-  Safari and mobile browsers may hit memory limits.
-- Opening `index.html` directly from disk (`file://`) does not work; serve the
-  folder over HTTP.
-- The build uses relative asset paths, so it also runs under a subpath
-  (GitHub Pages, etc.).
-
-
-## Device profiles
-
-Both the Python and browser patching engines use one shared manifest.
-Device profiles can override base binary patches, add device-specific
-binary patches, and customize `Info.plist` settings.
-
-| profile id | models | safe area (px) | uiScale | status |
-| --- | --- | --- | --- | --- |
-| `iphone11-xr` | iPhone 11, XR | 88 / 88 / 0 / 42 | 1.0 | 2x; crash guard; needs device test |
-| `iphone11-pro` | iPhone 11 Pro / Pro Max | 132 / 132 / 0 / 63 | 1.6 | 3x, 44 pt; needs device test |
-| `iphone12-14` | iPhone 12 / 13 / 14, incl. mini, 14 Plus, 12/13 Pro Max | 141 / 141 / 0 / 63 | 1.6 | default; 3x, 47 pt |
-| `iphone14pro-15` | iPhone 14 Pro, 15 | 177 / 177 / 0 / 63 | 1.6 | 3x, 59 pt; needs device test |
-| `iphone14-15-promax` | iPhone 14 Pro Max, 15 Plus, 15 Pro Max | 177 / 177 / 0 / 63 | 1.764 | 3x, 59 pt; needs device test |
-| `iphone16-17` | iPhone 16 / 17 (generic) | 177 / 177 / 0 / 63 | 1.6 | fallback, not per-model |
-| `ipad-air-m2` | iPad Air 11-inch | inherited | inherited | Phase 15-A production IPA validated on iPad Air (M2) |
-
-The **iPhone 12 / 13 / 14** profile remains the default and is
-binary-identical to the original patch.
-
-Other iPhone profiles retain their previous compatibility status.
-The iPhone 16 / 17 profile is deliberately a generic fallback; the
-16 Pro / 17 Pro / 17 Air dimensions have not been measured.
-
-### Native iPad support
-
-The `ipad-air-m2` profile provides:
-
-- Native iPad rendering through `UIDeviceFamily = [1, 2]`.
-- Enlarged and repositioned hamburger button.
-- Taller shared buttons in the Items, Combine, and Guild Card menus.
-- System gesture deferral along the bottom and right edges.
-- Smaller loading glyphs and a corrected starting horizontal position.
-- All common binary and packaging patches.
-- Permanent binary modifications without runtime injection or LLDB.
-
-To use this profile, select **iPad Air 11-inch** in the web interface
-and patch the original decrypted IPA. No intermediate IPA or additional
-conversion tool is required.
-
-The Phase 14 production IPA was validated on iPad Air (M2). The Phase 15-A executable adds a single instruction change that skips a background-thread UIKit view attachment during Online Guild initialization. Phase 15-A production integration and hardware validation are complete on iPad Air (M2). The tester confirmed that entering Online Guild now opens the room selection screen without the original crash. This crash prevention workaround leaves online multiplayer connectivity unresolved. In experimental testing, selecting a room produced a communication error after several seconds. Diagnosing the GameKit matchmaking failure and investigating possible PPSSPP interoperability remain future research. Rebuild from the original IPA when updating from Phase 12.
-Compatibility with other iPad models and iPadOS versions is not
-yet established.
-
-The earlier experimental loading profiles have been retired.
-
-## Using the CLI
-
-```bash
-# inspect only
-python3 -m mhfu_patch inspect --ipa original.ipa
-
-# inspect with a device profile
-python3 -m mhfu_patch inspect --ipa original.ipa --profile iphone11-xr
-
-# patch (keeps the source app version)
-python3 -m mhfu_patch patch --ipa original.ipa --out MHFU_patched.ipa
-
-# patch for a specific device profile
-python3 -m mhfu_patch patch --ipa original.ipa --out MHFU_patched.ipa \
-    --profile iphone11-xr
-
-# optional: give a test build its own version
-python3 -m mhfu_patch patch --ipa original.ipa --out MHFU_patched.ipa \
-    --version 1.00.12
-
-# dry run, no file written
-python3 -m mhfu_patch patch --ipa original.ipa --out /tmp/x.ipa --dry-run
-
-# local server (serves the static UI + optional HTTP API)
-.venv/bin/python -m mhfu_patch serve --port 8765
-
-# patch for native iPad support
-python3 -m mhfu_patch patch --ipa original.ipa --out MHFU_iPad.ipa \
-    --profile ipad-air-m2
-```
-
-`patch` options: `--version` (override the app version; by default the source
-version is kept), `--keep-fat` (keep the FAT binary), `--force` (overwrite the
-output), `--patch-set ID`, `--profile ID` (defaults to `iphone12-14`).
-
-The suggested output name is `MHFU_patched.ipa`; if it already exists the CLI
-uses `MHFU_patched-2.ipa`, `MHFU_patched-3.ipa`, and so on.
-
-Exit codes: `0` success · `2` unsupported input · `3` binary bytes do not match
-· `4` not enough disk space.
-
-The bundled server still exposes the original upload/job API for tooling, but
-the web UI does not call it; patching happens in the browser.
-
-## Installing on device
-
-The output IPA is unsigned. Install it with **AltStore**, **Sideloadly**, or a
-similar tool — the installer re-signs it with your Apple ID. The app keeps its
-source version unless you pass `--version`; the version shown in Settings is
-whatever was written to `Info.plist`.
-
-The patch enables Documents file sharing, so on current iOS the app's data
-container appears in the Files app as **MH Unite**. The game keeps its original
-save path (`Documents/savedata` and `Documents/_savedata`); the patch does not
-move or rewrite save data.
-
-## Verification
-
-The patcher verifies itself before writing the output:
-
-1. the input arm64 slice sha256 must be a known source or intermediate binary
-2. every base and profile step must match its expected bytes (or already be applied)
-3. the patched slice sha256 **must** equal the selected profile's result sha;
-   the default `iphone12-14` result is
-   `25ff0f7ea91f58b2e1531080d9a9c55e9363f7a66031b1da89abf193826f92b4`
-   The production `ipad-air-m2` result is
-   `6d7bab9083ed757ea71b2c454a48e2f13476804b71c0f4dc964ff5a72d3d738c`.
-
-The CLI additionally re-reads the executable, version, and parsed Info.plist
-contents from the written IPA.
-The browser engine cannot re-read its own output stream, so it relies on the
-verified slice plus the parity suite below.
-
-Check a result yourself:
-
-```bash
-python3 -m mhfu_patch inspect --ipa result.ipa --json
-```
-
-## Browser engine
-
-The UI bundles the patch manifest at build time and applies the same steps in
-TypeScript:
-
-```
-ui/src/lib/macho.ts     Mach-O fat/thin, arm64 slice
-ui/src/lib/zip.ts       ZIP index, raw member copy, deterministic rewrite
-ui/src/lib/plist.ts     binary plist reader, XML writer
-ui/src/lib/engine.ts    patch pipeline + verification
-ui/src/lib/manifest.ts  bundled patch set + storyboard fixture
-```
-
-`Info.plist` is written as XML (iOS accepts both XML and binary plists). That
-member therefore has a different CRC/size from a CLI build; the parsed keys are
-identical, and every other member matches exactly. This is enforced by the
-parity check:
-
-```bash
-# build the Node harness
-ui/node_modules/.bin/esbuild tools/parity.ts --bundle --platform=node \
-  --format=esm --outfile=/tmp/parity.mjs --external:node:*
-
-# run both engines on the original IPA
-node /tmp/parity.mjs original.ipa /tmp/js.ipa
-python3 -m mhfu_patch patch --ipa original.ipa --out /tmp/py.ipa
-
-# member set, member CRC, executable sha256, Info.plist keys
-python3 tools/compare_ipa.py /tmp/py.ipa /tmp/js.ipa
-```
-
-Expected: identical member count (14,204), identical CRCs for every member
-except `Info.plist`, identical executable sha256, identical plist keys.
-
-
-To verify the production iPad profile, run both engines with the same
-profile:
-
-```bash
-node /tmp/parity.mjs original.ipa /tmp/js-ipad.ipa ipad-air-m2
-
-python3 -m mhfu_patch patch --ipa original.ipa --out /tmp/py-ipad.ipa \
-    --profile ipad-air-m2
-
-python3 tools/compare_ipa.py /tmp/py-ipad.ipa /tmp/js-ipad.ipa
-```
-
-The Python and browser engines have been verified to produce identical
-iPad executable bytes, equivalent parsed Info.plist contents, and
-identical archive member sets.
-
-The complete IPA archives may differ in size or SHA-256 because of
-ZIP compression and plist serialization differences.
-
-## Troubleshooting
-
-| message                            | meaning                                                           |
-| ---------------------------------- | ----------------------------------------------------------------- |
-| `IPA is still encrypted`           | App Store IPA; a decrypted copy is required                       |
-| `unknown binary`                   | not a supported MHFU 1.00.11 IPA (or already modified elsewhere)  |
-| `step … does not match`            | binary bytes differ from the expected ones; send the full message |
-| `ZIP64 archives are not supported` | the IPA was packed as ZIP64; extract and re-zip without ZIP64     |
-| `not enough disk space`            | free about 1.7 GB in the target folder (CLI)                      |
-| `XML Info.plist is not supported`  | the browser engine expects the original binary Info.plist         |
-
-## Limitations
-
-- Only works for IPAs whose decrypted arm64 binary sha matches the manifest.
-- The patch is all-or-nothing (base steps plus the selected profile); per-feature
-  toggles are not available because several code caves are shared between
-  features.
-- Native iPad support has been verified on iPad Air (M2).
-  Other iPad models are not yet validated.
-- Non-default iPhone profiles retain their existing experimental or
-  fallback compatibility status.
-- Previously generated IPAs using retired experimental loading profiles
-  are no longer recognized as supported profile results.
-- The output binary is thin arm64 by default; `--keep-fat` keeps the original
-  armv7 slice (unpatched).
-- The browser engine requires a binary `Info.plist` and does not support ZIP64
-  input.
-
-
-## Production patch maintenance
-
-The shared production manifest includes the permanent layout, gesture, and loading text corrections for iPad.
-
-## Additional iPad UI corrections
-
-- The chat button has corrected layout and touch dimensions, preserving menu and hamburger behavior.
-- Shell and bottle buttons have corrected geometry for the nine supported records, preserving unrelated controls and the chat correction.
-- Both target-cursor components are corrected: the white cursor over target icons and the four animated red quarters over monsters. Selection and touch rectangles, interpolation and renderer behavior remain unchanged.
-
-All seven ordinary device profiles remain supported.
+All rights to the original game and its assets belong to their respective copyright holders.
