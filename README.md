@@ -91,7 +91,7 @@ There is currently no announced multiplayer release date.
 ## Getting Started
 
 1. Prepare an original, decrypted **MHFU 1.00.11 IPA**.
-2. Open the MHnet Patcher.
+2. Go to https://kolyn090.github.io/MHnet/.
 3. Select your device profile.
 4. Patch and download the IPA.
 5. Install the patched IPA using your preferred sideloading tool.
@@ -114,3 +114,41 @@ MHnet is an unofficial, independent project and is not affiliated with, sponsore
 MHnet does not distribute the original game or its assets. Users must provide their own copy of the game.
 
 All rights to the original game and its assets belong to their respective copyright holders.
+
+## Common Questions
+
+### 1. Can I load my existing iOS/PPSSPP save into the patched game?
+
+Unfortunately, existing save migration is not currently supported. You will have to start fresh for now.
+
+I have not yet implemented save porting support because the project is still in its experimental phase. I would rather prioritize the safety of your existing save files than introduce an unreliable save conversion solution.
+
+### 2. Will the JP version of the game be supported by MHnet?
+
+Potentially, although it is not currently a priority.
+
+Based on my understanding of the packets exchanged between the iOS and PSP versions, they share many similarities. Therefore, packet compatibility may not be the main obstacle to supporting the JP version.
+
+The bigger challenges will likely involve character name encoding and display, as well as cross-region gameplay compatibility (collaborations). Further investigation would be needed.
+
+### 3. Will online training be supported?
+
+Possibly! I think online training is worth looking into once multiplayer in regular online gathering hall quests has been stabilized.
+
+### 4. Where can I find the source code?
+
+You currently can't, unless you cloned my old repository before it was made private.
+
+I have intentionally kept the implementation private as a precaution against people modifying and using MHnet in unintended or potentially harmful ways.
+
+However, if you are interested in collaborating on the project, feel free to reach out.
+
+### 5. Can I trust you?
+
+Whether or not you trust me or this project is entirely up to you.
+
+Since MHnet is a closed-source and heavily AI-assisted project, I completely understand any concerns you may have. I do not expect anyone to blindly trust the project simply because I say I am taking safety seriously.
+
+My personal advice is simple: if you find something suspicious or are uncomfortable with the risks, don't download or use it. (Common sense, surprise!)
+
+You are always welcome to follow the project's development without actually using the patch.
