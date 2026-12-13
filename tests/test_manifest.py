@@ -81,17 +81,17 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(expected[0x174:0x178].hex(), '7302090b')
         expected[0x177] = 0x4b
         self.assertEqual(ipad['overrides'], [{'id': common['id'], 'replace': expected.hex()}])
-        self.assertEqual(sum(len(bytes.fromhex(s['replace'])) for s in ipad['steps']), 896)
-        self.assertEqual(len(ipad['steps']), 10)
+        self.assertEqual(sum(len(bytes.fromhex(s['replace'])) for s in ipad['steps']), 1012)
+        self.assertEqual(len(ipad['steps']), 12)
 
         self.assertEqual(
             ipad['result_sha256'],
-            'f4c5b289602fd96f73ea5b9faa52742b54c94e0cb7a3b5718582ee14070e066b'
+            'dc1a4f53b760691c6b6a083c1b63350afbe2d54144bea10d26d543e9611c71fe'
         )
 
         self.assertEqual(
             len(manifest.profile_steps(self.m, 'ipad-air-m2')),
-            46
+            48
         )
 
         self.assertEqual(

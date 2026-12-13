@@ -9,6 +9,7 @@ export interface PatchStep {
   feature: string
   vaddr: string
   expect: string
+  expect_alternatives?: string[]
   replace: string
   note?: string
 }
@@ -386,7 +387,7 @@ export async function patchIpa(
     const current = patched.subarray(offset, offset + expect.length)
     if (bytesEqual(current, replace)) {
       skipped.push(step.id)
-    } else if (bytesEqual(current, expect)) {
+    } else if (bytesEqual(current, expect) || (step.expect_alternatives ?? []).some(v => v.length === step.expect.length && bytesEqual(current, hexToBytes(v)))) {
       patched.set(replace, offset)
       applied.push(step.id)
     } else {

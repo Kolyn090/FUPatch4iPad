@@ -171,7 +171,7 @@ def look(ipa_path, patch_set=None, directory=None, profile_id=None, _manifest=No
         cur = bytes(sl[off:off + len(exp)])
         if cur == rep:
             report['steps_applied'] += 1
-        elif cur == exp:
+        elif cur == exp or cur in [bytes.fromhex(v) for v in step.get('expect_alternatives', [])]:
             report['steps_pending'] += 1
             sl[off:off + len(rep)] = rep
         else:
@@ -223,7 +223,7 @@ def apply_steps(slice_bytes, m, on_step=None, profile=None):
         cur = bytes(buf[off:off + len(exp)])
         if cur == rep:
             skipped.append(step['id'])
-        elif cur == exp:
+        elif cur == exp or cur in [bytes.fromhex(v) for v in step.get('expect_alternatives', [])]:
             buf[off:off + len(rep)] = rep
             applied.append(step['id'])
         else:

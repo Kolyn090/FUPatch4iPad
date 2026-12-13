@@ -216,6 +216,8 @@ def validate(m):
             raise ManifestError('step %s: unknown feature %r'
                                 % (step['id'], step.get('feature')))
         exp = bytes.fromhex(step['expect'])
+        if any(len(bytes.fromhex(v)) != len(exp) for v in step.get('expect_alternatives', [])):
+            raise ManifestError('alternative guard length mismatch')
         rep = bytes.fromhex(step['replace'])
         if len(exp) != len(rep):
             raise ManifestError('step %s: expect/replace length mismatch' % step['id'])
@@ -299,6 +301,8 @@ def validate(m):
                 raise ManifestError('step %s: unknown feature %r'
                                     % (step['id'], step.get('feature')))
             exp = bytes.fromhex(step['expect'])
+            if any(len(bytes.fromhex(v)) != len(exp) for v in step.get('expect_alternatives', [])):
+                raise ManifestError('alternative guard length mismatch')
             rep = bytes.fromhex(step['replace'])
             if len(exp) != len(rep):
                 raise ManifestError('step %s: expect/replace length mismatch'
