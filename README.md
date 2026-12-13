@@ -24,6 +24,9 @@ All rights, titles, and interests in the original game and its assets belong to 
 
 This project is unofficial and is not affiliated with, endorsed by, or sponsored by the original copyright holders.
 
+The original FUPatch patcher was created by Fairuzzzzz. Subsequent contributions
+retain their attribution in the preserved public development history.
+
 ## What the patch changes
 
 | feature                                  | example change |

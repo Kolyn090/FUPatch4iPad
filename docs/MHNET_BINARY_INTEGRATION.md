@@ -58,6 +58,11 @@ The browser distribution is rebuilt with Vite's `emptyOutDir`, so old generated
 assets do not accumulate. The source archive and generated binary ZIP are ignored
 by Git. The local generated browser JS/index also change and must be reviewed as
 part of any later publication decision. Do not publish this local candidate.
+The Pages workflow is manual-only. It runs `python3 tools/check_public_distribution.py`
+before and after building, rejecting a nonempty package index, runtime archives,
+unexpected generated files and unresolved assets. Local package imports do not
+authorize publication; changing this source-only boundary requires separate approval.
+
 A fresh checkout with an empty index/no installed archive builds and patches
 ordinary inputs without any private repository or binary package access.
 
