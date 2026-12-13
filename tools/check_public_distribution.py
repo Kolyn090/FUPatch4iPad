@@ -1,27 +1,58 @@
 #!/usr/bin/env python3
-"""Verify the owner-approved, prebuilt Phase 19 Pages distribution."""
-import hashlib
+"""Reject runtime packages and incomplete assets in the source-only Pages build."""
+import argparse
+import json
 from pathlib import Path
 import re
+from urllib.parse import urlsplit
 
-EXPECTED = {'index.html': '4cf39a0f762f57581c5de3967efc6d23cedd6392f49c849ca1d42015db759d29', 'assets/index-IodoHtA3.js': 'eed966b7db36c6bf5a572034daa8c9559a5711a52df66a94fa127d72f053adfa', 'assets/index-veyJ59Jg.css': '2564c516bf3a69383219f337a93cacdd162eeab6387aa5fede4b3107d32970bb', 'assets/libmhnet_native-Cy9EWgE8.dylib': '2932e9eed64970be6a43d4c2bac355cee4b86361826ef4c2b864b86265a59037', 'assets/mhnet-official-servers-BRo3bc3v.json': '7c12f2ec3c4451693d385453f531fa9986e8689067c81a5530ba08a4c1e81512'}
+EMPTY_INDEX = {'schema': 1, 'package_sha256': None, 'profiles': [], 'version': None}
 
-def verify():
-    web = Path(__file__).resolve().parents[1] / 'mhfu_patch/web'
-    paths = list(web.rglob('*'))
-    if any(p.is_symlink() for p in paths):
-        raise ValueError('symlinks are not permitted in the distribution')
-    actual = {p.relative_to(web).as_posix() for p in paths if p.is_file()}
-    if actual != set(EXPECTED):
-        raise ValueError('unexpected/missing distribution files: ' + repr(actual ^ set(EXPECTED)))
-    for name, digest in EXPECTED.items():
-        if hashlib.sha256((web / name).read_bytes()).hexdigest() != digest:
-            raise ValueError('asset hash mismatch: ' + name)
+
+def verify(root):
+    root = Path(root).resolve()
+    index = json.loads((root / 'patches/mhnet-package-index.json').read_text())
+    if index != EMPTY_INDEX or type(index.get('schema')) is not int:
+        raise ValueError('publication requires an empty MHNet package index')
+    package_dir = root / 'patches/mhnet-package'
+    if package_dir.is_symlink() or (package_dir.exists() and any(package_dir.rglob('*'))):
+        raise ValueError('runtime package directory must be absent or empty')
+    web = root / 'mhfu_patch/web'
+    paths = [path for path in web.rglob('*') if path.is_file() or path.is_symlink()]
+    for path in paths:
+        relative = path.relative_to(web).as_posix()
+        if path.is_symlink() or not (relative == 'index.html' or
+                re.fullmatch(r'assets/index-[A-Za-z0-9_-]+\.(?:js|css)', relative)):
+            raise ValueError('unapproved generated distribution path: ' + relative)
+        text = path.read_text()
+        if re.search(r'package-[A-Za-z0-9_-]+\.zip', text):
+            raise ValueError('generated asset references a runtime package')
     html = (web / 'index.html').read_text()
-    refs = re.findall(r'(?:src|href)=["\']([^"\']+)["\']', html)
-    if set(refs) != {'./assets/index-IodoHtA3.js', './assets/index-veyJ59Jg.css'}:
-        raise ValueError('unexpected HTML asset references')
-    print('PASS: five approved Phase 19 files; exact asset hashes and HTML references')
+    references = re.findall(r'(?:src|href)=["\']([^"\']+)["\']', html)
+    if not references:
+        raise ValueError('distribution contains no asset references')
+    targets = set()
+    for reference in references:
+        parsed = urlsplit(reference)
+        target = (web / parsed.path).resolve()
+        if parsed.scheme or parsed.netloc or parsed.query or parsed.fragment or \
+                not target.is_relative_to(web.resolve()) or not target.is_file():
+            raise ValueError('unresolved or external distribution asset: ' + reference)
+        targets.add(target)
+    if targets != {path.resolve() for path in paths if path != web / 'index.html'}:
+        raise ValueError('unreferenced or missing generated assets')
+    return {'package_index': 'empty', 'runtime_files': 0, 'resolved_assets': len(targets)}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--root', type=Path, default=Path(__file__).resolve().parents[1])
+    args = parser.parse_args()
+    try:
+        print(json.dumps(verify(args.root), sort_keys=True))
+    except (OSError, ValueError) as exc:
+        parser.exit(1, str(exc) + '\n')
+
 
 if __name__ == '__main__':
-    verify()
+    main()

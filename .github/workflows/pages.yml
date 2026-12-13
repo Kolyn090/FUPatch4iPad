@@ -1,4 +1,4 @@
-# Approved Phase 19 prebuilt distribution; publication remains manual.
+# Source-only publication is manual. Runtime distribution requires separate approval.
 name: Deploy UI
 
 on:
@@ -19,7 +19,22 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Verify accepted prebuilt Phase 19 distribution
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+
+      - name: Reject runtime packages and incomplete source-only assets
+        run: python3 tools/check_public_distribution.py
+
+      - name: Build UI
+        working-directory: ui
+        run: |
+          npm ci
+          npm run build
+
+      - name: Verify generated source-only distribution
         run: python3 tools/check_public_distribution.py
 
       - uses: actions/configure-pages@v6
