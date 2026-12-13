@@ -22,12 +22,15 @@ const PHASES: Record<string, string> = {
 
 const mb = (n: number) => `${(n / 1e6).toFixed(1)} MB`;
 
+import { MHNET_PROFILES, prepareMhnet } from "@/lib/mhnet";
+
 const PROFILES = MANIFEST.profiles ?? [];
 const DEFAULT_PROFILE =
   PROFILES.find((profile) => profile.default) ?? PROFILES[0];
 
 function App() {
   const [file, setFile] = useState<File | null>(null);
+  const [enableMhnet, setEnableMhnet] = useState(false);
   const [profileId, setProfileId] = useState(DEFAULT_PROFILE?.id ?? "");
   const [outProfile, setOutProfile] = useState("");
   const [phase, setPhase] = useState<Phase>("idle");
@@ -78,15 +81,18 @@ function App() {
         slice: (offset, length) => file.slice(offset, offset + length),
       };
       const parts: BlobPart[] = [];
+      const integration = enableMhnet ? await prepareMhnet(profileId) : null;
+      const manifest = integration?.manifest ?? MANIFEST;
+      const additions = integration?.additions ?? ADDITIONS;
       const result = await patchIpa(
         source,
         (part) => {
           parts.push(part as BlobPart);
         },
-        MANIFEST,
+        manifest,
         {
           profile: profileId || undefined,
-          additions: ADDITIONS,
+          additions,
           onEvent: (event) => {
             setPct(event.pct);
             const label = PHASES[event.phase] ?? event.phase;
@@ -108,7 +114,7 @@ function App() {
       setError(e instanceof Error ? e.message : String(e));
       setPhase("error");
     }
-  }, [file, phase, clearUrl, profileId]);
+  }, [file, phase, clearUrl, profileId, enableMhnet]);
 
   const busy = phase === "patching";
 
@@ -226,6 +232,7 @@ function App() {
                           className="h-auto min-h-10 flex-col items-start justify-center gap-0 whitespace-normal px-2.5 py-1.5 text-left"
                           onClick={() => {
                             setProfileId(profile.id);
+                            if (!MHNET_PROFILES.includes(profile.id)) setEnableMhnet(false);
                             setError("");
                           }}
                         >
@@ -239,6 +246,10 @@ function App() {
                 </div>
               )}
 
+              {MHNET_PROFILES.includes(profileId) && <label className="flex gap-2 text-sm mt-3">
+                <input type="checkbox" checked={enableMhnet} disabled={busy} onChange={e => setEnableMhnet(e.target.checked)} />
+                Enable MHNet (local binary package)
+              </label>}
               <Button
                 data-testid="patch-button"
                 className="mt-2.5 h-10 w-full"

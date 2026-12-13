@@ -54,7 +54,7 @@ def _info_member(names):
     return None
 
 
-def look(ipa_path, patch_set=None, directory=None, profile_id=None):
+def look(ipa_path, patch_set=None, directory=None, profile_id=None, _manifest=None):
     """Inspect an IPA without modifying anything."""
     ipa_path = os.path.abspath(ipa_path)
     if not os.path.isfile(ipa_path):
@@ -82,7 +82,10 @@ def look(ipa_path, patch_set=None, directory=None, profile_id=None):
                          % ', '.join(s['arch'] for s in ma['slices']))
 
     m, kind = (None, None)
-    if patch_set:
+    if _manifest is not None:
+        m = _manifest
+        kind = mf.classify(m, arm['sha256'])
+    elif patch_set:
         m = mf.load_set(patch_set, directory)
         kind = mf.classify(m, arm['sha256'])
     else:
@@ -232,7 +235,7 @@ def apply_steps(slice_bytes, m, on_step=None, profile=None):
 
 def patch(ipa_path, out_path, version=None, keep_fat=False, dry_run=False,
           on_event=None, is_cancelled=None, directory=None, patch_set=None,
-          force=False, profile=None):
+          force=False, profile=None, mhnet=False):
     """Patch the IPA and write the result. Returns a report."""
     started = time.monotonic()
     ipa_path = os.path.abspath(ipa_path)
@@ -245,12 +248,25 @@ def patch(ipa_path, out_path, version=None, keep_fat=False, dry_run=False,
     if not os.path.isdir(out_dir):
         raise PatchError('output folder does not exist: %s' % out_dir)
 
+    binary_package = None
+    integrated = None
+    if mhnet:
+        from pathlib import Path
+        from . import mhnet_package as bp
+        try:
+            root = Path(directory).resolve().parent if directory else Path(__file__).resolve().parent.parent
+            binary_package = bp.installed(root)
+            ordinary = mf.load_set(patch_set, directory)
+            profile = profile or mf.default_profile(ordinary)['id']
+            integrated = bp.compose(binary_package, ordinary, profile)
+        except (ValueError, OSError) as exc:
+            raise PatchError('MHNet package: ' + str(exc)) from exc
     _emit(on_event, 'inspect', 1, 'reading IPA')
     info = look(ipa_path, patch_set=patch_set, directory=directory,
-                profile_id=profile)
+                profile_id=profile, _manifest=integrated)
     if not info['supported']:
         raise PatchError(info['reason'] or 'unsupported IPA')
-    m = mf.load_set(info['patch_set'], directory)
+    m = integrated if integrated is not None else mf.load_set(info['patch_set'], directory)
     selected = mf.select_profile(m, profile) if profile else mf.select_profile(
         m, info.get('profile'))
 
@@ -287,7 +303,7 @@ def patch(ipa_path, out_path, version=None, keep_fat=False, dry_run=False,
         and not info['add_pending']
         and plist_matches
     )
-    if already and ver == info['info_version'] and not dry_run:
+    if already and ver == info['info_version'] and not dry_run and not binary_package:
         raise PatchError('this IPA is already patched')
 
     _emit(on_event, 'read', 5, info['exe_member'])
@@ -328,6 +344,17 @@ def patch(ipa_path, out_path, version=None, keep_fat=False, dry_run=False,
         m.get('members_add'), present,
         os.path.dirname(os.path.dirname(os.path.abspath(mf.__file__))))
 
+    runtime_replacements = {}
+    if binary_package:
+        from .mhnet_package import ASSETS
+        for source, target in ASSETS.items():
+            name = info['app_dir'] + '/' + target
+            contents = binary_package['payload'][source]
+            if name in present:
+                runtime_replacements[name.encode()] = contents
+            else:
+                additions.append((name, contents))
+
     report = {
         'ipa': ipa_path,
         'out': out_path,
@@ -359,6 +386,7 @@ def patch(ipa_path, out_path, version=None, keep_fat=False, dry_run=False,
         info['exe_member'].encode(): new_exe,
         info['info_member'].encode(): new_plist,
     }
+    replacements.update(runtime_replacements)
     removals_b = {name.encode() for name in removals}
     tmp = out_path + '.part'
 
@@ -383,6 +411,11 @@ def patch(ipa_path, out_path, version=None, keep_fat=False, dry_run=False,
         back_plist = plistlib.loads(ziprewrite.read_member(tmp, info['info_member']))
         if back_plist != plistlib.loads(new_plist):
             raise PatchError('output Info.plist mismatch')
+        if binary_package:
+            from .mhnet_package import ASSETS
+            for source, target in ASSETS.items():
+                if ziprewrite.read_member(tmp, info['app_dir'] + '/' + target) != binary_package['payload'][source]:
+                    raise PatchError('runtime asset verification failed: ' + target)
         os.replace(tmp, out_path)
     except BaseException:
         if os.path.exists(tmp):

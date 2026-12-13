@@ -83,7 +83,7 @@ def cmd_patch(args):
                               keep_fat=args.keep_fat, dry_run=args.dry_run,
                               on_event=on_event, directory=args.patches,
                               patch_set=args.patch_set, force=args.force,
-                              profile=args.profile)
+                              profile=args.profile, mhnet=args.mhnet)
     except engine.StepMismatch as exc:
         print('\nFAILED: %s' % exc, file=sys.stderr)
         return 3
@@ -161,6 +161,7 @@ def build_parser():
     p.add_argument('--dry-run', action='store_true')
     p.add_argument('--force', action='store_true', help='overwrite the output file')
     p.add_argument('--patch-set')
+    p.add_argument('--mhnet', action='store_true', help='opt in to the locally imported MHNet binary package')
     p.add_argument('--profile', help='device profile id (inspect --json lists them)')
     p.set_defaults(func=cmd_patch)
 

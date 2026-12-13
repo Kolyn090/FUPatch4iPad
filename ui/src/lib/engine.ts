@@ -44,7 +44,7 @@ export interface PatchManifest {
   binary_steps: PatchStep[]
   profiles?: PatchProfile[]
   members_remove: { exact?: string[]; globs?: string[] }
-  members_add: { name: string; source?: string; data?: string }[]
+  members_add: { name: string; source?: string; data?: string; replace_existing?: boolean }[]
   info_changes: InfoChanges
   version: { marker_key?: string }
 }
@@ -165,7 +165,7 @@ function resolveAdditions(
   const out: Addition[] = []
   for (const item of spec ?? []) {
     if (!item.name) throw new PatchError('members_add entry has no name')
-    if (present.has(item.name)) continue
+    if (present.has(item.name) && !item.replace_existing) continue
     let data = item.source ? provided[item.source] : undefined
     if (!data && item.data) data = new TextEncoder().encode(item.data)
     if (!data) {
@@ -429,11 +429,14 @@ export async function patchIpa(
 
   const present = new Set(names)
   const removals = resolveRemovals(manifest.members_remove, names)
-  const additions = resolveAdditions(
+  const resolvedAdditions = resolveAdditions(
     manifest.members_add,
     present,
     options.additions ?? {},
   )
+
+  const additions = resolvedAdditions.filter(item => !present.has(item.name))
+  const updates = resolvedAdditions.filter(item => present.has(item.name))
 
   const changes = profileInfoChanges(manifest, profile)
 
@@ -451,6 +454,7 @@ export async function patchIpa(
     !applied.length &&
     !removals.size &&
     !additions.length &&
+    !updates.length &&
     plistMatches
   ) {
     throw new PatchError('this IPA is already patched')
@@ -462,6 +466,8 @@ export async function patchIpa(
     [infoEntry.nameStr, newPlist],
     [exeName, newExe],
   ])
+
+  for (const item of updates) replacements.set(item.name, item.data)
 
   emit('write', 25, 'starting')
   let lastPct = -1

@@ -193,10 +193,90 @@ export function serializePlist(value: unknown): Uint8Array {
   return new TextEncoder().encode(text)
 }
 
+/** Read the XML form emitted by this patcher, without a DOM or external entities. */
+export function parseXmlPlist(bytes: Uint8Array): unknown {
+  if (bytes.length > 4 * 1024 * 1024) throw new PlistError('XML plist too large')
+  let text = new TextDecoder('utf-8', { fatal: true }).decode(bytes).trim()
+  text = text.replace(/^<\?xml[^?]*\?>\s*/, '')
+  text = text.replace(/^<!DOCTYPE plist PUBLIC "-\/\/Apple\/\/DTD PLIST 1.0\/\/EN"\s+"http:\/\/www.apple.com\/DTDs\/PropertyList-1.0.dtd">\s*/, '')
+  if (!text.startsWith('<plist version="1.0">') || !text.endsWith('</plist>')) throw new PlistError('invalid XML plist wrapper')
+  text = text.slice(21, -8)
+  let at = 0, objects = 0
+  const skip = () => { while (/\s/.test(text[at] ?? '') && at < text.length) at++ }
+  const take = (token: string) => {
+    skip()
+    if (!text.startsWith(token, at)) throw new PlistError('invalid XML plist syntax')
+    at += token.length
+  }
+  const unescape = (value: string) => {
+    if (value.includes('<') || /&(?!amp;|lt;|gt;|quot;|apos;|#\d+;|#x[0-9a-fA-F]+;)/.test(value)) throw new PlistError('invalid XML text/entity')
+    return value.replace(/&(amp|lt|gt|quot|apos|#\d+|#x[0-9a-fA-F]+);/g, (_, entity: string) => {
+      const named: Record<string,string> = {amp:'&',lt:'<',gt:'>',quot:'"',apos:"'"}
+      if (named[entity]) return named[entity]
+      const n = entity.startsWith('#x') ? parseInt(entity.slice(2),16) : Number(entity.slice(1))
+      if (n <= 0 || n > 0x10ffff || (n >= 0xd800 && n <= 0xdfff)) throw new PlistError('invalid character entity')
+      return String.fromCodePoint(n)
+    })
+  }
+  const value = (depth: number): unknown => {
+    if (depth > 64 || ++objects > 100000) throw new PlistError('XML plist nesting/object limit')
+    skip()
+    const token = /^<(dict|array|string|key|integer|real|date|data|true|false)(\/?)>/.exec(text.slice(at))
+    if (!token) throw new PlistError('unsupported XML plist element')
+    const tag = token[1], empty = token[2] === '/'
+    at += token[0].length
+    if (tag === 'true' || tag === 'false') {
+      if (!empty) take('</' + tag + '>')
+      return tag === 'true'
+    }
+    if (tag === 'dict' || tag === 'array') {
+      const entries: unknown[] = [], record: Record<string,unknown> = Object.create(null)
+      if (empty) return tag === 'dict' ? record : entries
+      while (true) {
+        skip()
+        if (text.startsWith('</' + tag + '>', at)) break
+        if (tag === 'array') entries.push(value(depth+1))
+        else {
+          if (!text.startsWith('<key>',at) && !text.startsWith('<key/>',at)) throw new PlistError('XML dictionary key required')
+          const key = value(depth+1) as string
+          if (Object.hasOwn(record,key)) throw new PlistError('duplicate XML dictionary key')
+          record[key] = value(depth+1)
+        }
+      }
+      take('</' + tag + '>')
+      return tag === 'dict' ? record : entries
+    }
+    let raw = ''
+    if (!empty) {
+      const end = text.indexOf('</' + tag + '>', at)
+      if (end < 0) throw new PlistError('unterminated XML plist element')
+      raw = text.slice(at,end); at = end + tag.length + 3
+    }
+    if (tag === 'key' || tag === 'string') return unescape(raw)
+    if (tag === 'integer' || tag === 'real') {
+      if (!(tag === 'integer' ? /^[+-]?\d+$/ : /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/).test(raw.trim())) throw new PlistError('invalid XML number')
+      const n = Number(raw)
+      if (!Number.isFinite(n)) throw new PlistError('nonfinite XML number')
+      return n
+    }
+    if (tag === 'date') {
+      const date = new Date(raw)
+      if (!Number.isFinite(date.getTime())) throw new PlistError('invalid XML date')
+      return date
+    }
+    const b64 = raw.replace(/\s/g,'')
+    if (!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(b64)) throw new PlistError('invalid XML data')
+    return Uint8Array.from(atob(b64), c => c.charCodeAt(0))
+  }
+  const result = value(0); skip()
+  if (at !== text.length) throw new PlistError('trailing XML content')
+  return result
+}
+
 export function parsePlist(bytes: Uint8Array): unknown {
   if (startsWith(bytes, 'bplist00')) return parseBinaryPlist(bytes)
   if (startsWith(bytes, '<?xml') || startsWith(bytes, '<plist')) {
-    throw new PlistError('XML Info.plist is not supported (binary plist expected)')
+    return parseXmlPlist(bytes)
   }
   throw new PlistError('unknown Info.plist format')
 }

@@ -28,22 +28,24 @@ export async function loadDistribution(root, temporaryDirectory) {
   }
   const patch = find('CFBundleExecutable is missing from Info.plist')
   const sha = find('crypto.subtle.digest')
+  const consume = find('archive integrity mismatch')
   const calls = nodes.filter(n => n.type === 'CallExpression' && n.callee.type === 'Identifier' && n.callee.name === patch.id.name)
   assert.equal(calls.length, 1)
-  const manifest = calls[0].arguments[2]
-  assert.equal(manifest.type, 'Identifier')
-  const options = calls[0].arguments[3]
-  assert.equal(options.type, 'ObjectExpression')
-  const additions = options.properties.filter(p => p.key?.name === 'additions' || p.key?.value === 'additions')
-  assert.equal(additions.length, 1)
-  assert.equal(additions[0].value.type, 'Identifier')
+  const variables = nodes.filter(n => n.type === 'VariableDeclarator' && n.init?.type === 'ObjectExpression')
+  const hasKey = (node, key) => node.init.properties.some(p => p.key?.name === key || p.key?.value === key)
+  const manifests = variables.filter(n => hasKey(n, 'binary_steps') && hasKey(n, 'profiles'))
+  const assetMaps = variables.filter(n => hasKey(n, 'assets/LaunchScreen.storyboard'))
+  assert.equal(manifests.length, 1)
+  assert.equal(assetMaps.length, 1)
+  const manifest = manifests[0].id
+  const additions = assetMaps[0].id
   const bootstrap = ast.body.filter(n => n.type === 'ExpressionStatement' &&
     ((code.slice(n.start, n.end).includes('modulepreload') && code.slice(n.start, n.end).includes('MutationObserver')) ||
       code.slice(n.start, n.end).includes('.createRoot(document.getElementById("root"))')))
   assert.equal(bootstrap.length, 2)
   let executable = code
   for (const n of bootstrap.sort((a,b) => b.start-a.start)) executable = executable.slice(0,n.start)+executable.slice(n.end)
-  executable += `\nexport { ${patch.id.name} as patchIpa, ${sha.id.name} as sha256Hex, ${manifest.name} as MANIFEST, ${additions[0].value.name} as ADDITIONS };\n`
+  executable += `\nexport { ${patch.id.name} as patchIpa, ${sha.id.name} as sha256Hex, ${manifest.name} as MANIFEST, ${additions.name} as ADDITIONS, ${consume.id.name} as consumeMhnet };\n`
   const module = join(temporaryDirectory, 'ordinary-shipped-engine.mjs')
   await writeFile(module, executable)
   return { browser: await import(pathToFileURL(module).href), restore: () => {} }

@@ -12,3 +12,7 @@ ui/tsconfig.tsbuildinfo
 .venv/
 
 *.bat
+# Local binary integration requires separate distribution approval.
+/patches/mhnet-package/
+
+/mhfu_patch/web/assets/package-*.zip
