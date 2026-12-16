@@ -44,37 +44,78 @@ There are still several important compatibility and security tests to complete b
 
 Protecting the save files, game stability, and gameplay experience of both iOS and PPSSPP players is my highest priority.
 
-### Development Progress
+### Screenshots
+
+![](./assets/online-1.PNG)
+
+![](./assets/online-2.PNG)
+
+![](./assets/online-3.PNG)
+
+![](./assets/online-4.png)
+
+![](./assets/online-5.png)
+
+![](./assets/online-6.png)
+
+### 🛠️ Development Progress
 
 | Feature | Status |
 |---|---|
-| PRO Ad Hoc server connectivity | Initial testing successful |
-| Cross-platform gathering hall entry | Tested successfully |
-| Hunter discovery and visibility | Tested successfully |
-| Gathering hall synchronization | Tested successfully |
-| Gathering hall notifications | Tested successfully |
-| Quest advertisement and discovery | Tested successfully |
-| Quest details synchronization | Tested successfully |
-| Cross-platform quest acceptance | Tested successfully |
-| Hunter quest-state synchronization | Tested successfully |
-| In-quest multiplayer synchronization | Initial testing successful |
-| Cross-platform quest completion | Tested successfully |
-| Item exchange | Tested successfully |
-| Guild Card exchange | Tested successfully |
-| Felyne exchange | Tested successfully |
-| Supply box synchronization | Tested successfully |
-| Ballista ownership synchronization | Tested successfully |
-| Treasure hunt flag synchronization | Pending |
-| Original-game packet capture | Under active development |
-| Cross-platform packet translation fidelity | Under active verification |
-| PSP save data integrity | Initial verification successful |
-| iOS save data integrity | Pending verification |
-| Internet multiplayer compatibility | Pending broader testing |
-| Public multiplayer release | Pending |
+| PRO Ad Hoc server connectivity | ✅ Tested successfully |
+| Public relay server connectivity | ✅ Tested successfully |
+| Cross-platform gathering hall entry | ✅ Tested successfully |
+| Hunter discovery and visibility | ✅ Tested successfully |
+| Gathering hall synchronization | ✅ Tested successfully |
+| Gathering hall notifications | ✅ Tested successfully |
+| Quest advertisement and discovery | ✅ Tested successfully |
+| Quest details synchronization | ✅ Tested successfully |
+| Cross-platform quest acceptance | ✅ Tested successfully |
+| Hunter quest-state synchronization | ✅ Tested successfully |
+| In-quest multiplayer synchronization | ✅ Tested successfully |
+| iOS-hosted quests | ✅ Tested successfully |
+| PPSSPP-hosted quests | ✅ Tested successfully |
+| Cross-platform quest completion | ✅ Tested successfully |
+| Quest failure and abandonment | ✅ Tested successfully |
+| Item exchange | ✅ Tested successfully in both directions |
+| Guild Card exchange | ✅ Tested successfully in both directions |
+| Automatic Guild Card updates | ✅ Tested successfully |
+| Friendship and Unity progression | ✅ Verified successfully |
+| Felyne exchange | 🟡 PSP-to-iOS verified; reverse direction pending |
+| Supply box synchronization | ✅ Tested successfully |
+| Ballista ownership synchronization | ✅ Tested successfully |
+| Treasure hunt flag synchronization | ⏳ Pending |
+| Online training | ⏳ Pending investigation |
+| Three-player multiplayer | ✅ Tested successfully |
+| Four-player multiplayer | ✅ Tested successfully |
+| Native iOS-to-iOS multiplayer | 🟡 Functional; connection stability under further investigation |
+| Mixed iOS and PPSSPP multiplayer | ✅ Tested successfully |
+| Multiplayer disconnection and recovery | 🟡 Partially verified |
+| Original-game packet capture | ✅ Implemented and verified |
+| Extended packet recording and diagnostics | ✅ Implemented and tested successfully |
+| Cross-platform packet translation fidelity | ✅ Verified within tested protocol coverage |
+| PSP save data integrity | ✅ Verified within tested scenarios |
+| iOS save data integrity | ✅ Verified within tested scenarios |
+| Native iOS save migration | ✅ Tested successfully through the Files app |
+| Dedicated MHnet application identity | ✅ Implemented |
+| Save preservation across MHnet updates | ⏳ Pending formal verification |
+| Internet multiplayer compatibility | 🟡 Public relay connectivity verified; broader cross-network testing pending |
+| Long-duration multiplayer stability | ⏳ Pending broader testing |
+| Public multiplayer release | ⏳ Pending |
 
-Most multiplayer features have been tested in a controlled private-network environment. Current development prioritizes packet translation accuracy and save data integrity before public distribution.
+**Status legend:** ✅ Implemented or successfully tested · 🟡 Partially verified or requires further investigation · ⏳ Pending
 
-Successful preliminary tests do not necessarily indicate complete compatibility or long-term stability.
+MHnet has successfully demonstrated cross-platform multiplayer between native iOS and PPSSPP, including three-player and four-player sessions, native iOS-hosted quests, persistent quest rewards, Guild Card exchange, and Friendship and Unity progression.
+
+Packet captures and independent save data analysis have been used to verify protocol translation accuracy and persistent game progression. No structural save data corruption has been identified within the scenarios tested so far.
+
+Existing players using compatible native iOS installations can also migrate their save data directly through the iOS Files app without requiring save conversion or replacing their original game installation.
+
+Current development priorities include broader internet multiplayer testing, connection stability, long-duration gameplay, and release package verification before public distribution.
+
+> **⚠️ Development Disclaimer**
+>
+> Successful tests represent the functionality and configurations exercised so far and do not guarantee complete compatibility, universal save data safety, or long-term multiplayer stability.
 
 ### Multiplayer Safety
 
