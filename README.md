@@ -37,6 +37,7 @@ The following changes can be observed using the iPad Air 11-inch (M2) patch:
 2. [Adjusted the height and vertical position of the bottom option buttons to align them with the edge of the screen.](assets/ui-2.jpg)
 3. [Fixed the alignment of the large monster targeting cursor and related UI elements.](assets/ui-3.PNG)
 4. [Fixed the floating interaction indicators so that they remain horizontally centered above the hunter.](assets/ui-4.jpg)
+5. [(iPad exclusive) Increased size of joystick to 120%. The size of movement controller increased to 150%](assets/ui-5.png)
 
 ## Multiplayer
 
