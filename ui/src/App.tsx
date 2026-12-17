@@ -292,6 +292,17 @@ function App() {
                 Everything runs in this browser tab — the IPA is never uploaded.
                 The original file is not modified.
               </p>
+
+              <p className="mt-2 text-xs">
+                <a
+                  href="https://github.com/Kolyn090/MHnet"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="font-medium text-blue-500 hover:text-blue-400 hover:underline transition-colors"
+                >
+                  Read the MHnet user guide ↗
+                </a>
+              </p>
             </>
           )}
         </CardContent>
