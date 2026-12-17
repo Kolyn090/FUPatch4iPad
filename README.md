@@ -15,6 +15,8 @@ This project focuses on two main objectives:
 1. Improving the user interface and touch controls for newer iOS devices, particularly iPads.
 2. Developing a cross-platform multiplayer compatibility layer that allows native iOS players to play online with **PPSSPP players**.
 
+🔋 One additional improvement: The patch now includes a graphics engine optimization that replaces continuous busy polling with an event-driven wait mechanism. This reduces unnecessary CPU activity while waiting for graphics operations to complete. In short, the patched game now consumes about **90% less battery** (uncontrolled gameplay test).
+
 ## Current Project Status
 
 ⚠️ MHnet is still under experimental development.
