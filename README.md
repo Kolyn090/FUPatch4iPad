@@ -162,9 +162,19 @@ All rights to the original game and its assets belong to their respective copyri
 
 ### 1. Can I load my existing iOS/PPSSPP save into the patched game?
 
-Unfortunately, existing save migration is not currently supported. You will have to start fresh for now.
+Yes, existing English iOS saves are now supported through direct file transfer. No save conversion or additional tools are required.
 
-I have not yet implemented save porting support because the project is still in its experimental phase. I would rather prioritize the safety of your existing save files than introduce an unreliable save conversion solution.
+To transfer your save:
+
+1. Completely close both games.
+2. Open the Files app and locate your existing game's folder under **On My iPhone/iPad**.
+3. Back up your `savedata.dat` file.
+4. Copy `savedata.dat` into the patched game's folder.
+5. Launch the patched game and select **Continue**.
+
+Make sure you are copying the save into the correct folder, especially if multiple installations have the same display name. Always keep a separate backup before transferring or replacing any save files.
+
+PPSSPP-to-iOS save conversion and Japanese iOS save compatibility are not currently supported.
 
 ### 2. Will the JP version of the game be supported by MHnet?
 
