@@ -1,4 +1,6 @@
 import { analyze, extract, findArm64, replaceSlice } from './macho'
+import { expand, normalize, segments, fileOffset } from './executableStorage'
+import type { StorageLedger } from './executableStorage'
 import type { MachOInfo } from './macho'
 import { parsePlist, serializePlist } from './plist'
 import { readIndex, readMember, rewrite } from './zip'
@@ -24,6 +26,7 @@ export interface PatchProfile {
   label: string
   note?: string
   default?: boolean
+  native_result_sha256?: string
   result_sha256: string
   overrides?: { id: string; replace: string }[]
   steps: PatchStep[],
@@ -40,8 +43,10 @@ export interface PatchManifest {
     vaddr_base: string
     source_sha256: string[]
     intermediate_sha256: string[]
+    native_result_sha256?: string
     result_sha256: string
   }
+  executable_storage?: StorageLedger
   binary_steps: PatchStep[]
   profiles?: PatchProfile[]
   members_remove: { exact?: string[]; globs?: string[] }
@@ -367,7 +372,11 @@ export async function patchIpa(
     : manifest.binary_steps
   emit('verify', 8, 'slice sha ' + sourceSha.slice(0, 16))
 
-  const patched = slice.slice()
+  const ledger = manifest.executable_storage
+  if (ledger && options.keepFat && macho.kind === 'fat') throw new PatchError('executable storage requires thin output; omit keepFat')
+  if (arm.encrypted) throw new PatchError('encrypted executable')
+  let patched = ledger ? (await normalize(slice, ledger, sha256Hex)).slice() : slice.slice()
+  const mapping = ledger ? segments(patched) : null
   const base = Number.parseInt(manifest.slice.vaddr_base, 16)
   const applied: string[] = []
   const skipped: string[] = []
@@ -375,8 +384,9 @@ export async function patchIpa(
   for (let i = 0; i < total; i++) {
     check()
     const step = steps[i]
-    const offset = Number.parseInt(step.vaddr, 16) - base
     const expect = hexToBytes(step.expect)
+    const address = Number.parseInt(step.vaddr, 16)
+    const offset = mapping ? fileOffset(mapping, address, expect.length, true) : address - base
     const replace = hexToBytes(step.replace)
     if (expect.length !== replace.length) {
       throw new PatchError('step ' + step.id + ' has mismatched lengths')
@@ -405,6 +415,7 @@ export async function patchIpa(
     }
     emit('steps', 10 + Math.floor((14 * (i + 1)) / Math.max(1, total)), `${i + 1}/${total}`)
   }
+  if (ledger) patched = await expand(patched, ledger, expectedResult, sha256Hex)
   const resultSha = await sha256Hex(patched)
   if (resultSha !== expectedResult) {
     throw new PatchError(

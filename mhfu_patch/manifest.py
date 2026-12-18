@@ -1,5 +1,6 @@
 """Patch manifest: loading, validation, and slice sha matching."""
 import json
+from . import executable_storage as storage
 import os
 
 DEFAULT_PATCH_DIR = os.path.join(
@@ -131,7 +132,7 @@ def find_profile_for_sha(m, sha):
     """Return the profile whose result binary has this sha."""
     sha = (sha or '').lower()
     for profile in m.get('profiles') or []:
-        if (profile.get('result_sha256') or '').lower() == sha:
+        if sha in ((profile.get('result_sha256') or '').lower(), (profile.get('native_result_sha256') or '').lower()) and sha:
             return profile
     return None
 
@@ -187,6 +188,15 @@ def validate(m):
             raise ManifestError('manifest missing key %r' % key)
     if m['schema'] != 1:
         raise ManifestError('unsupported manifest schema: %r' % m['schema'])
+    if 'executable_storage' in m:
+        try:
+            storage.validate_ledger(m['executable_storage'])
+        except storage.StorageError as exc:
+            raise ManifestError(str(exc)) from exc
+        pairs = {(p['native_sha256'], p['expanded_sha256']) for p in m['executable_storage']['qualified']}
+        for p in [m['slice'], *(m.get('profiles') or [])]:
+            if (p.get('native_result_sha256'), p.get('result_sha256')) not in pairs:
+                raise ManifestError('unqualified storage result in manifest')
     if 'info_changes' in m:
         validate_info_changes(m['info_changes'])
     sl = m['slice']

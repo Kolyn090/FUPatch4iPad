@@ -6,7 +6,7 @@ import re
 import shutil
 import time
 
-from . import macho, package
+from . import macho, package, executable_storage as storage
 from . import manifest as mf
 from . import ziprewrite
 
@@ -96,7 +96,7 @@ def look(ipa_path, patch_set=None, directory=None, profile_id=None, _manifest=No
         try:
             if profile_id:
                 profile = mf.select_profile(m, profile_id)
-            elif kind == 'result':
+            elif kind in ('result', 'intermediate'):
                 profile = (mf.find_profile_for_sha(m, arm['sha256'])
                            or mf.select_profile(m, None))
             else:
@@ -163,10 +163,26 @@ def look(ipa_path, patch_set=None, directory=None, profile_id=None, _manifest=No
     report['steps_total'] = len(steps)
 
     base = int(m['slice']['vaddr_base'], 0)
+    ledger = m.get('executable_storage')
+    report['storage_pending'] = bool(ledger and kind != 'result')
+    if not kind:
+        report['reason'] = 'unknown binary — not a supported MHFU IPA'
+        return report
     sl = bytearray(macho.extract(data, arm))
+    try:
+        if ledger:
+            sl = bytearray(storage.normalize(sl, ledger))
+        mapping = storage.segments(sl) if ledger else None
+    except storage.StorageError as exc:
+        report['reason'] = str(exc)
+        return report
     for step in steps:
-        off = int(step['vaddr'], 0) - base
         exp = bytes.fromhex(step['expect'])
+        try:
+            off = storage.file_offset(mapping, int(step['vaddr'], 0), len(exp), native_only=True) if mapping else int(step['vaddr'], 0) - base
+        except storage.StorageError as exc:
+            report['reason'] = str(exc)
+            return report
         rep = bytes.fromhex(step['replace'])
         cur = bytes(sl[off:off + len(exp)])
         if cur == rep:
@@ -210,15 +226,26 @@ def suggest_output(ipa_path):
 def apply_steps(slice_bytes, m, on_step=None, profile=None):
     """Apply base steps plus the selected profile overrides."""
     base = int(m['slice']['vaddr_base'], 0)
+    ledger = m.get('executable_storage')
+    if ledger:
+        if mf.classify(m, storage.sha(slice_bytes)) is None:
+            raise PatchError('unknown binary — not a supported MHFU IPA')
+        try:
+            slice_bytes = storage.normalize(slice_bytes, ledger)
+            mapping = storage.segments(slice_bytes)
+        except storage.StorageError as exc:
+            raise PatchError(str(exc)) from exc
+    else:
+        mapping = None
     buf = bytearray(slice_bytes)
     applied, skipped = [], []
     steps = mf.profile_steps(m, profile)
     total = len(steps)
     for i, step in enumerate(steps):
-        off = int(step['vaddr'], 0) - base
         exp = bytes.fromhex(step['expect'])
         rep = bytes.fromhex(step['replace'])
-        if off + len(exp) > len(buf):
+        off = storage.file_offset(mapping, int(step['vaddr'], 0), len(exp), native_only=True) if mapping else int(step['vaddr'], 0) - base
+        if off < 0 or off + len(exp) > len(buf):
             raise PatchError('step %s runs past the end of the slice' % step['id'])
         cur = bytes(buf[off:off + len(exp)])
         if cur == rep:
@@ -230,6 +257,11 @@ def apply_steps(slice_bytes, m, on_step=None, profile=None):
             raise StepMismatch(step, int(step['vaddr'], 0), cur, exp)
         if on_step:
             on_step(i + 1, total)
+    if ledger:
+        try:
+            buf = storage.expand(bytes(buf), ledger, mf.profile_result_sha(m, profile))
+        except storage.StorageError as exc:
+            raise PatchError(str(exc)) from exc
     return bytes(buf), applied, skipped
 
 
@@ -269,6 +301,8 @@ def patch(ipa_path, out_path, version=None, keep_fat=False, dry_run=False,
     m = integrated if integrated is not None else mf.load_set(info['patch_set'], directory)
     selected = mf.select_profile(m, profile) if profile else mf.select_profile(
         m, info.get('profile'))
+    if keep_fat and info['exe_kind'] == 'fat' and m.get('executable_storage'):
+        raise PatchError('executable storage requires thin output; omit --keep-fat')
 
     need = info['size'] + (32 << 20)
     free = shutil.disk_usage(out_dir).free
@@ -298,7 +332,8 @@ def patch(ipa_path, out_path, version=None, keep_fat=False, dry_run=False,
     )
 
     already = (
-        not info['steps_pending']
+        not info.get('storage_pending')
+        and not info['steps_pending']
         and not info['remove_pending']
         and not info['add_pending']
         and plist_matches

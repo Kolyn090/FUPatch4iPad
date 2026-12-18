@@ -37,7 +37,8 @@ The following changes can be observed using the iPad Air 11-inch (M2) patch:
 2. [Adjusted the height and vertical position of the bottom option buttons to align them with the edge of the screen.](assets/ui-2.jpg)
 3. [Fixed the alignment of the large monster targeting cursor and related UI elements.](assets/ui-3.PNG)
 4. [Fixed the floating interaction indicators so that they remain horizontally centered above the hunter.](assets/ui-4.jpg)
-5. [(iPad exclusive) Increased size of joystick to 120%. The size of movement controller increased to 150%](assets/ui-5.png)
+5. [(iPad Air M2 exclusive) Increased size of joystick to 120%. The size of movement controller increased to 150%](assets/ui-5.png)
+6. (iPad Air M2 exclusive) Fixed the chest inventory UI in the home, Pokke Farm, and Gathering Hall, where interface elements were positioned too close to the top edge of the screen.
 
 ## Multiplayer
 
@@ -207,4 +208,4 @@ My personal advice is simple: if you find something suspicious or are uncomforta
 
 You are always welcome to follow the project's development without actually using the patch.
 
-The iPad Air M2 profile includes [improved native joystick touch accessibility](docs/ipad-joystick.md), preserving movement behavior.
+The iPad Air M2 profile includes improved native joystick touch accessibility, preserving movement behavior.
