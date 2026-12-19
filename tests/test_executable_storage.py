@@ -1,4 +1,4 @@
-"""Executable storage format v1 and the iPad Air M2 inventory layout allocation.
+"""Executable storage format v1 and the iPad Air M2 inventory and right-side controller allocations.
 
 Uses the original decrypted arm64 executable from MHFU_GOLDEN (skipped when absent).
 """
@@ -12,13 +12,40 @@ from mhfu_patch import engine, manifest
 from mhfu_patch import executable_storage as storage
 
 INVENTORY = 'ipad.inventory-layout'
-PAYLOAD_SHA = 'ad34f4b0e6153da8c04a0ecf42c18ddf6932013ff94479ddd04be6acd5d8bdab'
+CONTROLLER = 'ipad.right-controller'
+OPERATIONS = 'ipad.inventory-operations'
+# id, feature, offset, size, alignment, dependencies, payload SHA-256
+ALLOCATIONS = [
+    (INVENTORY, 'ipad-inventory', 0, 3996, 16, [],
+     'ad34f4b0e6153da8c04a0ecf42c18ddf6932013ff94479ddd04be6acd5d8bdab'),
+    (CONTROLLER, 'ipad-right-controller', 4000, 4820, 16, [], '4e3ce951beba1fb3dc0feb7868b3cda9dafb63988c2bd89401a5529d9336cbf5'),
+    (OPERATIONS, 'ipad-inventory', 8832, 1540, 16, [INVENTORY], '9a0f7556c9eb63eaeb2c112c581b06a91f055fec809bc2bc0efc971b186591a5'),
+]
+USED = 3996 + 4820 + 1540
 # Accepted ordinary iPad Air M2 executable (physically tested).
-IPAD_RESULT = '43d6ec9c66cf6e3f644924d9c7126915f3e4cb2d77ab45a787420224973bb1c6'
-IPAD_NATIVE = '5b772ca46dfa27b387cc7b62e0a73910ed8c2b43f6917f51d62af0e89cfdb1f8'
-# Previous iPad results, still accepted as upgrade inputs.
+IPAD_RESULT = 'e2974bef01d23e76f8161fd0c679cdf121aa2299f577ea92823a032509d57d4d'
+IPAD_NATIVE = '4559e428082d026484d367f3f92b5afbfdc8a9fddfa3a70b6e192236f01bd54e'
+# Results of the previous release (native, with storage), still accepted as upgrade inputs.
+PREVIOUS = {
+    'iphone11-xr': ('66cf265f25434b525eaf59c6792bd1326b5462de3644bec5faba9373f5122332',
+                    'e358c36e7025118317a9355ddaa88dfc0f5037f1ffa4a89e90d32d2471f59ca9'),
+    'iphone11-pro': ('e1be94e0a296cac834b67877176edf9f18cf9e54aa57bc63fd927c0f06975529',
+                     'd00cc6ed725c7fcbefeea83cbeb0693931a016b31c8d0c8fb4db3a69a8c74201'),
+    'iphone12-14': ('764b6619fef870640d41af16f6fa46eadc27e3443f14760f6eaacb0edf5e4493',
+                    '3874244d7093c06fc6f2c9fba2fefe8132c27ce11a4992083d4b123bfeddb356'),
+    'iphone14pro-15': ('b4f4ae413830bf84645cea13dbf94bb7400eb428b126bce2f442ffecc2fed560',
+                       '8260082ab5dc05f4f1447815af5caf0e6d4e11ab708c631d87ba6830f4002340'),
+    'iphone14-15-promax': ('98f18641a1f203ac240a1febcf30b94938e7e700b45a297a35599b922091cd48',
+                           '3cc86905f8f7d94ce59094c0da52878c9b5ec311c7a727cd5b0682a4cc491628'),
+    'iphone16-17': ('b4f4ae413830bf84645cea13dbf94bb7400eb428b126bce2f442ffecc2fed560',
+                    '8260082ab5dc05f4f1447815af5caf0e6d4e11ab708c631d87ba6830f4002340'),
+    'ipad-air-m2': ('5b772ca46dfa27b387cc7b62e0a73910ed8c2b43f6917f51d62af0e89cfdb1f8',
+                    '43d6ec9c66cf6e3f644924d9c7126915f3e4cb2d77ab45a787420224973bb1c6'),
+}
+# iPad results of the release before the inventory layout.
 LEGACY_IPAD_NATIVE = 'd1b7ac193effccff6611da208479be188c109909a3cb8acd7257f7a021b19b30'
 LEGACY_IPAD_EXPANDED = 'ea3d5ecc59d63edd526eb8b0cada20e8ed35b2b3f0e29bcce738d42a2468bd3f'
+COLON = 0x3acb2c
 BRK = bytes.fromhex('000020d4')
 
 
@@ -30,24 +57,51 @@ def inventory_steps(m):
     return [s for s in ipad(m)['steps'] if s['feature'] == 'ipad-inventory']
 
 
+def previous_manifest(m):
+    """The manifest steps and pins of the previous release."""
+    m = copy.deepcopy(m)
+    m['binary_steps'] = [s for s in m['binary_steps'] if s['feature'] != 'status-resistance-colons']
+    target = ipad(m)
+    target['steps'] = [s for s in target['steps'] if s['feature'] != 'ipad-right-controller'
+                       and not s['id'].startswith(('ipad.inventory.dialog-touch.', 'ipad.inventory.quantity-touch.'))]
+    for step in target['steps']:
+        if step['id'] == 'ipad.hamburger.hook' or step['feature'] == 'ipad-inventory':
+            step['replace'] = step.get('expect_alternatives', [step['replace']])[-1]
+    for p in m['profiles']:
+        p['native_result_sha256'], p['result_sha256'] = PREVIOUS[p['id']]
+    return m
+
+
+def legacy_manifest(m):
+    """The iPad steps and pins of the release before the inventory layout."""
+    m = previous_manifest(m)
+    ipad(m)['steps'] = [s for s in ipad(m)['steps'] if s['feature'] != 'ipad-inventory']
+    ipad(m)['native_result_sha256'], ipad(m)['result_sha256'] = LEGACY_IPAD_NATIVE, LEGACY_IPAD_EXPANDED
+    return m
+
+
 class LedgerTest(unittest.TestCase):
     def setUp(self):
         self.m = manifest.load_set()
         self.l = self.m['executable_storage']
 
     def test_allocation(self):
-        (a,) = self.l['allocations']
-        self.assertEqual((a['id'], a['feature'], a['offset'], a['size'], a['alignment'], a['dependencies']),
-                         (INVENTORY, 'ipad-inventory', 0, 3996, 16, []))
-        self.assertEqual(hashlib.sha256(bytes.fromhex(a['payload'])).hexdigest(), PAYLOAD_SHA)
-        self.assertEqual(self.l['remaining_capacity'], storage.CAP - 3996)
-        self.assertEqual(len(inventory_steps(self.m)), 12)
+        self.assertEqual([(a['id'], a['feature'], a['offset'], a['size'], a['alignment'], a['dependencies'],
+                           hashlib.sha256(bytes.fromhex(a['payload'])).hexdigest())
+                          for a in self.l['allocations']], ALLOCATIONS)
+        self.assertEqual(self.l['remaining_capacity'], storage.CAP - USED)
+        self.assertEqual(len(inventory_steps(self.m)), 19)
 
     def test_scope_only_ipad(self):
         results = {p['result_sha256']: p['id'] for p in self.m['profiles']}
         for pair in self.l['qualified']:
-            expected = [INVENTORY] if results.get(pair['expanded_sha256']) == 'ipad-air-m2' else []
-            self.assertEqual(pair['allocations'], expected)
+            if results.get(pair['expanded_sha256']) == 'ipad-air-m2':
+                self.assertEqual(pair['allocations'], [INVENTORY, CONTROLLER, OPERATIONS])
+            elif pair['expanded_sha256'] in results or pair['expanded_sha256'] == LEGACY_IPAD_EXPANDED:
+                self.assertEqual(pair['allocations'], [])
+        scopes = {pair['expanded_sha256']: pair['allocations'] for pair in self.l['qualified']}
+        for name, (_, expanded) in PREVIOUS.items():
+            self.assertEqual(scopes[expanded], [INVENTORY] if name == 'ipad-air-m2' else [])
 
     def test_invalid_scope_rejected(self):
         for bad in (['missing'], [INVENTORY, INVENTORY], 'x', [1]):
@@ -56,7 +110,7 @@ class LedgerTest(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(storage.StorageError):
                 storage.validate_ledger(ledger)
         ledger = copy.deepcopy(self.l)
-        ledger['allocations'].append(dict(id='dep', feature='fixture', offset=4096, size=4, alignment=4,
+        ledger['allocations'].append(dict(id='dep', feature='fixture', offset=storage.CAP - 4, size=4, alignment=4,
                                           dependencies=[INVENTORY], payload='1f2003d5'))
         ledger['remaining_capacity'] -= 4
         ledger['qualified'][0]['allocations'] = ['dep']
@@ -97,66 +151,77 @@ class StorageBinaryTest(unittest.TestCase):
                                  ['__PAGEZERO', '__TEXT', '__DATA', '__FUPATCH', '__LINKEDIT'])
                 segment = out[storage.FILE:storage.FILE + storage.CAP]
                 if p['id'] == 'ipad-air-m2':
-                    a = self.m['executable_storage']['allocations'][0]
-                    self.assertEqual(segment[:a['size']], bytes.fromhex(a['payload']))
-                    self.assertEqual(segment[a['size']:], BRK * ((storage.CAP - a['size']) // 4))
+                    expected = bytearray(BRK * (storage.CAP // 4))
+                    for a in self.m['executable_storage']['allocations']:
+                        expected[a['offset']:a['offset'] + a['size']] = bytes.fromhex(a['payload'])
+                    self.assertEqual(segment, bytes(expected))
                 else:
                     self.assertEqual(segment, BRK * (storage.CAP // 4))
         self.assertEqual(storage.sha(self.out['ipad-air-m2']), IPAD_RESULT)
 
-    def test_inventory_hooks_are_the_only_native_change(self):
-        native = storage.normalize(self.out['ipad-air-m2'], self.m['executable_storage'])
-        self.assertEqual(storage.sha(native), IPAD_NATIVE)
-        without = copy.deepcopy(self.m)
-        ipad(without)['steps'] = [s for s in ipad(without)['steps'] if s['feature'] != 'ipad-inventory']
-        ipad(without)['result_sha256'] = LEGACY_IPAD_EXPANDED
-        ipad(without)['native_result_sha256'] = LEGACY_IPAD_NATIVE
-        legacy = storage.normalize(engine.apply_steps(self.orig, without, profile='ipad-air-m2')[0],
-                                   without['executable_storage'])
-        self.assertEqual(storage.sha(legacy), LEGACY_IPAD_NATIVE)
-        changed = bytearray(legacy)
-        for step in inventory_steps(self.m):
-            off = int(step['vaddr'], 16) - 0x100000000
-            self.assertEqual(legacy[off:off + 4].hex(), step['expect'])
-            changed[off:off + 4] = bytes.fromhex(step['replace'])
-        self.assertEqual(bytes(changed), native)
+    def test_only_listed_steps_change_the_previous_release(self):
+        """iPhone results gain only the colon words; iPad also gains its hook words."""
+        before = previous_manifest(self.m)
+        for p in self.m['profiles']:
+            with self.subTest(profile=p['id']):
+                old = engine.apply_steps(self.orig, before, profile=p['id'])[0]
+                self.assertEqual(storage.sha(old), PREVIOUS[p['id']][1])
+                old = storage.normalize(old, self.m['executable_storage'])
+                new = storage.normalize(self.out[p['id']], self.m['executable_storage'])
+                self.assertEqual(storage.sha(new), p['native_result_sha256'])
+                changed = bytearray(old)
+                changed[COLON:COLON + 8] = bytes.fromhex('a80900f008d946bd')
+                if p['id'] == 'ipad-air-m2':
+                    self.assertEqual(storage.sha(new), IPAD_NATIVE)
+                    previous = {s['id']: s['replace'] for s in ipad(before)['steps']}
+                    for step in p['steps']:
+                        if previous.get(step['id']) != step['replace']:
+                            self.assertEqual(len(step['replace']), 8)
+                            off = int(step['vaddr'], 16) - 0x100000000
+                            changed[off:off + 4] = bytes.fromhex(step['replace'])
+                self.assertEqual(bytes(changed), new)
 
-    def test_hooks_reach_the_segment(self):
-        for step in inventory_steps(self.m):
+    def test_hooks_reach_their_allocation(self):
+        scope = {a['id']: (storage.VM + a['offset'], storage.VM + a['offset'] + a['size'])
+                 for a in self.m['executable_storage']['allocations']}
+        steps = [s for s in ipad(self.m)['steps'] if s['feature'] in ('ipad-inventory', 'ipad-right-controller')
+                 or s['id'] == 'ipad.hamburger.hook']
+        self.assertEqual(len(steps), 23)
+        reached = {name: 0 for name in scope}
+        for step in steps:
             word = int.from_bytes(bytes.fromhex(step['replace']), 'little')
             self.assertIn(word >> 26, (0b100101, 0b000101), step['id'])  # BL or B
             imm = word & 0x3ffffff
             imm = imm - (1 << 26) if imm >> 25 else imm
             target = int(step['vaddr'], 16) + imm * 4
-            self.assertTrue(storage.VM <= target < storage.VM + 3996, step['id'])
+            names = [name for name, (start, end) in scope.items() if start <= target < end]
+            self.assertEqual(len(names), 1, step['id'])
+            reached[names[0]] += 1
+        self.assertEqual(reached, {INVENTORY: 9, CONTROLLER: 4, OPERATIONS: 10})
 
     def test_idempotent_and_upgrades(self):
-        target = self.out['ipad-air-m2']
-        legacy_expanded = storage.expand(
-            storage.normalize(target, self.m['executable_storage']), self.m['executable_storage'], IPAD_RESULT)
-        self.assertEqual(legacy_expanded, target)
-        for name, source in [('result', target),
-                             ('native', storage.normalize(target, self.m['executable_storage']))]:
-            with self.subTest(input=name):
-                self.assertEqual(engine.apply_steps(source, self.m, profile='ipad-air-m2')[0], target)
-        # Previous iPad output (without the inventory layout) upgrades to the new result.
-        without = copy.deepcopy(self.m)
-        ipad(without)['steps'] = [s for s in ipad(without)['steps'] if s['feature'] != 'ipad-inventory']
-        ipad(without)['result_sha256'] = LEGACY_IPAD_EXPANDED
-        ipad(without)['native_result_sha256'] = LEGACY_IPAD_NATIVE
-        previous = engine.apply_steps(self.orig, without, profile='ipad-air-m2')[0]
-        self.assertEqual(storage.sha(previous), LEGACY_IPAD_EXPANDED)
-        self.assertEqual(manifest.classify(self.m, LEGACY_IPAD_EXPANDED), 'intermediate')
-        self.assertEqual(engine.apply_steps(previous, self.m, profile='ipad-air-m2')[0], target)
-        # Every iPhone result patches to itself.
+        ledger = self.m['executable_storage']
+        previous, legacy = previous_manifest(self.m), legacy_manifest(self.m)
         for p in self.m['profiles']:
-            with self.subTest(profile=p['id']):
-                self.assertEqual(engine.apply_steps(self.out[p['id']], self.m, profile=p['id'])[0], self.out[p['id']])
+            target = self.out[p['id']]
+            old = engine.apply_steps(self.orig, previous, profile=p['id'])[0]
+            sources = {'result': target, 'native': storage.normalize(target, ledger),
+                       'previous': old, 'previous native': storage.normalize(old, ledger)}
+            if p['id'] == 'ipad-air-m2':
+                sources['before inventory'] = engine.apply_steps(self.orig, legacy, profile=p['id'])[0]
+                self.assertEqual(storage.sha(sources['before inventory']), LEGACY_IPAD_EXPANDED)
+            for name, source in sources.items():
+                with self.subTest(profile=p['id'], input=name):
+                    self.assertEqual(manifest.classify(self.m, storage.sha(source)),
+                                     'result' if name == 'result' else 'intermediate')
+                    self.assertEqual(engine.apply_steps(source, self.m, profile=p['id'])[0], target)
 
     def test_damaged_or_unknown_inputs_rejected(self):
         good = self.out['ipad-air-m2']
-        hook = int(inventory_steps(self.m)[6]['vaddr'], 16) - 0x100000000
-        for at in (hook, storage.FILE + 100, storage.FILE + storage.CAP - 1):
+        hooks = [int(s['vaddr'], 16) - 0x100000000 for s in ipad(self.m)['steps'][15:]]
+        payloads = [storage.FILE + a['offset'] + x for a in self.m['executable_storage']['allocations']
+                    for x in (0, a['size'] - 1)]
+        for at in (COLON, *hooks, *payloads, storage.FILE + storage.CAP - 1):
             bad = bytearray(good)
             bad[at] ^= 1
             bad = bytes(bad)
@@ -169,10 +234,10 @@ class StorageBinaryTest(unittest.TestCase):
         with self.assertRaises(engine.PatchError):
             engine.apply_steps(self.orig[:-1] + b'\1', self.m, profile='ipad-air-m2')
 
-    def test_iphone_results_ignore_inventory(self):
+    def test_iphone_profiles_have_no_ipad_steps(self):
         for p in self.m['profiles']:
             if p['id'] != 'ipad-air-m2':
-                self.assertFalse([s for s in p['steps'] if s['feature'] == 'ipad-inventory'])
+                self.assertFalse([s for s in p['steps'] if s['feature'].startswith('ipad-')])
 
 
 if __name__ == '__main__':
