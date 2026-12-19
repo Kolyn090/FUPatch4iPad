@@ -21,7 +21,7 @@ This project focuses on two main objectives:
 
 ⚠️ MHnet is still under experimental development.
 
-All new UI modifications have been developed and tested primarily on the **iPad Air 11-inch (M2)**. The iPhone profiles retain the original FUPatch device-specific adjustments and also include the status screen alignment fix.
+All new UI modifications have been developed and tested primarily on the **iPad Air 11-inch (M2)**. The iPhone profiles retain the original FUPatch device-specific adjustments.
 
 The detailed multiplayer documentation and implementation are intentionally kept private at this stage. This is a precaution intended to reduce the opportunities for malicious modifications while multiplayer compatibility and security are still being evaluated.
 
@@ -38,7 +38,7 @@ The following changes can be observed using the iPad Air 11-inch (M2) patch:
 3. [Fixed the alignment of the large monster targeting cursor and related UI elements.](assets/ui-3.PNG)
 4. [Fixed the floating interaction indicators so that they remain horizontally centered above the hunter.](assets/ui-4.jpg)
 5. [(iPad Air M2 exclusive) Increased size of joystick to 120%. The size of movement controller increased to 150%](assets/ui-5.png)
-6. (iPad Air M2 exclusive) Fixed the chest inventory UI in the home, Pokke Farm, and Gathering Hall, where interface elements were positioned too close to the top edge of the screen. The layout now stays in place through every step of combining, taking out, and selling items, and the Yes/No and quantity buttons respond where they are drawn.
+6. (iPad Air M2 exclusive) Fixed the chest inventory UI in the home, Pokke Farm, and Gathering Hall, where interface elements were positioned too close to the top edge of the screen.
 7. [(iPad Air M2 exclusive) Enlarged right-side combat buttons by 20% and moved them closer to the screen edge for easier thumb access](assets/ui-6.png)
 8. Fixed the alignment of the colons next to the five elemental resistances on the status screen.
 
